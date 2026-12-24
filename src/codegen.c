@@ -1,0 +1,1282 @@
+#include "edit.h"
+
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+
+enum {
+    REG_RAX = 0,
+    REG_RCX = 1,
+    REG_RDX = 2,
+    REG_RSP = 4,
+    REG_RBP = 5,
+    REG_RSI = 6,
+    REG_RDI = 7,
+    REG_R8  = 8,
+    REG_R9  = 9,
+    REG_R10 = 10,
+    REG_R11 = 11
+};
+
+static const int ARG_REGS[EDIT_MAX_PARAMS] = {
+    REG_RDI, REG_RSI, REG_RDX, REG_RCX, REG_R8, REG_R9
+};
+
+static const char *reg_name(int reg) {
+    switch (reg) {
+        case REG_RAX: return "rax"; case REG_RCX: return "rcx";
+        case REG_RDX: return "rdx"; case REG_RSP: return "rsp";
+        case REG_RBP: return "rbp"; case REG_RSI: return "rsi";
+        case REG_RDI: return "rdi"; case REG_R8:  return "r8";
+        case REG_R9:  return "r9";  case REG_R10: return "r10";
+        case REG_R11: return "r11"; default:      return "r?";
+    }
+}
+
+typedef struct {
+    char name[EDIT_MAX_NAME];
+    int  rbp_offset;
+} LocalVar;
+
+typedef struct {
+    size_t     imm64_offset;
+    AttrEntry *entry;
+} AttrFixup;
+
+typedef struct {
+    size_t imm64_offset;
+    size_t target_disp_offset;
+} OnceFixup;
+
+typedef struct {
+    Runtime   *rt;
+    uint8_t   *buffer;
+    size_t     length;
+    size_t     capacity;
+
+    InsnInfo  *insns;
+    size_t     insn_count;
+    size_t     insn_capacity;
+
+    LocalVar   locals[EDIT_MAX_LOCALS];
+    int        local_count;
+    int        frame_bytes;
+
+    AttrFixup *attr_fixups;
+    size_t     attr_fixup_count;
+    size_t     attr_fixup_capacity;
+
+    OnceFixup *once_fixups;
+    size_t     once_fixup_count;
+    size_t     once_fixup_capacity;
+
+    char      *error;
+    size_t     error_size;
+    bool       failed;
+    int        current_line; /* source line of the expression being compiled */
+} Emitter;
+
+static void emit_error(Emitter *emitter, const char *format, ...) {
+    if (emitter->failed) return;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(emitter->error, emitter->error_size, format, args);
+    va_end(args);
+    emitter->failed = true;
+}
+
+static void emit_reserve(Emitter *emitter, size_t extra) {
+    if (emitter->length + extra <= emitter->capacity) return;
+    size_t next = emitter->capacity ? emitter->capacity * 2 : 256;
+    while (next < emitter->length + extra) next *= 2;
+    emitter->buffer = realloc(emitter->buffer, next);
+    if (!emitter->buffer) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    emitter->capacity = next;
+}
+
+static size_t emit_insn_tagged(Emitter *emitter, const uint8_t *bytes, size_t count,
+                               bool is_prologue, bool is_epilogue, const char *format, ...) {
+    size_t start = emitter->length;
+    emit_reserve(emitter, count);
+    memcpy(emitter->buffer + emitter->length, bytes, count);
+    emitter->length += count;
+
+    if (emitter->insn_count == emitter->insn_capacity) {
+        size_t next = emitter->insn_capacity ? emitter->insn_capacity * 2 : 64;
+        emitter->insns = realloc(emitter->insns, next * sizeof(InsnInfo));
+        if (!emitter->insns) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+        emitter->insn_capacity = next;
+    }
+    InsnInfo *info = &emitter->insns[emitter->insn_count++];
+    info->offset = start;
+    info->length = count;
+    info->line = emitter->current_line;
+    info->is_prologue = is_prologue;
+    info->is_epilogue = is_epilogue;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(info->nasm, sizeof(info->nasm), format, args);
+    va_end(args);
+    return emitter->insn_count - 1;
+}
+
+#define emit_insn(e, b, n, ...) emit_insn_tagged((e), (b), (n), false, false, __VA_ARGS__)
+
+static void put_u32(uint8_t *dest, uint32_t value) {
+    dest[0] = (uint8_t)(value & 0xff);
+    dest[1] = (uint8_t)((value >> 8) & 0xff);
+    dest[2] = (uint8_t)((value >> 16) & 0xff);
+    dest[3] = (uint8_t)((value >> 24) & 0xff);
+}
+
+static void put_u64(uint8_t *dest, uint64_t value) {
+    put_u32(dest, (uint32_t)(value & 0xffffffffu));
+    put_u32(dest + 4, (uint32_t)(value >> 32));
+}
+
+static int alloc_slot(Emitter *emitter) {
+    emitter->frame_bytes += 8;
+    return emitter->frame_bytes;
+}
+
+static int alloc_slots_contiguous(Emitter *emitter, int count) {
+    if (count <= 0) return 0;
+    emitter->frame_bytes += count * 8;
+    return emitter->frame_bytes;
+}
+
+static int find_local(Emitter *emitter, const char *name) {
+    for (int i = emitter->local_count - 1; i >= 0; i--) {
+        if (strcmp(emitter->locals[i].name, name) == 0) return emitter->locals[i].rbp_offset;
+    }
+    return -1;
+}
+
+static int bind_local_to_slot(Emitter *emitter, const char *name, int slot) {
+    if (emitter->local_count >= EDIT_MAX_LOCALS) {
+        emit_error(emitter, "too many local variables (max %d)", EDIT_MAX_LOCALS);
+        return slot;
+    }
+    snprintf(emitter->locals[emitter->local_count].name, EDIT_MAX_NAME, "%s", name);
+    emitter->locals[emitter->local_count].rbp_offset = slot;
+    emitter->local_count++;
+    return slot;
+}
+
+static int get_or_alloc_local(Emitter *emitter, const char *name) {
+    int offset = find_local(emitter, name);
+    if (offset >= 0) return offset;
+    return bind_local_to_slot(emitter, name, alloc_slot(emitter));
+}
+
+/* ---------- x86-64 Instruction Encoders ---------- */
+
+static void x64_mov_rbp_from_reg(Emitter *e, int rbp_offset, int reg) {
+    uint8_t b[7];
+    b[0] = (reg >= 8) ? 0x4c : 0x48;
+    b[1] = 0x89;
+    b[2] = (uint8_t)(0x85 | ((reg & 7) << 3));
+    put_u32(b + 3, (uint32_t)(int32_t)(-rbp_offset));
+    emit_insn(e, b, 7, "mov [rbp - %d], %s", rbp_offset, reg_name(reg));
+}
+
+static void x64_mov_reg_from_rbp(Emitter *e, int reg, int rbp_offset) {
+    uint8_t b[7];
+    b[0] = (reg >= 8) ? 0x4c : 0x48;
+    b[1] = 0x8b;
+    b[2] = (uint8_t)(0x85 | ((reg & 7) << 3));
+    put_u32(b + 3, (uint32_t)(int32_t)(-rbp_offset));
+    emit_insn(e, b, 7, "mov %s, [rbp - %d]", reg_name(reg), rbp_offset);
+}
+
+static void x64_lea_rdx_rbp(Emitter *e, int rbp_offset) {
+    uint8_t b[7];
+    b[0] = 0x48; b[1] = 0x8d; b[2] = 0x95;
+    put_u32(b + 3, (uint32_t)(int32_t)(-rbp_offset));
+    emit_insn(e, b, 7, "lea rdx, [rbp - %d]", rbp_offset);
+}
+
+static void x64_mov_rax_imm(Emitter *e, int64_t value) {
+    if (value >= INT32_MIN && value <= INT32_MAX) {
+        uint8_t b[7];
+        b[0] = 0x48; b[1] = 0xc7; b[2] = 0xc0;
+        put_u32(b + 3, (uint32_t)(int32_t)value);
+        emit_insn(e, b, 7, "mov rax, %lld", (long long)value);
+    } else {
+        uint8_t b[10];
+        b[0] = 0x48; b[1] = 0xb8;
+        put_u64(b + 2, (uint64_t)value);
+        emit_insn(e, b, 10, "mov rax, 0x%llx", (unsigned long long)value);
+    }
+}
+
+static size_t x64_mov_reg_imm64(Emitter *e, int reg, uint64_t value, const char *comment) {
+    uint8_t b[10];
+    b[0] = (reg >= 8) ? 0x49 : 0x48;
+    b[1] = (uint8_t)(0xb8 + (reg & 7));
+    put_u64(b + 2, value);
+    if (comment) {
+        return emit_insn(e, b, 10, "mov %s, 0x%llx  ; %s", reg_name(reg), (unsigned long long)value, comment);
+    }
+    return emit_insn(e, b, 10, "mov %s, 0x%llx", reg_name(reg), (unsigned long long)value);
+}
+
+static void x64_call_abs(Emitter *e, void *target, const char *label) {
+    x64_mov_reg_imm64(e, REG_R10, (uint64_t)(uintptr_t)target, label);
+    uint8_t b[3] = { 0x41, 0xff, 0xd2 };
+    emit_insn(e, b, 3, "call r10  ; %s", label);
+}
+
+static void x64_epilogue(Emitter *e) {
+    uint8_t mov_sp_bp[3] = { 0x48, 0x89, 0xec };
+    uint8_t pop_rbp[1]   = { 0x5d };
+    uint8_t ret_op[1]    = { 0xc3 };
+    emit_insn_tagged(e, mov_sp_bp, 3, false, true, "mov rsp, rbp");
+    emit_insn_tagged(e, pop_rbp,   1, false, true, "pop rbp");
+    emit_insn_tagged(e, ret_op,    1, false, true, "ret");
+}
+
+static size_t x64_emit_jcc_placeholder(Emitter *e, uint8_t cc, const char *mnem) {
+    uint8_t b[6] = { 0x0f, cc, 0, 0, 0, 0 };
+    return emit_insn(e, b, 6, "%s <pending>", mnem);
+}
+static size_t x64_emit_jz_placeholder(Emitter *e)  { return x64_emit_jcc_placeholder(e, 0x84, "jz"); }
+static size_t x64_emit_jnz_placeholder(Emitter *e) { return x64_emit_jcc_placeholder(e, 0x85, "jnz"); }
+static size_t x64_emit_jump_placeholder(Emitter *e) {
+    uint8_t b[5] = { 0xe9, 0, 0, 0, 0 };
+    return emit_insn(e, b, 5, "jmp <pending>");
+}
+
+static void x64_patch_rel32(Emitter *e, size_t insn_index, size_t target_offset, const char *mnem) {
+    InsnInfo *info = &e->insns[insn_index];
+    size_t disp_pos = info->offset + info->length - 4;
+    int32_t rel = (int32_t)((int64_t)target_offset - (int64_t)(info->offset + info->length));
+    put_u32(e->buffer + disp_pos, (uint32_t)rel);
+    snprintf(info->nasm, sizeof(info->nasm), "%s +0x%zx", mnem, target_offset);
+}
+
+/* ---------- Expression Compilation ---------- */
+
+static void emit_expr(Emitter *e, const Expr *expr, bool tail);
+
+/* ---------- Builtins (every name follows the six-letter rule) ---------- */
+
+typedef void (*AnyFunction)(void);
+
+typedef struct {
+    const char *name;
+    size_t      arity;
+    bool        pass_rt;
+    AnyFunction function;
+    const char *label;
+} Builtin;
+
+#define BUILTIN(name, arity, pass_rt, function) { name, arity, pass_rt, (AnyFunction)function, #function }
+
+static const Builtin BUILTINS[] = {
+    BUILTIN("print",             1, false, rt_builtin_print),
+    BUILTIN("print_hex",         1, false, rt_builtin_print_hex),
+    BUILTIN("print_string",      1, false, rt_builtin_print_string),
+    BUILTIN("write_string",      1, false, rt_builtin_write_string),
+    BUILTIN("string_length",     1, false, rt_builtin_string_length),
+    BUILTIN("string_concat",     2, false, rt_builtin_string_concat),
+    BUILTIN("string_equal",      2, false, rt_builtin_string_equal),
+    BUILTIN("string_byte",       2, false, rt_builtin_string_byte),
+    BUILTIN("string_slice",      3, false, rt_builtin_string_slice),
+    BUILTIN("string_contains",   2, false, rt_builtin_string_contains),
+    BUILTIN("integer_to_string", 1, false, rt_builtin_integer_to_string),
+    BUILTIN("hex_to_string",     1, false, rt_builtin_hex_to_string),
+    BUILTIN("string_to_integer", 1, false, rt_builtin_string_to_integer),
+    BUILTIN("allocate",          1, false, rt_builtin_allocate),
+    BUILTIN("free",              1, false, rt_builtin_free),
+    BUILTIN("tcp_listen",        2, false, rt_builtin_tcp_listen),
+    BUILTIN("tcp_accept",        1, false, rt_builtin_tcp_accept),
+    BUILTIN("tcp_connect",       2, false, rt_builtin_tcp_connect),
+    BUILTIN("tcp_send",          2, false, rt_builtin_tcp_send),
+    BUILTIN("tcp_recv",          2, false, rt_builtin_tcp_recv),
+    BUILTIN("tcp_close",         1, false, rt_builtin_tcp_close),
+    BUILTIN("inspect_ast",       1, true,  rt_builtin_inspect_ast),
+    BUILTIN("inspect_asm",       1, true,  rt_builtin_inspect_asm),
+    BUILTIN("inspect_hex",       1, true,  rt_builtin_inspect_hex),
+    BUILTIN("inspect_binary",    1, true,  rt_builtin_inspect_binary),
+    BUILTIN("inspect_all",       1, true,  rt_builtin_inspect_all),
+    BUILTIN("source",            1, true,  rt_builtin_source),
+    BUILTIN("rewrite",           1, true,  rt_builtin_rewrite),
+    BUILTIN("rename",            3, true,  rt_builtin_rename),
+    BUILTIN("versions",          1, true,  rt_builtin_versions),
+    BUILTIN("revert",            1, true,  rt_builtin_revert),
+    BUILTIN("code_length",       1, true,  rt_builtin_code_length),
+    BUILTIN("code_address",      1, true,  rt_builtin_code_address),
+    BUILTIN("read_byte",         2, true,  rt_builtin_read_byte),
+    BUILTIN("peek",              2, true,  rt_builtin_read_byte),
+    BUILTIN("patch_bit",         4, true,  rt_builtin_patch_bit),
+    BUILTIN("snapshot",          1, true,  rt_builtin_snapshot),
+};
+
+/* Old short names: edit writes out every word of 6 letters or fewer. */
+static const struct { const char *short_name; const char *full_name; } SHORT_NAMES[] = {
+    { "puts",        "print_string (text) or print (a number)" },
+    { "to_string",   "integer_to_string (a word has no type to guess from)" },
+    { "write_str",   "write_string" },
+    { "str_len",     "string_length" },
+    { "str_length",  "string_length" },
+    { "str_concat",  "string_concat" },
+    { "str_eq",      "string_equal" },
+    { "str_byte",    "string_byte" },
+    { "str_slice",   "string_slice" },
+    { "str_contains","string_contains" },
+    { "int_to_str",  "integer_to_string" },
+    { "hex_to_str",  "hex_to_string" },
+    { "str_to_int",  "string_to_integer" },
+    { "inspect_bin", "inspect_binary" },
+    { "code_len",    "code_length" },
+    { "alloc",       "allocate" },
+};
+
+const char *codegen_full_name(const char *short_name) {
+    for (size_t i = 0; i < sizeof(SHORT_NAMES) / sizeof(SHORT_NAMES[0]); i++) {
+        if (strcmp(short_name, SHORT_NAMES[i].short_name) == 0) return SHORT_NAMES[i].full_name;
+    }
+    return NULL;
+}
+
+static const Builtin *find_builtin(const char *name) {
+    for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) {
+        if (strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
+    }
+    return NULL;
+}
+
+static bool is_patch_name(const char *name) {
+    return strcmp(name, "patch_byte") == 0 || strcmp(name, "patch_hex") == 0 || strcmp(name, "poke") == 0;
+}
+
+static bool is_memory_name(const char *name) {
+    return strcmp(name, "load_word") == 0 || strcmp(name, "store_word") == 0 ||
+           strcmp(name, "load_byte") == 0 || strcmp(name, "store_byte") == 0;
+}
+
+static bool is_builtin_name(const char *name) {
+    return find_builtin(name) || is_patch_name(name) || is_memory_name(name);
+}
+
+/* load_word / store_word / load_byte / store_byte compile to single instructions:
+ * the word is used as an address, exactly as written. */
+static void emit_memory_builtin(Emitter *e, const Expr *expr) {
+    const char *name = expr->as.call.callee;
+    size_t argc = expr->as.call.args.count;
+    bool is_load = strncmp(name, "load_", 5) == 0;
+    bool is_byte = strstr(name, "_byte") != NULL;
+    if (argc != (is_load ? 1u : 2u)) {
+        emit_error(e, "line %d: %s expects %s", expr->line, name, is_load ? "(address)" : "(address, value)");
+        return;
+    }
+    emit_expr(e, expr->as.call.args.items[0], false);
+    if (e->failed) return;
+    if (is_load) {
+        if (is_byte) { uint8_t b[4] = { 0x48, 0x0f, 0xb6, 0x00 }; emit_insn(e, b, 4, "movzx rax, byte [rax]  ; load_byte"); }
+        else         { uint8_t b[3] = { 0x48, 0x8b, 0x00 };       emit_insn(e, b, 3, "mov rax, [rax]  ; load_word"); }
+        return;
+    }
+    int address_slot = alloc_slot(e);
+    x64_mov_rbp_from_reg(e, address_slot, REG_RAX);
+    emit_expr(e, expr->as.call.args.items[1], false);
+    if (e->failed) return;
+    uint8_t mov_rcx_rax[3] = { 0x48, 0x89, 0xc1 };
+    emit_insn(e, mov_rcx_rax, 3, "mov rcx, rax");
+    x64_mov_reg_from_rbp(e, REG_RAX, address_slot);
+    if (is_byte) { uint8_t b[2] = { 0x88, 0x08 };       emit_insn(e, b, 2, "mov [rax], cl  ; store_byte"); }
+    else         { uint8_t b[3] = { 0x48, 0x89, 0x08 }; emit_insn(e, b, 3, "mov [rax], rcx  ; store_word"); }
+    uint8_t mov_rax_rcx[3] = { 0x48, 0x89, 0xc8 };
+    emit_insn(e, mov_rax_rcx, 3, "mov rax, rcx  ; the stored value");
+}
+
+static void emit_c_call(Emitter *e, bool pass_rt, void *fn, const char *label, const ExprList *args) {
+    size_t argc = args->count;
+    int slots[EDIT_MAX_ARGS];
+    for (size_t i = 0; i < argc; i++) {
+        emit_expr(e, args->items[i], false);
+        if (e->failed) return;
+        slots[i] = alloc_slot(e);
+        x64_mov_rbp_from_reg(e, slots[i], REG_RAX);
+    }
+    int reg_index = 0;
+    if (pass_rt) {
+        x64_mov_reg_imm64(e, ARG_REGS[reg_index++], (uint64_t)(uintptr_t)e->rt, "runtime");
+    }
+    for (size_t i = 0; i < argc; i++) {
+        x64_mov_reg_from_rbp(e, ARG_REGS[reg_index++], slots[i]);
+    }
+    x64_call_abs(e, fn, label);
+}
+
+static void emit_builtin_call(Emitter *e, const Expr *expr) {
+    const char *name = expr->as.call.callee;
+    size_t argc = expr->as.call.args.count;
+
+    if (is_memory_name(name)) { emit_memory_builtin(e, expr); return; }
+
+    if (strcmp(name, "patch_byte") == 0 || strcmp(name, "patch_hex") == 0 || strcmp(name, "poke") == 0) {
+        if (argc < 3) { emit_error(e, "%s expects (:target, offset, byte0, ...)", name); return; }
+        int s_fn = alloc_slot(e);
+        int s_offset = alloc_slot(e);
+        emit_expr(e, expr->as.call.args.items[0], false);
+        x64_mov_rbp_from_reg(e, s_fn, REG_RAX);
+        emit_expr(e, expr->as.call.args.items[1], false);
+        x64_mov_rbp_from_reg(e, s_offset, REG_RAX);
+
+        for (size_t k = 2; k < argc; k++) {
+            int s_value = alloc_slot(e);
+            emit_expr(e, expr->as.call.args.items[k], false);
+            x64_mov_rbp_from_reg(e, s_value, REG_RAX);
+
+            x64_mov_reg_from_rbp(e, REG_RAX, s_offset);
+            if (k > 2) {
+                int s_delta = alloc_slot(e);
+                x64_mov_rbp_from_reg(e, s_delta, REG_RAX);
+                x64_mov_rax_imm(e, (int64_t)(k - 2));
+                uint8_t mov_rcx_rax[3] = { 0x48, 0x89, 0xc1 };
+                emit_insn(e, mov_rcx_rax, 3, "mov rcx, rax");
+                x64_mov_reg_from_rbp(e, REG_RAX, s_delta);
+                uint8_t add_ac[3] = { 0x48, 0x01, 0xc8 };
+                emit_insn(e, add_ac, 3, "add rax, rcx");
+            }
+            int s_current = alloc_slot(e);
+            x64_mov_rbp_from_reg(e, s_current, REG_RAX);
+
+            x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+            x64_mov_reg_from_rbp(e, REG_RSI, s_fn);
+            x64_mov_reg_from_rbp(e, REG_RDX, s_current);
+            x64_mov_reg_from_rbp(e, REG_RCX, s_value);
+            x64_call_abs(e, (void *)(uintptr_t)rt_builtin_patch_byte, "rt_builtin_patch_byte");
+        }
+        return;
+    }
+
+    const Builtin *builtin = find_builtin(name);
+    if (!builtin) { emit_error(e, "line %d: unknown builtin '%s'", expr->line, name); return; }
+    if (argc != builtin->arity) {
+        emit_error(e, "line %d: %s expects %zu argument(s), got %zu", expr->line, name, builtin->arity, argc);
+        return;
+    }
+    emit_c_call(e, builtin->pass_rt, (void *)(uintptr_t)builtin->function, builtin->label, &expr->as.call.args);
+}
+
+static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size_t *fail_jumps, size_t *fail_count, size_t max_fails) {
+    if (pat->kind == EXPR_VAR) {
+        if (strcmp(pat->as.var.name, "_") == 0) return;
+        int existing = find_local(e, pat->as.var.name);
+        if (existing >= 0) {
+            x64_mov_reg_from_rbp(e, REG_RAX, value_slot);
+            x64_mov_reg_from_rbp(e, REG_RCX, existing);
+            uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
+            emit_insn(e, cmp, 3, "cmp rax, rcx");
+            if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
+        } else {
+            bind_local_to_slot(e, pat->as.var.name, value_slot);
+        }
+        return;
+    }
+    if (pat->kind == EXPR_INT) {
+        x64_mov_rax_imm(e, pat->as.int_value);
+        uint8_t mov_rcx_rax[3] = { 0x48, 0x89, 0xc1 };
+        emit_insn(e, mov_rcx_rax, 3, "mov rcx, rax");
+        x64_mov_reg_from_rbp(e, REG_RAX, value_slot);
+        uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
+        emit_insn(e, cmp, 3, "cmp rax, rcx");
+        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
+        return;
+    }
+    if (pat->kind == EXPR_ATOM) {
+        int64_t ptr = rt_intern_string(e->rt, pat->as.string_value);
+        x64_mov_reg_imm64(e, REG_RCX, (uint64_t)ptr, pat->as.string_value);
+        x64_mov_reg_from_rbp(e, REG_RAX, value_slot);
+        uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
+        emit_insn(e, cmp, 3, "cmp rax, rcx");
+        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
+        return;
+    }
+    if (pat->kind == EXPR_STRING) {
+        int64_t ptr = rt_intern_string(e->rt, pat->as.string_value);
+        x64_mov_reg_from_rbp(e, REG_RDI, value_slot);
+        x64_mov_reg_imm64(e, REG_RSI, (uint64_t)ptr, pat->as.string_value);
+        x64_call_abs(e, (void *)(uintptr_t)rt_builtin_string_equal, "rt_builtin_string_equal");
+        uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+        emit_insn(e, test_aa, 3, "test rax, rax");
+        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jz_placeholder(e);
+        return;
+    }
+    emit_error(e, "unsupported pattern kind");
+}
+
+static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
+
+/* Every instruction remembers the source line it came from (for error messages). */
+static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
+    if (!expr || e->failed) return;
+    int saved_line = e->current_line;
+    if (expr->line > 0) e->current_line = expr->line;
+    emit_expr_inner(e, expr, tail);
+    e->current_line = saved_line;
+}
+
+static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
+    switch (expr->kind) {
+        case EXPR_INT:
+            x64_mov_rax_imm(e, expr->as.int_value);
+            break;
+
+        case EXPR_ATOM:
+        case EXPR_STRING: {
+            int64_t ptr = rt_intern_string(e->rt, expr->as.string_value);
+            x64_mov_reg_imm64(e, REG_RAX, (uint64_t)ptr, expr->as.string_value);
+            break;
+        }
+
+        case EXPR_VAR: {
+            int offset = find_local(e, expr->as.var.name);
+            if (offset < 0) {
+                emit_error(e, "line %d: undefined variable '%s'", expr->line, expr->as.var.name);
+                return;
+            }
+            x64_mov_reg_from_rbp(e, REG_RAX, offset);
+            break;
+        }
+
+        case EXPR_RETURN: {
+            emit_expr(e, expr->as.return_expr.value, true);
+            if (!e->failed) x64_epilogue(e);
+            break;
+        }
+
+        case EXPR_ATTR: {
+            AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.string_value);
+            char label[EDIT_MAX_NAME + 4];
+            snprintf(label, sizeof(label), "@%s", expr->as.string_value);
+            size_t insn_index = x64_mov_reg_imm64(e, REG_RAX, (uint64_t)entry->table[1], label);
+            if (e->attr_fixup_count == e->attr_fixup_capacity) {
+                size_t next = e->attr_fixup_capacity ? e->attr_fixup_capacity * 2 : 8;
+                e->attr_fixups = realloc(e->attr_fixups, next * sizeof(AttrFixup));
+                e->attr_fixup_capacity = next;
+            }
+            AttrFixup *fixup = &e->attr_fixups[e->attr_fixup_count++];
+            fixup->imm64_offset = e->insns[insn_index].offset + 2;
+            fixup->entry = entry;
+            break;
+        }
+
+        case EXPR_ATTR_SET: {
+            emit_expr(e, expr->as.attr_set.value, false);
+            if (e->failed) return;
+            AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.attr_set.name);
+            char label[EDIT_MAX_NAME + 10];
+            snprintf(label, sizeof(label), "@%s entry", expr->as.attr_set.name);
+            x64_mov_reg_imm64(e, REG_RSI, (uint64_t)(uintptr_t)&entry->table, label);
+            uint8_t load_table[3] = { 0x48, 0x8b, 0x36 };
+            emit_insn(e, load_table, 3, "mov rsi, [rsi]  ; the site table (it can grow)");
+            uint8_t load_count[3] = { 0x48, 0x8b, 0x0e };
+            emit_insn(e, load_count, 3, "mov rcx, [rsi]");
+            size_t loop_offset = e->length;
+            uint8_t load_ptr[5] = { 0x48, 0x8b, 0x54, 0xce, 0x08 };
+            emit_insn(e, load_ptr, 5, "mov rdx, [rsi + rcx*8 + 8]");
+            uint8_t store_value[3] = { 0x48, 0x89, 0x02 };
+            emit_insn(e, store_value, 3, "mov [rdx], rax  ; patch @%s in code!", expr->as.attr_set.name);
+            uint8_t dec_rcx[3] = { 0x48, 0xff, 0xc9 };
+            emit_insn(e, dec_rcx, 3, "dec rcx");
+            size_t jnz_loop = x64_emit_jnz_placeholder(e);
+            x64_patch_rel32(e, jnz_loop, loop_offset, "jnz");
+            break;
+        }
+
+        case EXPR_ONCE: {
+            uint8_t jump_bytes[5] = { 0xe9, 0, 0, 0, 0 };
+            size_t jump_index = emit_insn(e, jump_bytes, 5, "jmp +0  ; once (self-patching)");
+            size_t disp_offset = e->insns[jump_index].offset + 1;
+            size_t body_offset = e->length;
+
+            emit_expr(e, expr->as.once_expr.body, false);
+            if (e->failed) return;
+
+            size_t mov_index = x64_mov_reg_imm64(e, REG_R11, 0, "once rw patch site");
+            if (e->once_fixup_count == e->once_fixup_capacity) {
+                size_t next = e->once_fixup_capacity ? e->once_fixup_capacity * 2 : 4;
+                e->once_fixups = realloc(e->once_fixups, next * sizeof(OnceFixup));
+                e->once_fixup_capacity = next;
+            }
+            e->once_fixups[e->once_fixup_count++] = (OnceFixup){
+                .imm64_offset = e->insns[mov_index].offset + 2,
+                .target_disp_offset = disp_offset
+            };
+
+            uint8_t patch_imm[7] = { 0x41, 0xc7, 0x03, 0, 0, 0, 0 };
+            size_t patch_index = emit_insn(e, patch_imm, 7, "mov dword [r11], <skip>");
+            size_t jump_done = x64_emit_jump_placeholder(e);
+
+            size_t skip_offset = e->length;
+            int32_t skip_disp = (int32_t)((int64_t)skip_offset - (int64_t)body_offset);
+            put_u32(e->buffer + e->insns[patch_index].offset + 3, (uint32_t)skip_disp);
+            snprintf(e->insns[patch_index].nasm, sizeof(e->insns[patch_index].nasm),
+                     "mov dword [r11], 0x%x  ; rewrite once jmp!", (unsigned)skip_disp);
+
+            x64_mov_rax_imm(e, 0);
+            x64_patch_rel32(e, jump_done, e->length, "jmp");
+            break;
+        }
+
+        case EXPR_ASSIGN: {
+            emit_expr(e, expr->as.assign.value, false);
+            if (e->failed) return;
+            int offset = get_or_alloc_local(e, expr->as.assign.name);
+            x64_mov_rbp_from_reg(e, offset, REG_RAX);
+            break;
+        }
+
+        case EXPR_UNARY: {
+            emit_expr(e, expr->as.unary.operand, false);
+            if (e->failed) return;
+            if (expr->as.unary.op == OP_MINUS) {
+                uint8_t b[3] = { 0x48, 0xf7, 0xd8 };
+                emit_insn(e, b, 3, "neg rax");
+            } else if (expr->as.unary.op == OP_NOT) {
+                uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+                uint8_t sete[3]    = { 0x0f, 0x94, 0xc0 };
+                uint8_t movzx[4]   = { 0x48, 0x0f, 0xb6, 0xc0 };
+                emit_insn(e, test_aa, 3, "test rax, rax");
+                emit_insn(e, sete, 3, "sete al");
+                emit_insn(e, movzx, 4, "movzx rax, al");
+            }
+            break;
+        }
+
+        case EXPR_BINARY: {
+            if (expr->as.binary.op == OP_CONCAT) {
+                emit_expr(e, expr->as.binary.left, false);
+                if (e->failed) return;
+                int lhs_slot = alloc_slot(e);
+                x64_mov_rbp_from_reg(e, lhs_slot, REG_RAX);
+
+                emit_expr(e, expr->as.binary.right, false);
+                if (e->failed) return;
+                int rhs_slot = alloc_slot(e);
+                x64_mov_rbp_from_reg(e, rhs_slot, REG_RAX);
+
+                x64_mov_reg_from_rbp(e, REG_RDI, lhs_slot);
+                x64_mov_reg_from_rbp(e, REG_RSI, rhs_slot);
+                x64_call_abs(e, (void *)(uintptr_t)rt_builtin_string_concat, "rt_builtin_string_concat  ; <> (words are addresses of text)");
+                break;
+            }
+            if (expr->as.binary.op == OP_AND) {
+                emit_expr(e, expr->as.binary.left, false);
+                if (e->failed) return;
+                uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+                emit_insn(e, test_aa, 3, "test rax, rax");
+                size_t jz_done = x64_emit_jz_placeholder(e);
+                emit_expr(e, expr->as.binary.right, tail);
+                x64_patch_rel32(e, jz_done, e->length, "jz");
+                break;
+            }
+            if (expr->as.binary.op == OP_OR) {
+                emit_expr(e, expr->as.binary.left, false);
+                if (e->failed) return;
+                uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+                emit_insn(e, test_aa, 3, "test rax, rax");
+                size_t jnz_done = x64_emit_jnz_placeholder(e);
+                emit_expr(e, expr->as.binary.right, tail);
+                x64_patch_rel32(e, jnz_done, e->length, "jnz");
+                break;
+            }
+
+            emit_expr(e, expr->as.binary.left, false);
+            if (e->failed) return;
+            int lhs_slot = alloc_slot(e);
+            x64_mov_rbp_from_reg(e, lhs_slot, REG_RAX);
+
+            emit_expr(e, expr->as.binary.right, false);
+            if (e->failed) return;
+            uint8_t mov_rcx_rax[3] = { 0x48, 0x89, 0xc1 };
+            emit_insn(e, mov_rcx_rax, 3, "mov rcx, rax");
+            x64_mov_reg_from_rbp(e, REG_RAX, lhs_slot);
+
+            switch (expr->as.binary.op) {
+                case OP_PLUS:    { uint8_t b[3] = { 0x48, 0x01, 0xc8 }; emit_insn(e, b, 3, "add rax, rcx"); break; }
+                case OP_MINUS:   { uint8_t b[3] = { 0x48, 0x29, 0xc8 }; emit_insn(e, b, 3, "sub rax, rcx"); break; }
+                case OP_STAR:    { uint8_t b[4] = { 0x48, 0x0f, 0xaf, 0xc1 }; emit_insn(e, b, 4, "imul rax, rcx"); break; }
+                case OP_SLASH:   {
+                    uint8_t cqo[2] = { 0x48, 0x99 }; uint8_t idiv[3] = { 0x48, 0xf7, 0xf9 };
+                    emit_insn(e, cqo, 2, "cqo"); emit_insn(e, idiv, 3, "idiv rcx"); break;
+                }
+                case OP_PERCENT: {
+                    uint8_t cqo[2] = { 0x48, 0x99 }; uint8_t idiv[3] = { 0x48, 0xf7, 0xf9 }; uint8_t mrd[3] = { 0x48, 0x89, 0xd0 };
+                    emit_insn(e, cqo, 2, "cqo"); emit_insn(e, idiv, 3, "idiv rcx"); emit_insn(e, mrd, 3, "mov rax, rdx"); break;
+                }
+                case OP_AMP:     { uint8_t b[3] = { 0x48, 0x21, 0xc8 }; emit_insn(e, b, 3, "and rax, rcx"); break; }
+                case OP_BAR:     { uint8_t b[3] = { 0x48, 0x09, 0xc8 }; emit_insn(e, b, 3, "or rax, rcx"); break; }
+                case OP_CARET:   { uint8_t b[3] = { 0x48, 0x31, 0xc8 }; emit_insn(e, b, 3, "xor rax, rcx"); break; }
+                case OP_SHL:     { uint8_t b[3] = { 0x48, 0xd3, 0xe0 }; emit_insn(e, b, 3, "shl rax, cl"); break; }
+                case OP_SHR:     { uint8_t b[3] = { 0x48, 0xd3, 0xf8 }; emit_insn(e, b, 3, "sar rax, cl"); break; }
+                case OP_EQ: case OP_NEQ: case OP_LT: case OP_LE: case OP_GT: case OP_GE: {
+                    uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
+                    emit_insn(e, cmp, 3, "cmp rax, rcx");
+                    uint8_t cc = 0x94; const char *mnem = "sete al";
+                    switch (expr->as.binary.op) {
+                        case OP_EQ:  cc = 0x94; mnem = "sete al";  break;
+                        case OP_NEQ: cc = 0x95; mnem = "setne al"; break;
+                        case OP_LT:  cc = 0x9c; mnem = "setl al";  break;
+                        case OP_LE:  cc = 0x9e; mnem = "setle al"; break;
+                        case OP_GT:  cc = 0x9f; mnem = "setg al";  break;
+                        case OP_GE:  cc = 0x9d; mnem = "setge al"; break;
+                        default: break;
+                    }
+                    uint8_t setcc[3] = { 0x0f, cc, 0xc0 };
+                    uint8_t movzx[4] = { 0x48, 0x0f, 0xb6, 0xc0 };
+                    emit_insn(e, setcc, 3, "%s", mnem);
+                    emit_insn(e, movzx, 4, "movzx rax, al");
+                    break;
+                }
+                default:
+                    emit_error(e, "unsupported binary operator");
+                    break;
+            }
+            break;
+        }
+
+        case EXPR_CALL: {
+            const char *full_name = codegen_full_name(expr->as.call.callee);
+            if (full_name && !rt_find_cell_by_name(e->rt, expr->as.call.callee)) {
+                emit_error(e, "line %d: edit writes out words of 6 letters or fewer: use %s, not %s",
+                           expr->line, full_name, expr->as.call.callee);
+                return;
+            }
+            if (is_builtin_name(expr->as.call.callee)) {
+                emit_builtin_call(e, expr);
+                break;
+            }
+            size_t argc = expr->as.call.args.count;
+            if (argc > EDIT_MAX_ARGS) {
+                emit_error(e, "too many arguments to '%s' (max %d)", expr->as.call.callee, EDIT_MAX_ARGS);
+                return;
+            }
+            int arg_slots[EDIT_MAX_ARGS];
+            for (size_t i = 0; i < argc; i++) {
+                emit_expr(e, expr->as.call.args.items[i], false);
+                if (e->failed) return;
+                arg_slots[i] = alloc_slot(e);
+                x64_mov_rbp_from_reg(e, arg_slots[i], REG_RAX);
+            }
+            for (size_t i = 0; i < argc; i++) {
+                x64_mov_reg_from_rbp(e, ARG_REGS[i], arg_slots[i]);
+            }
+            CodeCell *target = rt_get_or_create_cell(e->rt, expr->as.call.callee, (int)argc);
+            if (!target) { emit_error(e, "cannot map memory for %s/%zu", expr->as.call.callee, argc); return; }
+            if (tail) {
+                x64_mov_reg_imm64(e, REG_R10, (uint64_t)(uintptr_t)target->trampoline, target->name);
+                uint8_t mov_sp_bp[3] = { 0x48, 0x89, 0xec };
+                uint8_t pop_rbp[1]   = { 0x5d };
+                uint8_t jump_r10[3]   = { 0x41, 0xff, 0xe2 };
+                emit_insn_tagged(e, mov_sp_bp, 3, false, true, "mov rsp, rbp");
+                emit_insn_tagged(e, pop_rbp,   1, false, true, "pop rbp");
+                emit_insn_tagged(e, jump_r10,   3, false, true, "jmp r10  ; tail call %s", target->name);
+            } else {
+                x64_call_abs(e, target->trampoline, target->name);
+            }
+            break;
+        }
+
+        case EXPR_IF: {
+            emit_expr(e, expr->as.if_expr.cond, false);
+            if (e->failed) return;
+            uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+            emit_insn(e, test_aa, 3, "test rax, rax");
+            size_t jz_else = x64_emit_jz_placeholder(e);
+
+            emit_expr(e, expr->as.if_expr.then_branch, tail);
+            if (e->failed) return;
+            size_t jump_end = x64_emit_jump_placeholder(e);
+
+            x64_patch_rel32(e, jz_else, e->length, "jz");
+            if (expr->as.if_expr.else_branch) emit_expr(e, expr->as.if_expr.else_branch, tail);
+            else x64_mov_rax_imm(e, 0);
+            x64_patch_rel32(e, jump_end, e->length, "jmp");
+            break;
+        }
+
+        case EXPR_COND: {
+            size_t *done_jmps = calloc(expr->as.cond_expr.count + 1, sizeof(size_t));
+            size_t done_count = 0;
+            for (size_t i = 0; i < expr->as.cond_expr.count; i++) {
+                emit_expr(e, expr->as.cond_expr.clauses[i].test, false);
+                if (e->failed) { free(done_jmps); return; }
+                uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+                emit_insn(e, test_aa, 3, "test rax, rax");
+                size_t jz_next = x64_emit_jz_placeholder(e);
+
+                int saved = e->local_count;
+                emit_expr(e, expr->as.cond_expr.clauses[i].body, tail);
+                e->local_count = saved;
+                if (e->failed) { free(done_jmps); return; }
+                done_jmps[done_count++] = x64_emit_jump_placeholder(e);
+
+                x64_patch_rel32(e, jz_next, e->length, "jz");
+            }
+            x64_mov_rax_imm(e, 0);
+            for (size_t i = 0; i < done_count; i++) x64_patch_rel32(e, done_jmps[i], e->length, "jmp");
+            free(done_jmps);
+            break;
+        }
+
+        case EXPR_CASE: {
+            emit_expr(e, expr->as.case_expr.subject, false);
+            if (e->failed) return;
+            int subj_slot = alloc_slot(e);
+            x64_mov_rbp_from_reg(e, subj_slot, REG_RAX);
+
+            size_t *done_jmps = calloc(expr->as.case_expr.count + 1, sizeof(size_t));
+            size_t done_count = 0;
+            for (size_t i = 0; i < expr->as.case_expr.count; i++) {
+                int saved = e->local_count;
+                size_t fail_jmps[8];
+                size_t fail_count = 0;
+                emit_pattern_match(e, expr->as.case_expr.clauses[i].pattern, subj_slot, fail_jmps, &fail_count, 8);
+                if (expr->as.case_expr.clauses[i].guard) {
+                    emit_expr(e, expr->as.case_expr.clauses[i].guard, false);
+                    uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+                    emit_insn(e, test_aa, 3, "test rax, rax");
+                    if (fail_count < 8) fail_jmps[fail_count++] = x64_emit_jz_placeholder(e);
+                }
+                emit_expr(e, expr->as.case_expr.clauses[i].body, tail);
+                e->local_count = saved;
+                if (e->failed) { free(done_jmps); return; }
+                done_jmps[done_count++] = x64_emit_jump_placeholder(e);
+
+                for (size_t f = 0; f < fail_count; f++) {
+                    const char *mnem = (e->buffer[e->insns[fail_jmps[f]].offset + 1] == 0x85) ? "jnz" : "jz";
+                    x64_patch_rel32(e, fail_jmps[f], e->length, mnem);
+                }
+            }
+            x64_mov_rax_imm(e, 0);
+            for (size_t i = 0; i < done_count; i++) x64_patch_rel32(e, done_jmps[i], e->length, "jmp");
+            free(done_jmps);
+            break;
+        }
+
+        case EXPR_WHILE: {
+            size_t loop_start = e->length;
+            emit_expr(e, expr->as.while_expr.cond, false);
+            if (e->failed) return;
+            uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+            emit_insn(e, test_aa, 3, "test rax, rax");
+            size_t jz_done = x64_emit_jz_placeholder(e);
+
+            emit_expr(e, expr->as.while_expr.body, false);
+            if (e->failed) return;
+            size_t jump_back = x64_emit_jump_placeholder(e);
+            x64_patch_rel32(e, jump_back, loop_start, "jmp");
+
+            x64_patch_rel32(e, jz_done, e->length, "jz");
+            x64_mov_rax_imm(e, 0);
+            break;
+        }
+
+        case EXPR_BLOCK: {
+            if (expr->as.block.stmts.count == 0) {
+                x64_mov_rax_imm(e, 0);
+                break;
+            }
+            for (size_t i = 0; i < expr->as.block.stmts.count; i++) {
+                bool is_last = (i + 1 == expr->as.block.stmts.count);
+                emit_expr(e, expr->as.block.stmts.items[i], tail && is_last);
+                if (e->failed) return;
+            }
+            break;
+        }
+
+        case EXPR_ALTER:
+        case EXPR_CLAUSE_PREPEND: {
+            FnDef *tmpl = calloc(1, sizeof(FnDef));
+            if (!tmpl) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+            tmpl->name = copy_string(expr->as.alter_expr.target_name);
+            tmpl->is_cell = true;
+            tmpl->param_count = expr->as.alter_expr.param_count;
+            tmpl->clause_count = 1;
+            tmpl->clause_capacity = 1;
+            tmpl->clauses = calloc(1, sizeof(FnClause));
+            tmpl->clauses[0].param_count = tmpl->param_count;
+            for (int i = 0; i < tmpl->param_count; i++) {
+                tmpl->clauses[0].patterns[i] = expr_clone(expr->as.alter_expr.patterns[i]);
+            }
+            tmpl->clauses[0].guard = expr_clone(expr->as.alter_expr.guard);
+            tmpl->clauses[0].body = expr_clone(expr->as.alter_expr.body);
+
+            /* Collect bake(...) expressions across patterns, guard, and body in pre-order */
+            int total_bakes = 0;
+            for (int i = 0; i < tmpl->param_count; i++) total_bakes += expr_count_bakes(tmpl->clauses[0].patterns[i]);
+            total_bakes += expr_count_bakes(tmpl->clauses[0].guard) + expr_count_bakes(tmpl->clauses[0].body);
+            if (total_bakes > EDIT_MAX_BAKES) {
+                emit_error(e, "line %d: alter %s uses %d unquote/bake values (at most %d)",
+                           expr->line, tmpl->name, total_bakes, EDIT_MAX_BAKES);
+                fndef_free(tmpl);
+                return;
+            }
+            Expr *bake_exprs[EDIT_MAX_BAKES];
+            int bake_count = 0;
+            for (int i = 0; i < tmpl->param_count; i++) {
+                expr_collect_bakes(tmpl->clauses[0].patterns[i], bake_exprs, &bake_count, EDIT_MAX_BAKES);
+            }
+            expr_collect_bakes(tmpl->clauses[0].guard, bake_exprs, &bake_count, EDIT_MAX_BAKES);
+            expr_collect_bakes(tmpl->clauses[0].body, bake_exprs, &bake_count, EDIT_MAX_BAKES);
+
+            int64_t template_id = rt_register_template(e->rt, tmpl);
+            int base_offset = 0;
+            if (bake_count > 0) {
+                base_offset = alloc_slots_contiguous(e, bake_count);
+                for (int i = 0; i < bake_count; i++) {
+                    emit_expr(e, bake_exprs[i], false);
+                    if (e->failed) return;
+                    x64_mov_rbp_from_reg(e, base_offset - i * 8, REG_RAX);
+                }
+            }
+
+            int64_t mode = (expr->kind == EXPR_CLAUSE_PREPEND) ? 1 : 0;
+            x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+            x64_mov_reg_imm64(e, REG_RSI, (uint64_t)template_id, tmpl->name);
+            if (bake_count > 0) x64_lea_rdx_rbp(e, base_offset);
+            else x64_mov_reg_imm64(e, REG_RDX, 0, "NULL");
+            x64_mov_reg_imm64(e, REG_RCX, (uint64_t)bake_count, "bake_count");
+            x64_mov_reg_imm64(e, REG_R8,  (uint64_t)mode, mode ? "prepend" : "replace");
+            x64_call_abs(e, (void *)(uintptr_t)rt_builtin_alter_apply, "rt_builtin_alter_apply");
+            break;
+        }
+
+        case EXPR_BAKE:
+            emit_error(e, "line %d: 'bake(...)' / 'unquote(...)' is only valid inside a live rewrite", expr->line);
+            break;
+    }
+}
+
+/* ---------- Placing code in executable memory ---------- */
+
+static bool finalize_to_arena(
+    Runtime *rt,
+    Emitter *e,
+    size_t sub_index,
+    uint8_t **code_out,
+    size_t *length_out,
+    InsnInfo **insns_out,
+    size_t *insn_count_out,
+    char *error,
+    size_t error_size
+) {
+    int aligned = (e->frame_bytes + 15) & ~15;
+    InsnInfo *sub_info = &e->insns[sub_index];
+    put_u32(e->buffer + sub_info->offset + 3, (uint32_t)aligned);
+    snprintf(sub_info->nasm, sizeof(sub_info->nasm), "sub rsp, %d", aligned);
+
+    uint8_t *executable = NULL, *writable = NULL;
+    if (!arena_take(rt, &rt->code, e->length, &executable, &writable)) {
+        snprintf(error, error_size, "cannot map more executable memory");
+        return false;
+    }
+
+    for (size_t i = 0; i < e->once_fixup_count; i++) {
+        uint8_t *writable_target = writable + e->once_fixups[i].target_disp_offset;
+        put_u64(e->buffer + e->once_fixups[i].imm64_offset, (uint64_t)(uintptr_t)writable_target);
+    }
+
+    arena_write_begin(rt, &rt->code, executable, e->length);
+    memcpy(writable, e->buffer, e->length);
+    arena_write_end(rt, &rt->code, executable, e->length);
+
+    for (size_t i = 0; i < e->attr_fixup_count; i++) {
+        rt_register_attr_site(rt, e->attr_fixups[i].entry, writable + e->attr_fixups[i].imm64_offset);
+    }
+
+    *code_out = executable;
+    *length_out = e->length;
+    if (insns_out && insn_count_out) {
+        *insns_out = e->insns;
+        *insn_count_out = e->insn_count;
+        e->insns = NULL;
+    }
+    return true;
+}
+
+static bool is_simple_single_clause(const FnDef *fn) {
+    if (fn->clause_count != 1) return false;
+    if (fn->clauses[0].guard != NULL) return false;
+    for (int i = 0; i < fn->clauses[0].param_count; i++) {
+        if (fn->clauses[0].patterns[i]->kind != EXPR_VAR) return false;
+        if (strcmp(fn->clauses[0].patterns[i]->as.var.name, "_") == 0) return false;
+    }
+    return true;
+}
+
+static bool block_ends_with_return(const Expr *expr) {
+    if (!expr) return false;
+    if (expr->kind == EXPR_RETURN) return true;
+    if (expr->kind == EXPR_BLOCK && expr->as.block.stmts.count > 0) {
+        return block_ends_with_return(expr->as.block.stmts.items[expr->as.block.stmts.count - 1]);
+    }
+    return false;
+}
+
+void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
+    uint8_t stub[EDIT_TRAMPOLINE_SIZE];
+    stub[0] = 0x49; stub[1] = 0xbb;                     /* mov r11, target */
+    put_u64(stub + 2, (uint64_t)(uintptr_t)target);
+    stub[10] = 0x41; stub[11] = 0xff; stub[12] = 0xe3;  /* jmp r11 */
+    stub[13] = 0x90; stub[14] = 0x90; stub[15] = 0x90;
+
+    arena_write_begin(rt, &rt->trampolines, cell->trampoline, EDIT_TRAMPOLINE_SIZE);
+    memcpy(cell->trampoline_writable, stub, EDIT_TRAMPOLINE_SIZE);
+    arena_write_end(rt, &rt->trampolines, cell->trampoline, EDIT_TRAMPOLINE_SIZE);
+}
+
+/* A function that is called before it exists lands here: the stub passes the
+ * runtime, the function, and the caller's return address to a C handler that
+ * reports "undefined function f/2, called from ..." and stops the program. */
+bool codegen_install_undefined_stub(Runtime *rt, CodeCell *cell) {
+    uint8_t stub[48];
+    size_t at = 0;
+    stub[at++] = 0x48; stub[at++] = 0xbf; put_u64(stub + at, (uint64_t)(uintptr_t)rt);   at += 8; /* mov rdi, runtime */
+    stub[at++] = 0x48; stub[at++] = 0xbe; put_u64(stub + at, (uint64_t)(uintptr_t)cell); at += 8; /* mov rsi, cell */
+    stub[at++] = 0x48; stub[at++] = 0x8b; stub[at++] = 0x14; stub[at++] = 0x24;                     /* mov rdx, [rsp] */
+    stub[at++] = 0x48; stub[at++] = 0x83; stub[at++] = 0xec; stub[at++] = 0x08;                     /* sub rsp, 8 (align) */
+    stub[at++] = 0x49; stub[at++] = 0xba;
+    put_u64(stub + at, (uint64_t)(uintptr_t)rt_builtin_undefined_function); at += 8;                 /* mov r10, handler */
+    stub[at++] = 0x41; stub[at++] = 0xff; stub[at++] = 0xd2;                                         /* call r10 */
+    stub[at++] = 0x0f; stub[at++] = 0x0b;                                                            /* ud2 (never reached) */
+
+    uint8_t *executable = NULL, *writable = NULL;
+    if (!arena_take(rt, &rt->code, at, &executable, &writable)) return false;
+    arena_write_begin(rt, &rt->code, executable, at);
+    memcpy(writable, stub, at);
+    arena_write_end(rt, &rt->code, executable, at);
+    cell->undefined_stub = executable;
+    codegen_patch_trampoline(rt, cell, executable);
+    return true;
+}
+
+static void emit_prologue(Emitter *e, size_t *sub_index_out) {
+    uint8_t push_rbp[1]  = { 0x55 };
+    uint8_t mov_bp_sp[3] = { 0x48, 0x89, 0xe5 };
+    uint8_t sub_sp[7]    = { 0x48, 0x81, 0xec, 0, 0, 0, 0 };
+    emit_insn_tagged(e, push_rbp,  1, true, false, "push rbp");
+    emit_insn_tagged(e, mov_bp_sp, 3, true, false, "mov rbp, rsp");
+    *sub_index_out = emit_insn_tagged(e, sub_sp, 7, true, false, "sub rsp, 0");
+}
+
+static void free_emitter(Emitter *e) {
+    free(e->buffer);
+    free(e->insns);
+    free(e->attr_fixups);
+    free(e->once_fixups);
+}
+
+/* Compiles cell->ast into new machine code and points the trampoline at it.
+ * The replaced code is handed back in *previous_out (the caller keeps or frees it). */
+bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size) {
+    memset(previous_out, 0, sizeof(*previous_out));
+    Emitter e;
+    memset(&e, 0, sizeof(e));
+    e.rt = rt;
+    e.error = error;
+    e.error_size = error_size;
+
+    const FnDef *fn = cell->ast;
+    if (fn->clause_count > 0 && fn->clauses[0].body) e.current_line = fn->clauses[0].body->line;
+    size_t sub_index = 0;
+    emit_prologue(&e, &sub_index);
+
+    if (is_simple_single_clause(fn)) {
+        const FnClause *clause = &fn->clauses[0];
+        for (int i = 0; i < clause->param_count; i++) {
+            int offset = get_or_alloc_local(&e, clause->patterns[i]->as.var.name);
+            x64_mov_rbp_from_reg(&e, offset, ARG_REGS[i]);
+        }
+        emit_expr(&e, clause->body, true);
+        if (!e.failed && !block_ends_with_return(clause->body)) x64_epilogue(&e);
+    } else {
+        int param_slots[EDIT_MAX_PARAMS];
+        for (int i = 0; i < fn->param_count; i++) {
+            param_slots[i] = alloc_slot(&e);
+            x64_mov_rbp_from_reg(&e, param_slots[i], ARG_REGS[i]);
+        }
+        for (size_t c = 0; c < fn->clause_count && !e.failed; c++) {
+            const FnClause *clause = &fn->clauses[c];
+            e.local_count = 0;
+            size_t fail_jumps[16];
+            size_t fail_count = 0;
+            for (int i = 0; i < clause->param_count; i++) {
+                emit_pattern_match(&e, clause->patterns[i], param_slots[i], fail_jumps, &fail_count, 16);
+            }
+            if (clause->guard) {
+                emit_expr(&e, clause->guard, false);
+                uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+                emit_insn(&e, test_aa, 3, "test rax, rax");
+                if (fail_count < 16) fail_jumps[fail_count++] = x64_emit_jz_placeholder(&e);
+            }
+            emit_expr(&e, clause->body, true);
+            if (!e.failed && !block_ends_with_return(clause->body)) x64_epilogue(&e);
+
+            for (size_t f = 0; f < fail_count; f++) {
+                const char *mnemonic = (e.buffer[e.insns[fail_jumps[f]].offset + 1] == 0x85) ? "jnz" : "jz";
+                x64_patch_rel32(&e, fail_jumps[f], e.length, mnemonic);
+            }
+        }
+        if (!e.failed) {
+            char who[EDIT_MAX_NAME + 16];
+            snprintf(who, sizeof(who), "%s/%d", fn->name, fn->param_count);
+            int64_t name_address = rt_intern_string(rt, who);
+            x64_mov_reg_imm64(&e, REG_RDI, (uint64_t)(uintptr_t)rt, "runtime");
+            x64_mov_reg_imm64(&e, REG_RSI, (uint64_t)name_address, who);
+            x64_mov_reg_imm64(&e, REG_RDX, (uint64_t)(fn->clause_count ? fn->clauses[0].body->line : 0), "line");
+            x64_call_abs(&e, (void *)(uintptr_t)rt_builtin_no_match_error, "rt_builtin_no_match_error");
+            x64_epilogue(&e);
+        }
+    }
+
+    bool ok = false;
+    uint8_t *code = NULL;
+    size_t code_length = 0;
+    InsnInfo *insns = NULL;
+    size_t insn_count = 0;
+    if (!e.failed) {
+        ok = finalize_to_arena(rt, &e, sub_index, &code, &code_length, &insns, &insn_count, error, error_size);
+    }
+    free_emitter(&e);
+    if (!ok) return false;
+
+    if (cell->code) {
+        /* the old code's @attribute sites will never be read again: stop patching them */
+        rt_forget_attr_sites(rt, arena_writable(&rt->code, cell->code), cell->code_length);
+        previous_out->version = cell->version;
+        previous_out->code = cell->code;
+        previous_out->code_length = cell->code_length;
+        previous_out->insns = cell->insns;
+        previous_out->insn_count = cell->insn_count;
+    } else {
+        free(cell->insns);
+    }
+
+    cell->insns = insns;
+    cell->insn_count = insn_count;
+    cell->insn_capacity = insn_count;
+    cell->patch_count = 0;
+    cell->raw_patched = false;
+    cell->is_cell = fn->is_cell;
+    cell->code = code;
+    cell->code_length = code_length;
+    cell->version++;
+
+    codegen_patch_trampoline(rt, cell, code);
+    return true;
+}
+
+bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
+                           InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
+    Emitter e;
+    memset(&e, 0, sizeof(e));
+    e.rt = rt;
+    e.error = error;
+    e.error_size = error_size;
+
+    size_t sub_index = 0;
+    emit_prologue(&e, &sub_index);
+    emit_expr(&e, body, false);
+    if (!e.failed && !block_ends_with_return(body)) x64_epilogue(&e);
+
+    bool ok = false;
+    if (!e.failed) {
+        ok = finalize_to_arena(rt, &e, sub_index, code_out, length_out, insns_out, insn_count_out, error, error_size);
+    }
+    free_emitter(&e);
+    return ok;
+}
+
+bool codegen_patch_bytes(
+    Runtime *rt,
+    CodeCell *cell,
+    size_t offset,
+    const uint8_t *bytes,
+    size_t count,
+    const char *note,
+    char *error,
+    size_t error_size
+) {
+    if (!cell || !cell->code) {
+        snprintf(error, error_size, "function has no machine code");
+        return false;
+    }
+    if (offset + count > cell->code_length) {
+        snprintf(error, error_size, "patch at byte %zu (+%zu) is outside %s/%d (%zu bytes)",
+                 offset, count, cell->name, cell->arity, cell->code_length);
+        return false;
+    }
+
+    /* Warnings, never refusals: edit lets you break things on purpose. */
+    for (size_t i = 0; i < cell->insn_count; i++) {
+        const InsnInfo *insn = &cell->insns[i];
+        if (offset < insn->offset + insn->length && offset + count > insn->offset) {
+            if (insn->is_prologue) {
+                fprintf(stderr, "edit: warning: raw patch at +0x%zx changes the setup code of %s/%d (%s)\n",
+                        offset, cell->name, cell->arity, insn->nasm);
+            } else if (insn->is_epilogue) {
+                fprintf(stderr, "edit: warning: raw patch at +0x%zx changes the exit code of %s/%d (%s)\n",
+                        offset, cell->name, cell->arity, insn->nasm);
+            }
+        }
+    }
+
+    /* Before the first raw patch, keep the clean version so revert(:f) can go back. */
+    if (!cell->raw_patched) {
+        uint8_t *backup = NULL, *backup_writable = NULL;
+        if (arena_take(rt, &rt->code, cell->code_length, &backup, &backup_writable)) {
+            arena_write_begin(rt, &rt->code, backup, cell->code_length);
+            memcpy(backup_writable, cell->code, cell->code_length);
+            arena_write_end(rt, &rt->code, backup, cell->code_length);
+            InsnInfo *insns_copy = NULL;
+            if (cell->insn_count > 0) {
+                insns_copy = malloc(cell->insn_count * sizeof(InsnInfo));
+                if (!insns_copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+                memcpy(insns_copy, cell->insns, cell->insn_count * sizeof(InsnInfo));
+            }
+            rt_push_history(cell, (CodeVersion){
+                .version = cell->version,
+                .ast = fndef_clone(cell->ast),
+                .code = backup,
+                .code_length = cell->code_length,
+                .insns = insns_copy,
+                .insn_count = cell->insn_count
+            });
+        }
+    }
+
+    uint8_t *writable = arena_writable(&rt->code, cell->code);
+    if (!writable) {
+        snprintf(error, error_size, "cannot find the writable mapping of %s/%d", cell->name, cell->arity);
+        return false;
+    }
+    arena_write_begin(rt, &rt->code, cell->code + offset, count);
+    for (size_t i = 0; i < count; i++) {
+        uint8_t old_byte = writable[offset + i];
+        writable[offset + i] = bytes[i];
+
+        if (cell->patch_count == cell->patch_capacity) {
+            size_t next = cell->patch_capacity ? cell->patch_capacity * 2 : 8;
+            cell->patches = realloc(cell->patches, next * sizeof(RawPatch));
+            if (!cell->patches) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+            cell->patch_capacity = next;
+        }
+        RawPatch *raw_patch = &cell->patches[cell->patch_count++];
+        raw_patch->offset = offset + i;
+        raw_patch->old_byte = old_byte;
+        raw_patch->new_byte = bytes[i];
+        snprintf(raw_patch->note, sizeof(raw_patch->note), "%s", note ? note : "raw");
+    }
+    arena_write_end(rt, &rt->code, cell->code + offset, count);
+
+    cell->raw_patched = true;
+    cell->version++;
+    return true;
+}

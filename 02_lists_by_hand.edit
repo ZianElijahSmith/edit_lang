@@ -1,0 +1,79 @@
+# Lists by hand. edit has no list type: a list is made of cells in memory,
+# two words each:
+#
+#   cell + 0: the head (any word)
+#   cell + 8: the tail (the address of the next cell, or 0 at the end)
+#
+# The empty list is the word 0.
+# Run: ./edit_lang 02_lists_by_hand.edit
+
+def cons(head, tail) do
+  cell = allocate(16)
+  store_word(cell, head)
+  store_word(cell + 8, tail)
+  cell
+end
+
+def head(list), do: load_word(list)
+def tail(list), do: load_word(list + 8)
+
+def length(0), do: 0
+def length(list), do: 1 + length(tail(list))
+
+def sum(0), do: 0
+def sum(list), do: head(list) + sum(tail(list))
+
+# reverse/1 and reverse/2 are two functions: edit keys functions by name and arity.
+def reverse(list), do: reverse(list, 0)
+def reverse(0, done), do: done
+def reverse(list, done), do: reverse(tail(list), cons(head(list), done))
+
+def double_all(0), do: 0
+def double_all(list), do: cons(head(list) * 2, double_all(tail(list)))
+
+def print_items(0), do: 0
+def print_items(list) do
+  text = integer_to_string(head(list))
+  write_string(text)
+  free(text)
+  if tail(list) != 0 do
+    write_string(", ")
+  end
+  print_items(tail(list))
+end
+
+def print_list(list) do
+  write_string("[")
+  print_items(list)
+  print_string("]")
+end
+
+def free_list(0), do: 0
+def free_list(list) do
+  next = tail(list)
+  free(list)
+  free_list(next)
+end
+
+numbers = cons(1, cons(2, cons(3, 0)))
+print_list(numbers)                # [1, 2, 3]
+print(length(numbers))             # 3
+print(sum(numbers))                # 6
+
+backwards = reverse(numbers)
+print_list(backwards)              # [3, 2, 1]
+doubled = double_all(numbers)
+print_list(doubled)                # [2, 4, 6]
+
+# What a cell really is: two words at an address.
+print(load_word(numbers))          # 1, the head
+print(load_word(load_word(numbers + 8)))   # 2, the head of the tail
+
+# A list of text: the heads are addresses, and only the program knows that.
+names = cons("ada", cons("grace", 0))
+print_string(head(tail(names)))    # grace
+
+free_list(numbers)
+free_list(backwards)
+free_list(doubled)
+free_list(names)

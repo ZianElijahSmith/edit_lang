@@ -1,0 +1,3 @@
+/edit_lang
+src/*.o
+*.edit.tmp

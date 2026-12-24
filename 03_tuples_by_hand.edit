@@ -1,0 +1,82 @@
+# Tuples by hand. A tuple is a block of words: the first word holds the size,
+# then come the elements.
+#
+#   tuple + 0:  size
+#   tuple + 8:  element 0
+#   tuple + 16: element 1 ...
+#
+# Run: ./edit_lang 03_tuples_by_hand.edit
+
+def tuple_new(size) do
+  tuple = allocate(8 * (size + 1))
+  store_word(tuple, size)
+  tuple
+end
+
+def tuple_size(tuple), do: load_word(tuple)
+def tuple_get(tuple, index), do: load_word(tuple + 8 * (index + 1))
+def tuple_put(tuple, index, value), do: store_word(tuple + 8 * (index + 1), value)
+
+def pair(first, second) do
+  tuple = tuple_new(2)
+  tuple_put(tuple, 0, first)
+  tuple_put(tuple, 1, second)
+  tuple
+end
+
+# Nothing checks the index for you; this version checks it by hand.
+def element(tuple, index) do
+  if index < 0 or index >= tuple_size(tuple) do
+    print_string("index out of range")
+    0
+  else
+    tuple_get(tuple, index)
+  end
+end
+
+def print_tuple(tuple) do
+  write_string("(")
+  index = 0
+  while index < tuple_size(tuple) do
+    if index > 0 do
+      write_string(", ")
+    end
+    text = integer_to_string(tuple_get(tuple, index))
+    write_string(text)
+    free(text)
+    index = index + 1
+  end
+  print_string(")")
+end
+
+# Two results from one function: quotient and remainder.
+def divide(left, right), do: pair(left / right, left % right)
+
+result = divide(17, 5)
+print_tuple(result)                # (3, 2)
+print(element(result, 1))          # 2
+print(element(result, 9))          # index out of range, then 0
+
+three = tuple_new(3)
+tuple_put(three, 0, 10)
+tuple_put(three, 1, 20)
+tuple_put(three, 2, 30)
+print_tuple(three)                 # (10, 20, 30)
+print(tuple_size(three))           # 3
+
+# Tagging by hand. edit never knows what a word means, so when a value can be
+# a number or text, the program stores the kind next to it. alter does this
+# for you with its tag bits; here it costs one more word per value.
+def show(box) do
+  case tuple_get(box, 0) do
+    :number -> print(tuple_get(box, 1))
+    :text -> print_string(tuple_get(box, 1))
+    _ -> print_string("unknown kind")
+  end
+end
+
+show(pair(:number, 42))            # 42
+show(pair(:text, "forty-two"))     # forty-two
+
+free(result)
+free(three)

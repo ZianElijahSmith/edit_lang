@@ -1,0 +1,39 @@
+# Code that rewrites itself while it runs.
+# Run: ./edit_lang 05_self_rewrite.edit
+
+# 1. alter + unquote: bake a value into new machine code.
+def price(x), do: x
+
+def set_fee(fee) do
+  alter price(x) do
+    x + unquote(fee)
+  end
+end
+
+print(price(100))                  # 100
+set_fee(5)
+print(price(100))                  # 105: the 5 is now inside price's machine code
+write_string(source(:price))       # the new source: x + 5
+print(versions(:price))            # 2
+
+# 2. @attributes: a value stored inside the machine code itself.
+def limit(), do: @limit
+@limit = 10
+print(limit())                     # 10
+@limit = 99                        # rewrites the 8 bytes inside limit's mov instruction
+print(limit())                     # 99
+
+# 3. once: runs one time, then patches its own jump so it is skipped.
+def greet() do
+  once do
+    print_string("hello (only on the first call)")
+  end
+  0
+end
+
+greet()
+greet()
+
+# 4. revert: go back one version.
+revert(:price)
+print(price(100))                  # 100

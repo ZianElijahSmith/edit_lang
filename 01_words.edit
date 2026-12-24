@@ -1,0 +1,33 @@
+# Words: every value in edit is one 64-bit word. Nothing is tagged.
+# Run: ./edit_lang 01_words.edit
+
+print(10)                         # 10
+print_hex(10)                     # 0xa: in the machine code it is the byte 0a
+print(9223372036854775807 + 1)    # -9223372036854775808: wraps around, like the CPU
+
+# true and false are the words 1 and 0. nil is 0 too.
+print(true + true)                # 2
+
+# A string is the address of its bytes.
+greeting = "hello"
+print(greeting)                   # a big number: where the text lives
+print_string(greeting)            # hello
+print(load_byte(greeting))        # 104: the byte for "h"
+
+# == compares words. Equal text at two addresses is not ==.
+joined = "hel" <> "lo"            # <> makes new text at a new address
+print(joined == greeting)         # 0
+print(string_equal(joined, greeting))  # 1: same bytes
+free(joined)                      # new text is yours to free
+
+# Atoms are addresses too, one per name, so == works on them.
+print(:ok == :ok)                 # 1
+
+# #{} turns a word into its decimal digits.
+print_string("6 * 7 = #{6 * 7}")
+
+def fact(0), do: 1
+def fact(n) when n > 0, do: n * fact(n - 1)
+
+20 |> fact |> print               # 2432902008176640000
+print(fact(21))                   # wraps: the real answer needs more than 64 bits

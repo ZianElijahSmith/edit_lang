@@ -1,0 +1,618 @@
+#include "edit.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+char *copy_string(const char *source) {
+    size_t length = strlen(source);
+    char *copy = malloc(length + 1);
+    if (!copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    memcpy(copy, source, length + 1);
+    return copy;
+}
+
+char *copy_string_part(const char *source, size_t length) {
+    char *copy = malloc(length + 1);
+    if (!copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    memcpy(copy, source, length);
+    copy[length] = '\0';
+    return copy;
+}
+
+Expr *expr_new(ExprKind kind, int line) {
+    Expr *expr = calloc(1, sizeof(Expr));
+    if (!expr) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    expr->kind = kind;
+    expr->line = line;
+    return expr;
+}
+
+void expr_list_push(ExprList *list, Expr *item) {
+    if (list->count == list->capacity) {
+        size_t next = list->capacity ? list->capacity * 2 : 8;
+        Expr **grown = realloc(list->items, next * sizeof(Expr *));
+        if (!grown) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+        list->items = grown;
+        list->capacity = next;
+    }
+    list->items[list->count++] = item;
+}
+
+void expr_list_prepend(ExprList *list, Expr *item) {
+    expr_list_push(list, NULL);
+    for (size_t index = list->count - 1; index > 0; index--) {
+        list->items[index] = list->items[index - 1];
+    }
+    list->items[0] = item;
+}
+
+void expr_free(Expr *expr) {
+    if (!expr) return;
+    switch (expr->kind) {
+        case EXPR_INT:
+            break;
+        case EXPR_ATOM:
+        case EXPR_STRING:
+        case EXPR_ATTR:
+            free(expr->as.string_value);
+            break;
+        case EXPR_VAR:
+            free(expr->as.var.name);
+            break;
+        case EXPR_UNARY:
+            expr_free(expr->as.unary.operand);
+            break;
+        case EXPR_BINARY:
+            expr_free(expr->as.binary.left);
+            expr_free(expr->as.binary.right);
+            break;
+        case EXPR_CALL:
+            free(expr->as.call.callee);
+            for (size_t index = 0; index < expr->as.call.args.count; index++) {
+                expr_free(expr->as.call.args.items[index]);
+            }
+            free(expr->as.call.args.items);
+            break;
+        case EXPR_RETURN:
+            expr_free(expr->as.return_expr.value);
+            break;
+        case EXPR_IF:
+            expr_free(expr->as.if_expr.cond);
+            expr_free(expr->as.if_expr.then_branch);
+            expr_free(expr->as.if_expr.else_branch);
+            break;
+        case EXPR_COND:
+            for (size_t index = 0; index < expr->as.cond_expr.count; index++) {
+                expr_free(expr->as.cond_expr.clauses[index].test);
+                expr_free(expr->as.cond_expr.clauses[index].body);
+            }
+            free(expr->as.cond_expr.clauses);
+            break;
+        case EXPR_CASE:
+            expr_free(expr->as.case_expr.subject);
+            for (size_t index = 0; index < expr->as.case_expr.count; index++) {
+                expr_free(expr->as.case_expr.clauses[index].pattern);
+                expr_free(expr->as.case_expr.clauses[index].guard);
+                expr_free(expr->as.case_expr.clauses[index].body);
+            }
+            free(expr->as.case_expr.clauses);
+            break;
+        case EXPR_WHILE:
+            expr_free(expr->as.while_expr.cond);
+            expr_free(expr->as.while_expr.body);
+            break;
+        case EXPR_ONCE:
+            expr_free(expr->as.once_expr.body);
+            break;
+        case EXPR_ATTR_SET:
+            free(expr->as.attr_set.name);
+            expr_free(expr->as.attr_set.value);
+            break;
+        case EXPR_ASSIGN:
+            free(expr->as.assign.name);
+            expr_free(expr->as.assign.value);
+            break;
+        case EXPR_BLOCK:
+            for (size_t index = 0; index < expr->as.block.stmts.count; index++) {
+                expr_free(expr->as.block.stmts.items[index]);
+            }
+            free(expr->as.block.stmts.items);
+            break;
+        case EXPR_ALTER:
+        case EXPR_CLAUSE_PREPEND:
+            free(expr->as.alter_expr.target_name);
+            for (int index = 0; index < expr->as.alter_expr.param_count; index++) {
+                expr_free(expr->as.alter_expr.patterns[index]);
+            }
+            expr_free(expr->as.alter_expr.guard);
+            expr_free(expr->as.alter_expr.body);
+            break;
+        case EXPR_BAKE:
+            expr_free(expr->as.bake_expr.inner);
+            break;
+    }
+    free(expr);
+}
+
+Expr *expr_clone(const Expr *expr) {
+    if (!expr) return NULL;
+    Expr *copy = expr_new(expr->kind, expr->line);
+    switch (expr->kind) {
+        case EXPR_INT:
+            copy->as.int_value = expr->as.int_value;
+            break;
+        case EXPR_ATOM:
+        case EXPR_STRING:
+        case EXPR_ATTR:
+            copy->as.string_value = copy_string(expr->as.string_value);
+            break;
+        case EXPR_VAR:
+            copy->as.var.name = copy_string(expr->as.var.name);
+            copy->as.var.is_alterable = expr->as.var.is_alterable;
+            break;
+        case EXPR_UNARY:
+            copy->as.unary.op = expr->as.unary.op;
+            copy->as.unary.operand = expr_clone(expr->as.unary.operand);
+            break;
+        case EXPR_BINARY:
+            copy->as.binary.op = expr->as.binary.op;
+            copy->as.binary.left = expr_clone(expr->as.binary.left);
+            copy->as.binary.right = expr_clone(expr->as.binary.right);
+            break;
+        case EXPR_CALL:
+            copy->as.call.callee = copy_string(expr->as.call.callee);
+            for (size_t index = 0; index < expr->as.call.args.count; index++) {
+                expr_list_push(&copy->as.call.args, expr_clone(expr->as.call.args.items[index]));
+            }
+            break;
+        case EXPR_RETURN:
+            copy->as.return_expr.value = expr_clone(expr->as.return_expr.value);
+            break;
+        case EXPR_IF:
+            copy->as.if_expr.cond = expr_clone(expr->as.if_expr.cond);
+            copy->as.if_expr.then_branch = expr_clone(expr->as.if_expr.then_branch);
+            copy->as.if_expr.else_branch = expr_clone(expr->as.if_expr.else_branch);
+            break;
+        case EXPR_COND:
+            copy->as.cond_expr.count = expr->as.cond_expr.count;
+            copy->as.cond_expr.clauses = calloc(copy->as.cond_expr.count, sizeof(CondClause));
+            for (size_t index = 0; index < copy->as.cond_expr.count; index++) {
+                copy->as.cond_expr.clauses[index].test = expr_clone(expr->as.cond_expr.clauses[index].test);
+                copy->as.cond_expr.clauses[index].body = expr_clone(expr->as.cond_expr.clauses[index].body);
+            }
+            break;
+        case EXPR_CASE:
+            copy->as.case_expr.subject = expr_clone(expr->as.case_expr.subject);
+            copy->as.case_expr.count = expr->as.case_expr.count;
+            copy->as.case_expr.clauses = calloc(copy->as.case_expr.count, sizeof(CaseClause));
+            for (size_t index = 0; index < copy->as.case_expr.count; index++) {
+                copy->as.case_expr.clauses[index].pattern = expr_clone(expr->as.case_expr.clauses[index].pattern);
+                copy->as.case_expr.clauses[index].guard = expr_clone(expr->as.case_expr.clauses[index].guard);
+                copy->as.case_expr.clauses[index].body = expr_clone(expr->as.case_expr.clauses[index].body);
+            }
+            break;
+        case EXPR_WHILE:
+            copy->as.while_expr.cond = expr_clone(expr->as.while_expr.cond);
+            copy->as.while_expr.body = expr_clone(expr->as.while_expr.body);
+            break;
+        case EXPR_ONCE:
+            copy->as.once_expr.body = expr_clone(expr->as.once_expr.body);
+            break;
+        case EXPR_ATTR_SET:
+            copy->as.attr_set.name = copy_string(expr->as.attr_set.name);
+            copy->as.attr_set.value = expr_clone(expr->as.attr_set.value);
+            break;
+        case EXPR_ASSIGN:
+            copy->as.assign.name = copy_string(expr->as.assign.name);
+            copy->as.assign.is_alterable = expr->as.assign.is_alterable;
+            copy->as.assign.value = expr_clone(expr->as.assign.value);
+            break;
+        case EXPR_BLOCK:
+            for (size_t index = 0; index < expr->as.block.stmts.count; index++) {
+                expr_list_push(&copy->as.block.stmts, expr_clone(expr->as.block.stmts.items[index]));
+            }
+            break;
+        case EXPR_ALTER:
+        case EXPR_CLAUSE_PREPEND:
+            copy->as.alter_expr.target_name = copy_string(expr->as.alter_expr.target_name);
+            copy->as.alter_expr.param_count = expr->as.alter_expr.param_count;
+            for (int index = 0; index < expr->as.alter_expr.param_count; index++) {
+                copy->as.alter_expr.patterns[index] = expr_clone(expr->as.alter_expr.patterns[index]);
+            }
+            copy->as.alter_expr.guard = expr_clone(expr->as.alter_expr.guard);
+            copy->as.alter_expr.body = expr_clone(expr->as.alter_expr.body);
+            break;
+        case EXPR_BAKE:
+            copy->as.bake_expr.inner = expr_clone(expr->as.bake_expr.inner);
+            break;
+    }
+    return copy;
+}
+
+/* Counts every bake(...) the collector would visit, so too many is an error, not a silent drop. */
+int expr_count_bakes(const Expr *tmpl) {
+    Expr *scratch[1024];
+    int count = 0;
+    expr_collect_bakes(tmpl, scratch, &count, 1024);
+    return count;
+}
+
+void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
+    if (!tmpl || *count >= max_out) return;
+    switch (tmpl->kind) {
+        case EXPR_BAKE:
+            out[(*count)++] = tmpl->as.bake_expr.inner;
+            break;
+        case EXPR_UNARY:
+            expr_collect_bakes(tmpl->as.unary.operand, out, count, max_out);
+            break;
+        case EXPR_BINARY:
+            expr_collect_bakes(tmpl->as.binary.left, out, count, max_out);
+            expr_collect_bakes(tmpl->as.binary.right, out, count, max_out);
+            break;
+        case EXPR_CALL:
+            for (size_t index = 0; index < tmpl->as.call.args.count; index++) {
+                expr_collect_bakes(tmpl->as.call.args.items[index], out, count, max_out);
+            }
+            break;
+        case EXPR_RETURN:
+            expr_collect_bakes(tmpl->as.return_expr.value, out, count, max_out);
+            break;
+        case EXPR_IF:
+            expr_collect_bakes(tmpl->as.if_expr.cond, out, count, max_out);
+            expr_collect_bakes(tmpl->as.if_expr.then_branch, out, count, max_out);
+            expr_collect_bakes(tmpl->as.if_expr.else_branch, out, count, max_out);
+            break;
+        case EXPR_COND:
+            for (size_t index = 0; index < tmpl->as.cond_expr.count; index++) {
+                expr_collect_bakes(tmpl->as.cond_expr.clauses[index].test, out, count, max_out);
+                expr_collect_bakes(tmpl->as.cond_expr.clauses[index].body, out, count, max_out);
+            }
+            break;
+        case EXPR_CASE:
+            expr_collect_bakes(tmpl->as.case_expr.subject, out, count, max_out);
+            for (size_t index = 0; index < tmpl->as.case_expr.count; index++) {
+                expr_collect_bakes(tmpl->as.case_expr.clauses[index].guard, out, count, max_out);
+                expr_collect_bakes(tmpl->as.case_expr.clauses[index].body, out, count, max_out);
+            }
+            break;
+        case EXPR_WHILE:
+            expr_collect_bakes(tmpl->as.while_expr.cond, out, count, max_out);
+            expr_collect_bakes(tmpl->as.while_expr.body, out, count, max_out);
+            break;
+        case EXPR_ONCE:
+            expr_collect_bakes(tmpl->as.once_expr.body, out, count, max_out);
+            break;
+        case EXPR_ATTR_SET:
+            expr_collect_bakes(tmpl->as.attr_set.value, out, count, max_out);
+            break;
+        case EXPR_ASSIGN:
+            expr_collect_bakes(tmpl->as.assign.value, out, count, max_out);
+            break;
+        case EXPR_BLOCK:
+            for (size_t index = 0; index < tmpl->as.block.stmts.count; index++) {
+                expr_collect_bakes(tmpl->as.block.stmts.items[index], out, count, max_out);
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count, int *index) {
+    if (!tmpl) return NULL;
+    if (tmpl->kind == EXPR_BAKE) {
+        Expr *literal = expr_new(EXPR_INT, tmpl->line);
+        literal->as.int_value = (*index < count) ? values[(*index)++] : 0;
+        return literal;
+    }
+    Expr *copy = expr_new(tmpl->kind, tmpl->line);
+    switch (tmpl->kind) {
+        case EXPR_INT:
+            copy->as.int_value = tmpl->as.int_value;
+            break;
+        case EXPR_ATOM:
+        case EXPR_STRING:
+        case EXPR_ATTR:
+            copy->as.string_value = copy_string(tmpl->as.string_value);
+            break;
+        case EXPR_VAR:
+            copy->as.var.name = copy_string(tmpl->as.var.name);
+            copy->as.var.is_alterable = tmpl->as.var.is_alterable;
+            break;
+        case EXPR_UNARY:
+            copy->as.unary.op = tmpl->as.unary.op;
+            copy->as.unary.operand = expr_instantiate_bakes(tmpl->as.unary.operand, values, count, index);
+            break;
+        case EXPR_BINARY:
+            copy->as.binary.op = tmpl->as.binary.op;
+            copy->as.binary.left = expr_instantiate_bakes(tmpl->as.binary.left, values, count, index);
+            copy->as.binary.right = expr_instantiate_bakes(tmpl->as.binary.right, values, count, index);
+            break;
+        case EXPR_CALL:
+            copy->as.call.callee = copy_string(tmpl->as.call.callee);
+            for (size_t i = 0; i < tmpl->as.call.args.count; i++) {
+                expr_list_push(&copy->as.call.args,
+                    expr_instantiate_bakes(tmpl->as.call.args.items[i], values, count, index));
+            }
+            break;
+        case EXPR_RETURN:
+            copy->as.return_expr.value = expr_instantiate_bakes(tmpl->as.return_expr.value, values, count, index);
+            break;
+        case EXPR_IF:
+            copy->as.if_expr.cond = expr_instantiate_bakes(tmpl->as.if_expr.cond, values, count, index);
+            copy->as.if_expr.then_branch = expr_instantiate_bakes(tmpl->as.if_expr.then_branch, values, count, index);
+            copy->as.if_expr.else_branch = expr_instantiate_bakes(tmpl->as.if_expr.else_branch, values, count, index);
+            break;
+        case EXPR_COND:
+            copy->as.cond_expr.count = tmpl->as.cond_expr.count;
+            copy->as.cond_expr.clauses = calloc(copy->as.cond_expr.count, sizeof(CondClause));
+            for (size_t i = 0; i < copy->as.cond_expr.count; i++) {
+                copy->as.cond_expr.clauses[i].test = expr_instantiate_bakes(tmpl->as.cond_expr.clauses[i].test, values, count, index);
+                copy->as.cond_expr.clauses[i].body = expr_instantiate_bakes(tmpl->as.cond_expr.clauses[i].body, values, count, index);
+            }
+            break;
+        case EXPR_CASE:
+            copy->as.case_expr.subject = expr_instantiate_bakes(tmpl->as.case_expr.subject, values, count, index);
+            copy->as.case_expr.count = tmpl->as.case_expr.count;
+            copy->as.case_expr.clauses = calloc(copy->as.case_expr.count, sizeof(CaseClause));
+            for (size_t i = 0; i < copy->as.case_expr.count; i++) {
+                copy->as.case_expr.clauses[i].pattern = expr_clone(tmpl->as.case_expr.clauses[i].pattern);
+                copy->as.case_expr.clauses[i].guard = expr_instantiate_bakes(tmpl->as.case_expr.clauses[i].guard, values, count, index);
+                copy->as.case_expr.clauses[i].body = expr_instantiate_bakes(tmpl->as.case_expr.clauses[i].body, values, count, index);
+            }
+            break;
+        case EXPR_WHILE:
+            copy->as.while_expr.cond = expr_instantiate_bakes(tmpl->as.while_expr.cond, values, count, index);
+            copy->as.while_expr.body = expr_instantiate_bakes(tmpl->as.while_expr.body, values, count, index);
+            break;
+        case EXPR_ONCE:
+            copy->as.once_expr.body = expr_instantiate_bakes(tmpl->as.once_expr.body, values, count, index);
+            break;
+        case EXPR_ATTR_SET:
+            copy->as.attr_set.name = copy_string(tmpl->as.attr_set.name);
+            copy->as.attr_set.value = expr_instantiate_bakes(tmpl->as.attr_set.value, values, count, index);
+            break;
+        case EXPR_ASSIGN:
+            copy->as.assign.name = copy_string(tmpl->as.assign.name);
+            copy->as.assign.is_alterable = tmpl->as.assign.is_alterable;
+            copy->as.assign.value = expr_instantiate_bakes(tmpl->as.assign.value, values, count, index);
+            break;
+        case EXPR_BLOCK:
+            for (size_t i = 0; i < tmpl->as.block.stmts.count; i++) {
+                expr_list_push(&copy->as.block.stmts,
+                    expr_instantiate_bakes(tmpl->as.block.stmts.items[i], values, count, index));
+            }
+            break;
+        case EXPR_ALTER:
+        case EXPR_CLAUSE_PREPEND:
+            copy->as.alter_expr.target_name = copy_string(tmpl->as.alter_expr.target_name);
+            copy->as.alter_expr.param_count = tmpl->as.alter_expr.param_count;
+            for (int i = 0; i < tmpl->as.alter_expr.param_count; i++) {
+                copy->as.alter_expr.patterns[i] = expr_clone(tmpl->as.alter_expr.patterns[i]);
+            }
+            copy->as.alter_expr.guard = expr_clone(tmpl->as.alter_expr.guard);
+            copy->as.alter_expr.body = expr_clone(tmpl->as.alter_expr.body);
+            break;
+        case EXPR_BAKE:
+            break;
+    }
+    return copy;
+}
+
+int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
+    if (!expr) return 0;
+    int changes = 0;
+    switch (expr->kind) {
+        case EXPR_VAR:
+            if (strcmp(expr->as.var.name, old_name) == 0) {
+                free(expr->as.var.name);
+                expr->as.var.name = copy_string(new_name);
+                changes++;
+            }
+            break;
+        case EXPR_ASSIGN:
+            if (strcmp(expr->as.assign.name, old_name) == 0) {
+                free(expr->as.assign.name);
+                expr->as.assign.name = copy_string(new_name);
+                changes++;
+            }
+            changes += expr_rename_var(expr->as.assign.value, old_name, new_name);
+            break;
+        case EXPR_UNARY:
+            changes += expr_rename_var(expr->as.unary.operand, old_name, new_name);
+            break;
+        case EXPR_BINARY:
+            changes += expr_rename_var(expr->as.binary.left, old_name, new_name);
+            changes += expr_rename_var(expr->as.binary.right, old_name, new_name);
+            break;
+        case EXPR_CALL:
+            for (size_t index = 0; index < expr->as.call.args.count; index++) {
+                changes += expr_rename_var(expr->as.call.args.items[index], old_name, new_name);
+            }
+            break;
+        case EXPR_RETURN:
+            changes += expr_rename_var(expr->as.return_expr.value, old_name, new_name);
+            break;
+        case EXPR_IF:
+            changes += expr_rename_var(expr->as.if_expr.cond, old_name, new_name);
+            changes += expr_rename_var(expr->as.if_expr.then_branch, old_name, new_name);
+            changes += expr_rename_var(expr->as.if_expr.else_branch, old_name, new_name);
+            break;
+        case EXPR_COND:
+            for (size_t index = 0; index < expr->as.cond_expr.count; index++) {
+                changes += expr_rename_var(expr->as.cond_expr.clauses[index].test, old_name, new_name);
+                changes += expr_rename_var(expr->as.cond_expr.clauses[index].body, old_name, new_name);
+            }
+            break;
+        case EXPR_CASE:
+            changes += expr_rename_var(expr->as.case_expr.subject, old_name, new_name);
+            for (size_t index = 0; index < expr->as.case_expr.count; index++) {
+                changes += expr_rename_var(expr->as.case_expr.clauses[index].pattern, old_name, new_name);
+                changes += expr_rename_var(expr->as.case_expr.clauses[index].guard, old_name, new_name);
+                changes += expr_rename_var(expr->as.case_expr.clauses[index].body, old_name, new_name);
+            }
+            break;
+        case EXPR_WHILE:
+            changes += expr_rename_var(expr->as.while_expr.cond, old_name, new_name);
+            changes += expr_rename_var(expr->as.while_expr.body, old_name, new_name);
+            break;
+        case EXPR_ONCE:
+            changes += expr_rename_var(expr->as.once_expr.body, old_name, new_name);
+            break;
+        case EXPR_ATTR_SET:
+            changes += expr_rename_var(expr->as.attr_set.value, old_name, new_name);
+            break;
+        case EXPR_BLOCK:
+            for (size_t index = 0; index < expr->as.block.stmts.count; index++) {
+                changes += expr_rename_var(expr->as.block.stmts.items[index], old_name, new_name);
+            }
+            break;
+        case EXPR_BAKE:
+            changes += expr_rename_var(expr->as.bake_expr.inner, old_name, new_name);
+            break;
+        default:
+            break;
+    }
+    return changes;
+}
+
+int fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool *was_alterable_out) {
+    if (!fn) return 0;
+    bool found_alterable = false;
+    int changes = 0;
+    for (size_t c = 0; c < fn->clause_count; c++) {
+        FnClause *clause = &fn->clauses[c];
+        for (int p = 0; p < clause->param_count; p++) {
+            if (clause->patterns[p]->kind == EXPR_VAR &&
+                strcmp(clause->patterns[p]->as.var.name, old_name) == 0 &&
+                clause->patterns[p]->as.var.is_alterable) {
+                found_alterable = true;
+            }
+            changes += expr_rename_var(clause->patterns[p], old_name, new_name);
+        }
+        changes += expr_rename_var(clause->guard, old_name, new_name);
+        changes += expr_rename_var(clause->body, old_name, new_name);
+    }
+    if (was_alterable_out) *was_alterable_out = found_alterable;
+    return changes;
+}
+
+FnDef *fndef_clone(const FnDef *fn) {
+    if (!fn) return NULL;
+    FnDef *copy = calloc(1, sizeof(FnDef));
+    if (!copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    copy->name = copy_string(fn->name);
+    copy->is_cell = fn->is_cell;
+    copy->param_count = fn->param_count;
+    copy->clause_count = fn->clause_count;
+    copy->clause_capacity = fn->clause_count;
+    copy->clauses = calloc(copy->clause_count ? copy->clause_count : 1, sizeof(FnClause));
+    for (size_t i = 0; i < fn->clause_count; i++) {
+        copy->clauses[i].param_count = fn->clauses[i].param_count;
+        for (int p = 0; p < fn->clauses[i].param_count; p++) {
+            copy->clauses[i].patterns[p] = expr_clone(fn->clauses[i].patterns[p]);
+        }
+        copy->clauses[i].guard = expr_clone(fn->clauses[i].guard);
+        copy->clauses[i].body = expr_clone(fn->clauses[i].body);
+    }
+    return copy;
+}
+
+void fndef_free(FnDef *fn) {
+    if (!fn) return;
+    free(fn->name);
+    for (size_t i = 0; i < fn->clause_count; i++) {
+        for (int p = 0; p < fn->clauses[i].param_count; p++) {
+            expr_free(fn->clauses[i].patterns[p]);
+        }
+        expr_free(fn->clauses[i].guard);
+        expr_free(fn->clauses[i].body);
+    }
+    free(fn->clauses);
+    free(fn);
+}
+
+bool program_add_clause(Program *program, const char *name, bool is_cell, FnClause clause, char *error, size_t error_size) {
+    FnDef *target = NULL;
+    for (size_t index = 0; index < program->def_count; index++) {
+        /* functions are keyed by name and arity: f/1 and f/2 are different functions */
+        if (strcmp(program->defs[index]->name, name) == 0 && program->defs[index]->param_count == clause.param_count) {
+            target = program->defs[index];
+            break;
+        }
+    }
+    if (!target) {
+        target = calloc(1, sizeof(FnDef));
+        if (!target) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+        target->name = copy_string(name);
+        target->is_cell = is_cell;
+        target->param_count = clause.param_count;
+        if (program->def_count == program->def_capacity) {
+            size_t next = program->def_capacity ? program->def_capacity * 2 : 8;
+            program->defs = realloc(program->defs, next * sizeof(FnDef *));
+            program->def_capacity = next;
+        }
+        program->defs[program->def_count++] = target;
+    } else if (is_cell) {
+        target->is_cell = true;
+    }
+    (void)error; (void)error_size;
+
+    if (target->clause_count == target->clause_capacity) {
+        size_t next = target->clause_capacity ? target->clause_capacity * 2 : 4;
+        target->clauses = realloc(target->clauses, next * sizeof(FnClause));
+        target->clause_capacity = next;
+    }
+    target->clauses[target->clause_count++] = clause;
+    return true;
+}
+
+void program_free(Program *program) {
+    for (size_t index = 0; index < program->def_count; index++) {
+        fndef_free(program->defs[index]);
+    }
+    free(program->defs);
+    for (size_t index = 0; index < program->top_stmts.count; index++) {
+        expr_free(program->top_stmts.items[index]);
+    }
+    free(program->top_stmts.items);
+    memset(program, 0, sizeof(*program));
+}
+
+const char *op_symbol(OpKind op) {
+    switch (op) {
+        case OP_PLUS:    return "+";
+        case OP_MINUS:   return "-";
+        case OP_CONCAT:  return "<>";
+        case OP_STAR:    return "*";
+        case OP_SLASH:   return "/";
+        case OP_PERCENT: return "%";
+        case OP_AMP:     return "&";
+        case OP_BAR:     return "|";
+        case OP_CARET:   return "^";
+        case OP_SHL:     return "<<";
+        case OP_SHR:     return ">>";
+        case OP_EQ:      return "==";
+        case OP_NEQ:     return "!=";
+        case OP_LT:      return "<";
+        case OP_LE:      return "<=";
+        case OP_GT:      return ">";
+        case OP_GE:      return ">=";
+        case OP_AND:     return "and";
+        case OP_OR:      return "or";
+        case OP_NOT:     return "not";
+        default:         return "?";
+    }
+}
+
+char *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn) {
+    char *buffer = NULL;
+    size_t length = 0;
+    FILE *stream = open_memstream(&buffer, &length);
+    if (!stream) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    (syntax ? syntax : &SYNTAX_ELIXIR)->print_fndef(stream, fn);
+    fclose(stream);
+    return buffer;
+}

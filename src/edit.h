@@ -1,0 +1,413 @@
+#ifndef EDIT_H
+#define EDIT_H
+
+/* edit: a self-rewriting language of raw 64-bit words (Elixir-like syntax, x86-64 JIT).
+ * Every value is one machine word. There are no type tags: 10 is 0x0a in the
+ * machine code, a string is the address of its bytes, and the program decides
+ * what each word means. */
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define EDIT_MAX_PARAMS          6
+#define EDIT_MAX_ARGS            6
+#define EDIT_MAX_LOCALS          128
+#define EDIT_MAX_BAKES           16
+#define EDIT_MAX_NAME            64
+#define EDIT_MAX_HISTORY         256              /* versions kept per function */
+#define EDIT_CODE_CHUNK_SIZE     (4 * 1024 * 1024) /* code memory grows in chunks */
+#define EDIT_TRAMPOLINE_CHUNK_SIZE (64 * 1024)
+#define EDIT_TRAMPOLINE_SIZE     16
+
+/* ---------- Operators ---------- */
+
+typedef enum {
+    OP_NONE = 0,
+    OP_PLUS,
+    OP_MINUS,
+    OP_STAR,
+    OP_SLASH,
+    OP_PERCENT,
+    OP_CONCAT,    /* <> */
+    OP_AMP,       /* & */
+    OP_BAR,       /* | */
+    OP_CARET,     /* ^ */
+    OP_SHL,       /* << */
+    OP_SHR,       /* >> */
+    OP_EQ,        /* == */
+    OP_NEQ,       /* != */
+    OP_LT,        /* < */
+    OP_LE,        /* <= */
+    OP_GT,        /* > */
+    OP_GE,        /* >= */
+    OP_AND,       /* and / && */
+    OP_OR,        /* or / || */
+    OP_NOT        /* not / ! */
+} OpKind;
+
+/* ---------- Syntax tree ---------- */
+
+typedef enum {
+    EXPR_INT = 0,
+    EXPR_ATOM,
+    EXPR_STRING,
+    EXPR_VAR,
+    EXPR_UNARY,
+    EXPR_BINARY,
+    EXPR_CALL,
+    EXPR_RETURN,
+    EXPR_IF,
+    EXPR_COND,
+    EXPR_CASE,
+    EXPR_WHILE,
+    EXPR_ONCE,           /* once do ... end: runs one time, then patches itself away */
+    EXPR_ATTR,           /* @name (value lives inside a mov rax, imm64) */
+    EXPR_ATTR_SET,       /* @name = expr (patches every site in the machine code) */
+    EXPR_ASSIGN,
+    EXPR_BLOCK,
+    EXPR_ALTER,          /* alter f(x) do ... end: replace a function while it runs */
+    EXPR_CLAUSE_PREPEND, /* prepend a clause (kept for the engine; no Elixir syntax yet) */
+    EXPR_BAKE            /* unquote(expr) / bake(expr) inside alter */
+} ExprKind;
+
+typedef struct Expr Expr;
+
+typedef struct {
+    Expr **items;
+    size_t count;
+    size_t capacity;
+} ExprList;
+
+typedef struct {
+    Expr *test;
+    Expr *body;
+} CondClause;
+
+typedef struct {
+    Expr *pattern;
+    Expr *guard;
+    Expr *body;
+} CaseClause;
+
+struct Expr {
+    ExprKind kind;
+    int      line;
+    union {
+        int64_t int_value;
+        char   *string_value; /* atom name, string literal, or attribute name */
+        struct {
+            char *name;
+            bool  is_alterable;
+        } var;
+        struct {
+            OpKind op;
+            Expr  *operand;
+        } unary;
+        struct {
+            OpKind op;
+            Expr  *left;
+            Expr  *right;
+        } binary;
+        struct {
+            char    *callee;
+            ExprList args;
+        } call;
+        struct {
+            Expr *value;
+        } return_expr;
+        struct {
+            Expr *cond;
+            Expr *then_branch;
+            Expr *else_branch;
+        } if_expr;
+        struct {
+            CondClause *clauses;
+            size_t      count;
+        } cond_expr;
+        struct {
+            Expr       *subject;
+            CaseClause *clauses;
+            size_t      count;
+        } case_expr;
+        struct {
+            Expr *cond;
+            Expr *body;
+        } while_expr;
+        struct {
+            Expr *body;
+        } once_expr;
+        struct {
+            char *name;
+            Expr *value;
+        } attr_set;
+        struct {
+            char *name;
+            bool  is_alterable;
+            Expr *value;
+        } assign;
+        struct {
+            ExprList stmts;
+        } block;
+        struct {
+            char  *target_name;
+            Expr  *patterns[EDIT_MAX_PARAMS];
+            int    param_count;
+            Expr  *guard;
+            Expr  *body; /* template containing optional EXPR_BAKE */
+        } alter_expr;
+        struct {
+            Expr *inner;
+        } bake_expr;
+    } as;
+};
+
+typedef struct {
+    Expr  *patterns[EDIT_MAX_PARAMS];
+    int    param_count;
+    Expr  *guard;
+    Expr  *body;
+} FnClause;
+
+typedef struct {
+    char      *name;
+    bool       is_cell;
+    int        param_count;
+    FnClause  *clauses;
+    size_t     clause_count;
+    size_t     clause_capacity;
+} FnDef;
+
+typedef struct {
+    FnDef   **defs;
+    size_t    def_count;
+    size_t    def_capacity;
+    ExprList  top_stmts;
+} Program;
+
+/* ---------- Syntax (edit has one: the Elixir-like syntax) ---------- */
+
+typedef struct SyntaxFrontend {
+    const char *name;
+    bool (*parse)(const char *source, Program *out, char *error, size_t error_size);
+    void (*print_fndef)(FILE *out, const FnDef *fn);
+    int  (*incomplete_depth)(const char *source); /* >0 if the prompt should keep reading lines */
+} SyntaxFrontend;
+
+extern const SyntaxFrontend SYNTAX_ELIXIR;
+
+/* ---------- Tree helpers (ast.c) ---------- */
+
+char   *copy_string(const char *source);
+char   *copy_string_part(const char *source, size_t length);
+Expr   *expr_new(ExprKind kind, int line);
+void    expr_list_push(ExprList *list, Expr *item);
+void    expr_list_prepend(ExprList *list, Expr *item);
+Expr   *expr_clone(const Expr *expr);
+void    expr_free(Expr *expr);
+FnDef  *fndef_clone(const FnDef *fn);
+void    fndef_free(FnDef *fn);
+bool    program_add_clause(Program *program, const char *name, bool is_cell, FnClause clause, char *error, size_t error_size);
+void    program_free(Program *program);
+
+int     expr_count_bakes(const Expr *tmpl);
+void    expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out);
+Expr   *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count, int *index);
+int     expr_rename_var(Expr *expr, const char *old_name, const char *new_name);
+int     fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool *was_alterable_out);
+
+const char *op_symbol(OpKind op);
+char   *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn);
+
+/* ---------- Machine code records ---------- */
+
+typedef struct {
+    size_t offset;
+    size_t length;
+    int    line;          /* source line that produced this instruction */
+    bool   is_prologue;
+    bool   is_epilogue;
+    char   nasm[96];
+} InsnInfo;
+
+typedef struct {
+    size_t  offset;
+    uint8_t old_byte;
+    uint8_t new_byte;
+    char    note[64];
+} RawPatch;
+
+typedef struct {
+    uint64_t  version;
+    FnDef    *ast;
+    uint8_t  *code;       /* executable address of the preserved machine code */
+    size_t    code_length;
+    InsnInfo *insns;
+    size_t    insn_count;
+} CodeVersion;
+
+typedef struct {
+    char      name[EDIT_MAX_NAME];
+    int       arity;      /* functions are keyed by name and arity: f/1 and f/2 differ */
+    bool      is_cell;
+    FnDef    *ast;
+
+    uint8_t  *trampoline;          /* executable address every call jumps through */
+    uint8_t  *trampoline_writable; /* the same bytes, writable */
+    uint8_t  *undefined_stub;      /* where the trampoline points until the function exists */
+    uint8_t  *code;
+    size_t    code_length;
+    uint64_t  version;
+
+    InsnInfo *insns;
+    size_t    insn_count;
+    size_t    insn_capacity;
+
+    RawPatch *patches;
+    size_t    patch_count;
+    size_t    patch_capacity;
+    bool      raw_patched;
+
+    CodeVersion *history;
+    size_t       history_count;
+    size_t       history_capacity;
+} CodeCell;
+
+/* An @attribute: table[0] = site count, table[1] = current value,
+ * table[2..] = writable addresses of every imm64 that holds the value.
+ * Machine code holds the address of `table` (this struct field), never the
+ * table itself, so the table can grow. */
+typedef struct {
+    char     name[EDIT_MAX_NAME];
+    int64_t *table;
+    size_t   capacity;
+} AttrEntry;
+
+/* Executable memory: chunks mapped twice (once executable, once writable). */
+typedef struct {
+    int      fd;
+    uint8_t *executable;
+    uint8_t *writable;
+    size_t   capacity;
+    size_t   used;
+} ArenaChunk;
+
+typedef struct {
+    const char *name;
+    size_t      chunk_size;
+    ArenaChunk *chunks;
+    size_t      chunk_count;
+    size_t      chunk_capacity;
+} Arena;
+
+/* ---------- Runtime ---------- */
+
+typedef struct {
+    const SyntaxFrontend *syntax;
+
+    Arena     code;
+    Arena     trampolines;
+    bool      dual_mapped;
+
+    CodeCell **cells;
+    int        cell_count;
+    int        cell_capacity;
+
+    AttrEntry **attrs;
+    int         attr_count;
+    int         attr_capacity;
+
+    FnDef   **templates;
+    size_t    template_count;
+    size_t    template_capacity;
+
+    char    **literals;        /* interned string literals and atom names */
+    size_t    literal_count;
+    size_t    literal_capacity;
+
+    /* the most recent top-level code, so errors there can name a line */
+    uint8_t  *top_code;
+    size_t    top_code_length;
+    InsnInfo *top_insns;
+    size_t    top_insn_count;
+} Runtime;
+
+bool      rt_init(Runtime *rt, char *error, size_t error_size);
+void      rt_destroy(Runtime *rt);
+
+/* Arena helpers (runtime.c) */
+bool      arena_take(Runtime *rt, Arena *arena, size_t size, uint8_t **executable_out, uint8_t **writable_out);
+uint8_t  *arena_writable(Arena *arena, const uint8_t *executable);
+void      arena_write_begin(Runtime *rt, Arena *arena, const uint8_t *executable, size_t size);
+void      arena_write_end(Runtime *rt, Arena *arena, const uint8_t *executable, size_t size);
+
+CodeCell *rt_find_cell(Runtime *rt, const char *name, int arity);
+CodeCell *rt_find_cell_by_name(Runtime *rt, const char *name);
+CodeCell *rt_get_or_create_cell(Runtime *rt, const char *name, int arity);
+AttrEntry *rt_get_or_create_attr(Runtime *rt, const char *name);
+void      rt_register_attr_site(Runtime *rt, AttrEntry *entry, uint8_t *writable_imm64);
+void      rt_forget_attr_sites(Runtime *rt, const uint8_t *writable_start, size_t length);
+int64_t   rt_intern_string(Runtime *rt, const char *source);
+int64_t   rt_register_template(Runtime *rt, FnDef *tmpl);
+void      rt_push_history(CodeCell *cell, CodeVersion version);
+void      rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size_t size);
+
+bool      rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_size);
+bool      rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, size_t error_size);
+bool      rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size);
+bool      rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_size);
+void      rt_print_history(Runtime *rt, const char *name);
+
+/* Code generation (codegen.c) */
+bool      codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size);
+bool      codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
+                                InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size);
+void      codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target);
+bool      codegen_install_undefined_stub(Runtime *rt, CodeCell *cell);
+bool      codegen_patch_bytes(Runtime *rt, CodeCell *cell, size_t offset, const uint8_t *bytes, size_t count, const char *note, char *error, size_t error_size);
+const char *codegen_full_name(const char *short_name);
+
+/* Builtins callable from machine code. Every argument and result is one 64-bit word. */
+int64_t   rt_builtin_print(int64_t value);
+int64_t   rt_builtin_print_hex(int64_t value);
+int64_t   rt_builtin_print_string(const char *text);
+int64_t   rt_builtin_write_string(const char *text);
+int64_t   rt_builtin_string_length(const char *source);
+int64_t   rt_builtin_string_concat(const char *left, const char *right);
+int64_t   rt_builtin_string_equal(const char *left, const char *right);
+int64_t   rt_builtin_string_byte(const char *source, int64_t index);
+int64_t   rt_builtin_string_slice(const char *source, int64_t start, int64_t length);
+int64_t   rt_builtin_string_contains(const char *haystack, const char *needle);
+int64_t   rt_builtin_integer_to_string(int64_t number);
+int64_t   rt_builtin_hex_to_string(int64_t number);
+int64_t   rt_builtin_string_to_integer(const char *source);
+int64_t   rt_builtin_allocate(int64_t bytes);
+int64_t   rt_builtin_free(int64_t address);
+int64_t   rt_builtin_tcp_listen(const char *host, int64_t port);
+int64_t   rt_builtin_tcp_accept(int64_t server_fd);
+int64_t   rt_builtin_tcp_connect(const char *host, int64_t port);
+int64_t   rt_builtin_tcp_send(int64_t fd, const char *data);
+int64_t   rt_builtin_tcp_recv(int64_t fd, int64_t max_bytes);
+int64_t   rt_builtin_tcp_close(int64_t fd);
+int64_t   rt_builtin_inspect_ast(Runtime *rt, const char *name);
+int64_t   rt_builtin_inspect_asm(Runtime *rt, const char *name);
+int64_t   rt_builtin_inspect_hex(Runtime *rt, const char *name);
+int64_t   rt_builtin_inspect_binary(Runtime *rt, const char *name);
+int64_t   rt_builtin_inspect_all(Runtime *rt, const char *name);
+int64_t   rt_builtin_source(Runtime *rt, const char *name);
+int64_t   rt_builtin_rewrite(Runtime *rt, const char *source);
+int64_t   rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var, const char *new_var);
+int64_t   rt_builtin_versions(Runtime *rt, const char *name);
+int64_t   rt_builtin_revert(Runtime *rt, const char *name);
+int64_t   rt_builtin_code_length(Runtime *rt, const char *name);
+int64_t   rt_builtin_code_address(Runtime *rt, const char *name);
+int64_t   rt_builtin_read_byte(Runtime *rt, const char *name, int64_t offset);
+int64_t   rt_builtin_patch_byte(Runtime *rt, const char *name, int64_t offset, int64_t byte_value);
+int64_t   rt_builtin_patch_bit(Runtime *rt, const char *name, int64_t byte_offset, int64_t bit_index, int64_t bit_value);
+int64_t   rt_builtin_snapshot(Runtime *rt, const char *path);
+int64_t   rt_builtin_alter_apply(Runtime *rt, int64_t template_id, const int64_t *bake_values, int64_t bake_count, int64_t mode);
+int64_t   rt_builtin_no_match_error(Runtime *rt, const char *fn_name, int64_t line);
+void      rt_builtin_undefined_function(Runtime *rt, CodeCell *cell, uintptr_t return_address);
+
+#endif
