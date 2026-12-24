@@ -5,8 +5,7 @@
 #include <string.h>
 
 /* ============================================================================
- * Elixir Plugin Frontend (# syntax: elixir  /  --syntax elixir  /  :syntax elixir)
- * Plugs cleanly into the Alter Frame via SyntaxFrontend.
+ * Elixir-like syntax frontend for Edit (lexer, parser, and source printer).
  * ============================================================================ */
 
 typedef enum {
