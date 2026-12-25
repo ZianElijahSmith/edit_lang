@@ -230,8 +230,8 @@ still not covered
   the one edit read there (2,479,808 bytes).
 
 
-2026-12-25: three fixes on the way to 1.0  [not committed yet]
----------------------------------------------------------------
+2026-12-25: three fixes on the way to 1.0  [d90ff59]
+-----------------------------------------------------
 
 fixed 3 bugs
 - revert, patch_hex, patch_bit, inspect_*, source, rename, versions, code_length,
@@ -251,3 +251,32 @@ one new feature
 tests now
 - edit: 58 (12 new), also under AddressSanitizer/UBSan, with clang, and on ARM64 under
   qemu. melbox: 89. Not run on the phone yet.
+
+
+2026-12-25: the other bugs from the 1.0 list  [not committed yet]
+------------------------------------------------------------------
+
+fixed 8 bugs
+- A number that doesn't fit in 64 bits wrapped around. It's an error now.
+- "\0", "\x41" and other unknown escapes became plain letters. Unknown ones are an error
+  now, and so is a 0 byte, which would end the string early.
+- A name over 63 characters was cut, then reported as undefined. It's an error now.
+- A double free, or a free of something edit never handed out, ended the whole program,
+  prompt included. It's an error with a line now. So is running out of memory.
+- The prompt split lines longer than 1,023 characters.
+- The prompt didn't go on to the next line while a ( was open.
+- Input that ended inside a block was dropped without a word. It says what's missing now.
+- About 20,000 nested parentheses, or 50,000 operators in a row, crashed edit. More than
+  2,000 levels is an error now.
+
+two new features
+- Escapes \e and \xNN (two hex digits) in strings.
+- source writes control bytes in strings as escapes (\t, \r, \e, \x07), not raw.
+
+inside
+- One function parses all the two-sided operators, with a precedence table; there were
+  ten nearly identical ones.
+
+tests now
+- edit: 76 (18 new), also under AddressSanitizer/UBSan, with clang, without optimization,
+  and on ARM64 under qemu. melbox: 89. Not run on the phone yet.

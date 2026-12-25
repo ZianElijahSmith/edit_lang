@@ -290,6 +290,74 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
     return false;
 }
 
+/* ---------- Memory handed to the program ---------- */
+
+/* Every address handed to the program (allocate, string builtins, read_file, ...) is written down here
+ * until it's freed. So freeing something twice, or something that was never handed out, is an error
+ * with a line number, where the C library would stop the whole program, prompt and all.
+ * A hash set: open addressing, linear probing, at most half full. 0 marks an empty place. */
+static uintptr_t *g_handed_out = NULL;
+static size_t     g_handed_out_capacity = 0;   /* a power of two */
+static size_t     g_handed_out_count = 0;
+
+static size_t handed_out_place(uintptr_t address) {
+    size_t place = (size_t)(((uint64_t)address * 0x9e3779b97f4a7c15u) >> 20) & (g_handed_out_capacity - 1);
+    while (g_handed_out[place] != 0 && g_handed_out[place] != address) place = (place + 1) & (g_handed_out_capacity - 1);
+    return place;
+}
+
+/* Writes an address down and gives it back as the word the program gets. */
+static int64_t hand_out(void *memory) {
+    if (!memory) return 0;
+    if ((g_handed_out_count + 1) * 2 > g_handed_out_capacity) {
+        uintptr_t *old = g_handed_out;
+        size_t old_capacity = g_handed_out_capacity;
+        size_t capacity = old_capacity ? old_capacity * 2 : 1024;
+        uintptr_t *next = calloc(capacity, sizeof(uintptr_t));
+        if (!next) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+        g_handed_out = next;
+        g_handed_out_capacity = capacity;
+        for (size_t i = 0; i < old_capacity; i++) {
+            if (old[i]) g_handed_out[handed_out_place(old[i])] = old[i];
+        }
+        free(old);
+    }
+    size_t place = handed_out_place((uintptr_t)memory);
+    if (g_handed_out[place] == 0) { g_handed_out[place] = (uintptr_t)memory; g_handed_out_count++; }
+    return (int64_t)(uintptr_t)memory;
+}
+
+/* Crosses an address off; false if it isn't there. */
+static bool take_back(uintptr_t address) {
+    if (address == 0 || g_handed_out_count == 0) return false;
+    size_t place = handed_out_place(address);
+    if (g_handed_out[place] == 0) return false;
+    g_handed_out[place] = 0;
+    g_handed_out_count--;
+    /* put back what came after it, so nothing is hidden behind the new empty place */
+    size_t next = (place + 1) & (g_handed_out_capacity - 1);
+    while (g_handed_out[next] != 0) {
+        uintptr_t moved = g_handed_out[next];
+        g_handed_out[next] = 0;
+        g_handed_out[handed_out_place(moved)] = moved;
+        next = (next + 1) & (g_handed_out_capacity - 1);
+    }
+    return true;
+}
+
+static void out_of_memory(size_t size) {
+    snprintf(g_runtime_error, sizeof(g_runtime_error), "out of memory (asked for %zu bytes)", size);
+    raise_runtime_error();
+    fprintf(stderr, "edit: %s\n", g_runtime_error);   /* only reached when no edit code is running */
+    exit(1);
+}
+
+static char *take_memory(size_t size) {
+    char *memory = malloc(size);
+    if (!memory) out_of_memory(size);
+    return memory;
+}
+
 /* ---------- Executable memory: growable, dual-mapped chunks ---------- */
 
 static size_t page_round(size_t size) {
@@ -473,6 +541,9 @@ void rt_destroy(Runtime *rt) {
         free(arenas[a]->chunks);
     }
     memset(rt, 0, sizeof(*rt));
+    free(g_handed_out);
+    g_handed_out = NULL;
+    g_handed_out_capacity = g_handed_out_count = 0;
 }
 
 /* ---------- Functions: keyed by name and arity ---------- */
@@ -777,11 +848,6 @@ bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *er
 
 /* ---------- Builtins: every argument and result is one 64-bit word ---------- */
 
-static char *take_memory(size_t size) {
-    char *memory = malloc(size);
-    if (!memory) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-    return memory;
-}
 
 int64_t rt_builtin_print(int64_t value) {
     printf("%lld\n", (long long)value);
@@ -821,7 +887,7 @@ int64_t rt_builtin_string_concat(const char *left, const char *right) {
     char *buffer = take_memory(left_length + right_length + 1);
     memcpy(buffer, left, left_length);
     memcpy(buffer + left_length, right, right_length + 1);
-    return (int64_t)(uintptr_t)buffer;
+    return hand_out(buffer);
 }
 
 int64_t rt_builtin_string_equal(const char *left, const char *right) {
@@ -849,7 +915,7 @@ int64_t rt_builtin_string_slice(const char *source, int64_t start, int64_t lengt
     char *buffer = take_memory(take + 1);
     if (take) memcpy(buffer, source + start, take);
     buffer[take] = '\0';
-    return (int64_t)(uintptr_t)buffer;
+    return hand_out(buffer);
 }
 
 int64_t rt_builtin_string_contains(const char *haystack, const char *needle) {
@@ -860,13 +926,13 @@ int64_t rt_builtin_string_contains(const char *haystack, const char *needle) {
 int64_t rt_builtin_integer_to_string(int64_t number) {
     char text[32];
     snprintf(text, sizeof(text), "%lld", (long long)number);
-    return (int64_t)(uintptr_t)copy_string(text);
+    return hand_out(copy_string(text));
 }
 
 int64_t rt_builtin_hex_to_string(int64_t number) {
     char text[32];
     snprintf(text, sizeof(text), "0x%llx", (unsigned long long)number);
-    return (int64_t)(uintptr_t)copy_string(text);
+    return hand_out(copy_string(text));
 }
 
 int64_t rt_builtin_string_to_integer(const char *source) {
@@ -877,11 +943,22 @@ int64_t rt_builtin_string_to_integer(const char *source) {
 int64_t rt_builtin_allocate(int64_t bytes) {
     if (bytes <= 0) return 0;
     void *memory = calloc(1, (size_t)bytes);
-    if (!memory) { fprintf(stderr, "edit: out of memory (allocate %lld)\n", (long long)bytes); exit(1); }
-    return (int64_t)(uintptr_t)memory;
+    if (!memory) out_of_memory((size_t)bytes);
+    return hand_out(memory);
 }
 
-int64_t rt_builtin_free(int64_t address) {
+/* free(address): gives back memory from allocate, a string builtin, read_file, ... (0 is fine, and does nothing). */
+int64_t rt_builtin_free(Runtime *rt, int64_t address) {
+    if (address == 0) return 0;
+    if (!take_back((uintptr_t)address)) {
+        char caller[192];
+        if (!describe_code_address(rt, (uintptr_t)__builtin_return_address(0) - 1, caller, sizeof(caller))) snprintf(caller, sizeof(caller), "unknown code");
+        snprintf(g_runtime_error, sizeof(g_runtime_error),
+                 "free(0x%llx): that memory is already free, or edit never handed it out, called from %s",
+                 (unsigned long long)address, caller);
+        raise_runtime_error();
+        return 0;
+    }
     free((void *)(uintptr_t)address);
     return 0;
 }
@@ -1009,7 +1086,7 @@ int64_t rt_builtin_read_file(const char *path) {
     }
     close(fd);
     buffer[length] = 0;
-    return (int64_t)(uintptr_t)buffer;
+    return hand_out(buffer);
 }
 
 /* write_file(path, address, length): creates or replaces the file. Gives the bytes written. */
@@ -1061,7 +1138,7 @@ int64_t rt_builtin_unmap(int64_t address, int64_t length) {
 
 /* error_text(code): what a negative result means, as new text ("No such file or directory"). */
 int64_t rt_builtin_error_text(int64_t code) {
-    return (int64_t)(uintptr_t)copy_string(strerror((int)(code < 0 ? -code : code)));
+    return hand_out(copy_string(strerror((int)(code < 0 ? -code : code))));
 }
 
 /* bits(value, start, count): count bits of value starting at bit start, as an unsigned number. */
@@ -1166,14 +1243,14 @@ int64_t rt_builtin_tcp_send(int64_t fd, const char *data) {
 }
 
 int64_t rt_builtin_tcp_recv(int64_t fd, int64_t max_bytes) {
-    if (fd < 0 || max_bytes <= 0) return (int64_t)(uintptr_t)copy_string("");
+    if (fd < 0 || max_bytes <= 0) return hand_out(copy_string(""));
     if (max_bytes > 65536) max_bytes = 65536;
     char *buffer = take_memory((size_t)max_bytes + 1);
     ssize_t count;
     do { count = recv((int)fd, buffer, (size_t)max_bytes, 0); } while (count < 0 && errno == EINTR);
     if (count < 0) count = 0;
     buffer[count] = '\0';
-    return (int64_t)(uintptr_t)buffer;
+    return hand_out(buffer);
 }
 
 int64_t rt_builtin_tcp_close(int64_t fd) {
@@ -1282,8 +1359,8 @@ int64_t rt_builtin_inspect_all(Runtime *rt, const char *name) {
 
 int64_t rt_builtin_source(Runtime *rt, const char *name) {
     CodeCell *cell = look_up_cell(rt, name);
-    if (!cell || !cell->ast) return (int64_t)(uintptr_t)copy_string("");
-    return (int64_t)(uintptr_t)syntax_fndef_to_string(rt->syntax, cell->ast);
+    if (!cell || !cell->ast) return hand_out(copy_string(""));
+    return hand_out(syntax_fndef_to_string(rt->syntax, cell->ast));
 }
 
 int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
@@ -1320,6 +1397,10 @@ int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
 
 int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var, const char *new_var) {
     if (!fn_name || !old_var || !new_var) return 0;
+    if (strlen(new_var) >= EDIT_MAX_NAME) {
+        fprintf(stderr, "edit: rename: a name can be at most %d characters long\n", EDIT_MAX_NAME - 1);
+        return 0;
+    }
     CodeCell *cell = need_cell(rt, fn_name, false);
     if (!cell) return 0;
 

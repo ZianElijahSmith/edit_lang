@@ -89,6 +89,7 @@ Every value in a CPU register is one untagged 64-bit word:
 - **Strings:** A string is just the memory address of its null-terminated bytes.
   - `print(s)` prints the raw address; `print_string(s)` prints the text.
   - `==` compares raw words, so two identical strings at different addresses aren't `==`. Use `string_equal(a, b)` to compare text.
+  - Escapes: `\n`, `\t`, `\r`, `\e`, `\"`, `\\`, `\#`, and `\xNN` for any other byte except `0`, which ends a string. An unknown one, like `\q`, is an error.
   
 - **Atoms:** An atom like `:ok` is an interned address (one unique address per name), so `==` works directly on atoms.
 - **String interpolation:** `"#{x}"` formats the word `x` as a decimal integer.
@@ -252,6 +253,14 @@ edit: breakpoint trap (int3 / 0xcc) in f/1, line 1 (raw-patched code) (hint: rev
 ```
 
 If a raw hex or bit patch breaks an instruction, the signal handler catches it, prints a revert hint, and drops you right back to the prompt.
+
+`free` takes only what Edit handed out (`allocate`, the string builtins, `read_file`, ...), and only once. Anything else is an error:
+
+```
+edit: free(0x5593c0de2a0): that memory is already free, or edit never handed it out, called from top level, line 3
+```
+
+Storing past the end of a block isn't checked: Edit writes where you tell it to.
 
 ## Examples
 

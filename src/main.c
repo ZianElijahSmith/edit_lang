@@ -134,7 +134,8 @@ static int run_prompt(Runtime *rt) {
     if (!buffer) return 1;
     buffer[0] = '\0';
 
-    char line[1024];
+    char *line = NULL;          /* getline makes it as long as it needs to be */
+    size_t line_capacity = 0;
     char error[512];
     for (;;) {
         fflush(stdout); /* keep results and error messages in order when piped */
@@ -142,8 +143,13 @@ static int run_prompt(Runtime *rt) {
             fputs(buffer_length == 0 ? "edit> " : " ...> ", stdout);
             fflush(stdout);
         }
-        if (!fgets(line, sizeof(line), stdin)) {
+        if (getline(&line, &line_capacity, stdin) < 0) {
             if (interactive) fputc('\n', stdout);
+            /* the input ended inside a block or parentheses: say what's missing */
+            int64_t value = 0;
+            if (buffer_length > 0 && !eval_source_chunk(rt, buffer, &value, NULL, error, sizeof(error))) {
+                fprintf(stderr, "error: %s\n", error);
+            }
             break;
         }
         if (buffer_length == 0) {
@@ -182,6 +188,7 @@ static int run_prompt(Runtime *rt) {
         buffer[0] = '\0';
     }
 
+    free(line);
     free(buffer);
     return 0;
 }

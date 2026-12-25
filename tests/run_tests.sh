@@ -265,6 +265,76 @@ end')"
 assert_eq "source keeps \\#{ as text" $'#{x} 7\n#{x} 7\n1' \
   "$(code $'def f(x), do: "\\#{x} #{x}"\nprint_string(f(7))\nbefore = source(:f)\nrewrite(before)\nprint_string(f(7))\nprint(string_equal(before, source(:f)))')"
 
+# nothing you write is quietly changed: it's kept, or it's an error
+assert_eq "a number that fits in 64 bits is kept" $'-1\n-1\n-9223372036854775808' \
+  "$(code $'print(0xffffffffffffffff)\nprint(18446744073709551615)\nprint(-9223372036854775808)')"
+assert_eq "a number that doesn't fit is an error" \
+  $'edit: line 1:7: this number doesn\'t fit in 64 bits\nedit: line 1:7: this number doesn\'t fit in 64 bits' \
+  "$(code 'print(18446744073709551616)'; code 'print(0x1ffffffffffffffff)')"
+assert_eq "escapes: \\e, \\xNN, punctuation" $'27\n65\n255\n4\n#{x} "q" \'' \
+  "$(code $'s = "\\e\\x41\\xff\\\\"\nprint(load_byte(s))\nprint(load_byte(s + 1))\nprint(load_byte(s + 2))\nprint(string_length(s))\nprint_string("\\#{x} \\"q\\" \\\'")')"
+assert_eq "an unknown escape is an error" \
+  'edit: line 2:10: unknown escape in a string (use \n \t \r \e \" \\ \# or \xNN)
+edit: line 1:16: unknown escape in a string (use \n \t \r \e \" \\ \# or \xNN)
+edit: line 1:16: \x needs two hex digits, like \x41' \
+  "$(code $'x = 1\nprint("ab\\q")'; code $'print("#{1 + 1}\\q")'; code $'print("#{1 + 1}\\x4")')"
+NO_ZERO="a string ends at its first 0 byte, so it can't hold one (store_byte can put one in memory)"
+assert_eq "a 0 byte in a string is an error" "edit: line 1:9: $NO_ZERO"$'\n'"edit: line 1:9: $NO_ZERO" \
+  "$(code $'print("a\\0b")'; code $'print("a\\x00b")')"
+assert_eq "source writes control bytes as escapes, and they read back" $'def f() do\n  "\\e[1m\\t\\x07\\x7f"\nend\n\n1' \
+  "$(code $'def f(), do: "\\e[1m\\t\\x07\\x7f"\nprint_string(source(:f))\nbefore = f()\nrewrite(source(:f))\nprint(string_equal(before, f()))')"
+NAME_63=$(printf 'n%.0s' $(seq 63))
+assert_eq "names: 63 characters work, 64 are an error" $'7\nedit: line 1:5: this name is 64 characters long (at most 63)' \
+  "$(code "def $NAME_63(x), do: x
+print($NAME_63(7))"; code "def n$NAME_63(x), do: x")"
+assert_eq "rename to a name that's too long changes nothing" $'edit: rename: a name can be at most 63 characters long\n5' \
+  "$(code "def f(x), do: x
+rename(:f, :x, :n$NAME_63)
+print(f(5))")"
+
+# free: only what edit handed out, and only once; an error, not the end of the program
+assert_eq "a double free is an error with a line; the prompt goes on" \
+  $'=> 0\nerror: free(ADDRESS): that memory is already free, or edit never handed it out, called from top level, line 1\n=> 42' \
+  "$(printf 'x = allocate(8); free(x)\nfree(x)\n42\n' | "$BIN" 2>&1 | sed 's/0x[0-9a-f]*/ADDRESS/')"
+assert_eq "free names the function it was called from" \
+  "edit: free(0x5): that memory is already free, or edit never handed it out, called from drop/1, line 2" \
+  "$(code $'def drop(x) do\n  free(x)\n  1\nend\ndrop(5)')"
+assert_eq "free takes everything edit hands out" "0" \
+  "$(code "def f(x), do: x
+free(allocate(8))
+free(\"a\" <> \"b\")
+free(string_slice(\"abc\", 1, 1))
+free(integer_to_string(5))
+free(hex_to_string(5))
+free(error_text(-2))
+free(source(:f))
+free(source(:nosuch))
+free(read_file(\"tests/run_tests.sh\"))
+free(tcp_recv(-1, 5))
+free(\"#{5} and #{6}\")
+print(free(0))")"
+assert_eq "out of memory is an error; the prompt goes on" $'error: out of memory (asked for 4611686018427387904 bytes)\n=> 1' \
+  "$(printf 'allocate(1 << 62)\n1\n' | ASAN_OPTIONS="${ASAN_OPTIONS:-}:allocator_may_return_null=1" "$BIN" 2>&1 | grep -v 'WARNING\|^ \|^$\|SUMMARY\|==')"
+
+# the prompt reads long lines whole, and goes on while a ( is open
+assert_eq "a 5,000-character line at the prompt" "=> 5000" \
+  "$(printf 'string_length("%s")\n' "$(printf 'x%.0s' $(seq 5000))" | "$BIN" 2>&1)"
+assert_eq "an open ( continues on the next line" $'=> 7\n=> 1' "$(printf '(3 +\n4\n)\n1\n' | sed 's/^(3 +$/bits(7,/; s/^4$/0, 8/' | "$BIN" 2>&1)"
+assert_eq "a stray ) is reported right away" $'error: line 1:2: expected newline\n=> 2' "$(printf '1)\n2\n' | "$BIN" 2>&1)"
+assert_eq "input that ends inside a block says so" "error: line 3:1: expected 'end'" "$(printf 'if true do\n1\n' | "$BIN" 2>&1)"
+
+# code nested without end is an error, not a crash; what fits also survives source and rewrite
+repeat() { printf "%0$2d" 0 | sed "s/0/$1/g"; }
+TOO_DEEP="this is nested too deeply (at most 2000 levels of parentheses, blocks and operators in a row)"
+printf 'print(%s1%s)\n' "$(repeat '(' 100000)" "$(repeat ')' 100000)" > "$TMP/parentheses.edit"
+printf 'print(%s1)\n' "$(repeat '1 + ' 100000)" > "$TMP/sum.edit"
+printf 'print(%s1)\n' "$(repeat '- ' 100000)" > "$TMP/minus.edit"
+printf '%s1\n' "$(repeat 'if 1 do\n' 100000)" > "$TMP/blocks.edit"
+assert_eq "nesting without end is an error" "4" \
+  "$(for name in parentheses sum minus blocks; do run "$TMP/$name.edit"; done | grep -c "$TOO_DEEP")"
+{ printf 'def f(x), do: %sx\n' "$(repeat 'x + ' 1900)"; printf 'print(f(1))\nrewrite(source(:f))\nprint(f(2))\n'; } > "$TMP/long.edit"
+assert_eq "1,900 operators in a row, through source and rewrite" $'1901\n3802' "$(run "$TMP/long.edit")"
+
 # files, devices and system calls
 assert_eq "write_file, file_size, read_file" $'5\n5\nbytes' \
   "$(code "print(write_file(\"$TMP/a.bin\", \"bytes\", 5))

@@ -125,6 +125,40 @@ static ExTokenKind ex_keyword(const char *word, size_t length) {
     return ETOKEN_IDENT;
 }
 
+/* The character after a backslash in a string. "index" is just past the backslash, and ends up past the
+ * escape. Gives false, and why, for one that means nothing: it's never quietly read as something else. */
+static bool read_escape(const char *source, size_t *index, char *out, const char **why) {
+    char escape = source[(*index)++];
+    switch (escape) {
+        case 'n': *out = '\n'; return true;
+        case 't': *out = '\t'; return true;
+        case 'r': *out = '\r'; return true;
+        case 'e': *out = 27; return true;
+        case 'x': {
+            int value = 0;
+            for (int i = 0; i < 2; i++) {
+                char digit = source[*index];
+                if (!isxdigit((unsigned char)digit)) { *why = "\\x needs two hex digits, like \\x41"; return false; }
+                value = value * 16 + (isdigit((unsigned char)digit) ? digit - '0' : tolower((unsigned char)digit) - 'a' + 10);
+                (*index)++;
+            }
+            if (value == 0) break;
+            *out = (char)value;
+            return true;
+        }
+        case '0': break;
+        default:
+            if (isalnum((unsigned char)escape)) {
+                *why = "unknown escape in a string (use \\n \\t \\r \\e \\\" \\\\ \\# or \\xNN)";
+                return false;
+            }
+            *out = escape;   /* \" \\ \# and other punctuation: the character itself */
+            return true;
+    }
+    *why = "a string ends at its first 0 byte, so it can't hold one (store_byte can put one in memory)";
+    return false;
+}
+
 static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, size_t error_size) {
     memset(out, 0, sizeof(*out));
     int line = 1;
@@ -160,6 +194,10 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
                 else if (d >= 'A' && d <= 'F') dig = 10 + (d - 'A');
                 if (dig < 0 || dig >= base) break;
                 got = true;
+                if (value > (UINT64_MAX - (uint64_t)dig) / (uint64_t)base) {
+                    snprintf(error, error_size, "line %d:%d: this number doesn't fit in 64 bits", line, start_column);
+                    etoken_free(out); return false;
+                }
                 value = value * (uint64_t)base + (uint64_t)dig;
                 index++; column++;
             }
@@ -216,14 +254,15 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
                 char current = source[index++];
                 column++;
                 if (current == '\\' && source[index] != '\0') {
-                    char escape = source[index++];
-                    column++;
-                    switch (escape) {
-                        case 'n': current = '\n'; break; case 't': current = '\t'; break;
-                        case 'r': current = '\r'; break; case '\\': current = '\\'; break;
-                        case '"': current = '"';  break; case '#': current = '#';  break;
-                        default:  current = escape;  break;
+                    size_t escape_start = index;
+                    const char *why = NULL;
+                    if (!read_escape(source, &index, &current, &why)) {
+                        free(buffer);
+                        snprintf(error, error_size, "line %d:%d: %s", line, column - 1, why);
+                        etoken_free(out); return false;
                     }
+                    column += (int)(index - escape_start);
+                    if (source[escape_start] == '\n') { line++; column = 1; }
                 } else if (current == '\n') { line++; column = 1; }
                 if (length + 1 >= capacity) { capacity *= 2; buffer = realloc(buffer, capacity); }
                 buffer[length++] = current;
@@ -250,6 +289,10 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
             while (ex_id_cont(source[index])) { index++; column++; }
             if (source[index] == '?' || (source[index] == '!' && source[index + 1] != '=')) { index++; column++; }
             size_t length = index - start;
+            if (length >= EDIT_MAX_NAME) {
+                snprintf(error, error_size, "line %d:%d: this name is %zu characters long (at most %d)", line, start_column, length, EDIT_MAX_NAME - 1);
+                etoken_free(out); return false;
+            }
             if (source[index] == ':' && source[index + 1] != ':') {
                 if (length == 2 && memcmp(source + start, "do", 2) == 0) {
                     index++; column++;
@@ -318,6 +361,8 @@ typedef struct {
     char            *error;
     size_t           error_size;
     bool             failed;
+    int              depth;    /* how many parentheses, blocks, ... we're inside right now */
+    int              height;   /* levels in the tree parsed so far, for the innermost expression */
 } ExParser;
 
 static const ExToken *epeek(ExParser *p) { return &p->tokens->items[p->pos]; }
@@ -342,6 +387,22 @@ static bool eexpect(ExParser *p, ExTokenKind kind, const char *msg) {
     if (epeek(p)->kind != kind) { efail(p, msg); return false; }
     eadvance(p); return true;
 }
+
+/* The parser and everything that walks the tree call themselves once per level, so code nested without
+ * end would run out of stack. Past EDIT_MAX_NESTING it's an error instead. The parser may go a little
+ * deeper, so that what "source" prints (parentheses around every operator) always reads back. */
+static void efail_nesting(ExParser *p) {
+    char message[120];
+    snprintf(message, sizeof(message), "this is nested too deeply (at most %d levels of parentheses, blocks and operators in a row)", EDIT_MAX_NESTING);
+    efail(p, message);
+}
+static bool eenter(ExParser *p) {
+    p->depth++;
+    if (p->depth > EDIT_MAX_NESTING + 16) efail_nesting(p);
+    return !p->failed;
+}
+static void eleave(ExParser *p) { p->depth--; }
+static int etaller(int a, int b) { return a > b ? a : b; }
 
 static Expr *eparse_expr(ExParser *p);
 
@@ -442,6 +503,7 @@ static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
     size_t buffer_length = 0;
 
     while (index <= length) {
+        if (p->height >= EDIT_MAX_NESTING) { efail_nesting(p); free(buffer); expr_free(acc); return NULL; }
         if (index == length || (raw[index] == '#' && raw[index + 1] == '{')) {
             if (buffer_length > 0 || (index == length && acc == NULL)) {
                 buffer[buffer_length] = '\0';
@@ -476,7 +538,7 @@ static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
             }
             free(inner_source);
 
-            ExParser sub = { .tokens = &sub_tokens, .pos = 0, .error = p->error, .error_size = p->error_size };
+            ExParser sub = { .tokens = &sub_tokens, .pos = 0, .error = p->error, .error_size = p->error_size, .depth = p->depth };
             eskip_nl(&sub);
             Expr *inner = eparse_expr(&sub);
             eskip_nl(&sub);
@@ -486,6 +548,7 @@ static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
                 p->failed = true; return NULL;
             }
             etoken_free(&sub_tokens);
+            p->height = etaller(p->height, sub.height + 1) + 2;   /* the call, and a <> on each side */
 
             Expr *to_s = expr_new(EXPR_CALL, line);
             to_s->as.call.callee = copy_string("integer_to_string"); /* words only: #{x} is the number x as text */
@@ -502,13 +565,8 @@ static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
         }
         char current = raw[index++];
         if (current == '\\' && index < length) {
-            char escape = raw[index++];
-            switch (escape) {
-                case 'n': current = '\n'; break; case 't': current = '\t'; break;
-                case 'r': current = '\r'; break; case '\\': current = '\\'; break;
-                case '"': current = '"';  break; case '#': current = '#';  break;
-                default:  current = escape;  break;
-            }
+            const char *why = NULL;
+            read_escape(raw, &index, &current, &why);   /* the tokenizer already refused the bad ones */
         }
         buffer[buffer_length++] = current;
     }
@@ -516,7 +574,7 @@ static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
     return acc;
 }
 
-static Expr *eparse_primary(ExParser *p) {
+static Expr *eparse_primary_inner(ExParser *p) {
     const ExToken *t = epeek(p);
     if (t->kind == ETOKEN_INT) {
         eadvance(p);
@@ -741,6 +799,15 @@ static Expr *eparse_primary(ExParser *p) {
     return NULL;
 }
 
+static Expr *eparse_primary(ExParser *p) {
+    bool in_parentheses = epeek(p)->kind == ETOKEN_LPAREN;   /* they leave nothing in the tree */
+    int outer = p->height;
+    p->height = 0;
+    Expr *e = eparse_primary_inner(p);
+    p->height = etaller(outer, p->height + (in_parentheses ? 0 : 1));
+    return e;
+}
+
 static OpKind etoken_to_op(ExTokenKind kind) {
     switch (kind) {
         case ETOKEN_PLUS: return OP_PLUS; case ETOKEN_MINUS: return OP_MINUS; case ETOKEN_CONCAT: return OP_CONCAT;
@@ -758,119 +825,60 @@ static OpKind etoken_to_op(ExTokenKind kind) {
 static Expr *eparse_unary(ExParser *p) {
     if (epeek(p)->kind == ETOKEN_MINUS || epeek(p)->kind == ETOKEN_NOT || epeek(p)->kind == ETOKEN_BANG) {
         const ExToken *t = eadvance(p);
-        Expr *op = eparse_unary(p);
-        if (p->failed) return NULL;
+        Expr *op = eenter(p) ? eparse_unary(p) : NULL;
+        eleave(p);
+        if (p->failed) { expr_free(op); return NULL; }
         Expr *e = expr_new(EXPR_UNARY, t->line);
         e->as.unary.op = (t->kind == ETOKEN_MINUS) ? OP_MINUS : OP_NOT;
         e->as.unary.operand = op;
+        p->height++;
         return e;
     }
     return eparse_primary(p);
 }
 
-static Expr *eparse_mul(ExParser *p) {
+/* How tightly each operator holds its two sides (0: not an operator between two values). */
+static int eprecedence(ExTokenKind kind) {
+    switch (kind) {
+        case ETOKEN_OR:    return 1;
+        case ETOKEN_AND:   return 2;
+        case ETOKEN_BAR:   return 3;
+        case ETOKEN_CARET: return 4;
+        case ETOKEN_AMP:   return 5;
+        case ETOKEN_EQ: case ETOKEN_NEQ: return 6;
+        case ETOKEN_LT: case ETOKEN_LE: case ETOKEN_GT: case ETOKEN_GE: return 7;
+        case ETOKEN_SHL: case ETOKEN_SHR: case ETOKEN_USHR: return 8;
+        case ETOKEN_PLUS: case ETOKEN_MINUS: case ETOKEN_CONCAT: return 9;
+        case ETOKEN_STAR: case ETOKEN_SLASH: case ETOKEN_PERCENT: return 10;
+        default: return 0;
+    }
+}
+
+/* Values joined by operators that hold at least as tightly as "lowest". a - b - c is (a - b) - c. */
+static Expr *eparse_binary(ExParser *p, int lowest) {
     Expr *l = eparse_unary(p);
-    while (!p->failed && (epeek(p)->kind == ETOKEN_STAR || epeek(p)->kind == ETOKEN_SLASH || epeek(p)->kind == ETOKEN_PERCENT)) {
+    while (!p->failed && eprecedence(epeek(p)->kind) >= lowest) {
+        if (p->height >= EDIT_MAX_NESTING) { efail_nesting(p); break; }
         const ExToken *op = eadvance(p);
-        Expr *r = eparse_unary(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = etoken_to_op(op->kind); b->as.binary.left = l; b->as.binary.right = r; l = b;
+        int left_height = p->height;
+        p->height = 0;
+        Expr *r = eparse_binary(p, eprecedence(op->kind) + 1);
+        p->height = etaller(left_height, p->height) + 1;
+        if (p->failed) { expr_free(r); break; }
+        Expr *b = expr_new(EXPR_BINARY, op->line);
+        b->as.binary.op = etoken_to_op(op->kind);
+        b->as.binary.left = l;
+        b->as.binary.right = r;
+        l = b;
     }
+    if (p->failed) { expr_free(l); return NULL; }
     return l;
 }
-static Expr *eparse_add(ExParser *p) {
-    Expr *l = eparse_mul(p);
-    while (!p->failed && (epeek(p)->kind == ETOKEN_PLUS || epeek(p)->kind == ETOKEN_MINUS || epeek(p)->kind == ETOKEN_CONCAT)) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_mul(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = etoken_to_op(op->kind); b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
-static Expr *eparse_shift(ExParser *p) {
-    Expr *l = eparse_add(p);
-    while (!p->failed && (epeek(p)->kind == ETOKEN_SHL || epeek(p)->kind == ETOKEN_SHR || epeek(p)->kind == ETOKEN_USHR)) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_add(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = etoken_to_op(op->kind); b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
-static Expr *eparse_rel(ExParser *p) {
-    Expr *l = eparse_shift(p);
-    while (!p->failed && (epeek(p)->kind == ETOKEN_LT || epeek(p)->kind == ETOKEN_LE || epeek(p)->kind == ETOKEN_GT || epeek(p)->kind == ETOKEN_GE)) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_shift(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = etoken_to_op(op->kind); b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
-static Expr *eparse_equal(ExParser *p) {
-    Expr *l = eparse_rel(p);
-    while (!p->failed && (epeek(p)->kind == ETOKEN_EQ || epeek(p)->kind == ETOKEN_NEQ)) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_rel(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = etoken_to_op(op->kind); b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
-static Expr *eparse_bitand(ExParser *p) {
-    Expr *l = eparse_equal(p);
-    while (!p->failed && epeek(p)->kind == ETOKEN_AMP) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_equal(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = OP_AMP; b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
-static Expr *eparse_bitxor(ExParser *p) {
-    Expr *l = eparse_bitand(p);
-    while (!p->failed && epeek(p)->kind == ETOKEN_CARET) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_bitand(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = OP_CARET; b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
-static Expr *eparse_bitor(ExParser *p) {
-    Expr *l = eparse_bitxor(p);
-    while (!p->failed && epeek(p)->kind == ETOKEN_BAR) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_bitxor(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = OP_BAR; b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
-static Expr *eparse_logand(ExParser *p) {
-    Expr *l = eparse_bitor(p);
-    while (!p->failed && epeek(p)->kind == ETOKEN_AND) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_bitor(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = OP_AND; b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
-static Expr *eparse_logor(ExParser *p) {
-    Expr *l = eparse_logand(p);
-    while (!p->failed && epeek(p)->kind == ETOKEN_OR) {
-        const ExToken *op = eadvance(p);
-        Expr *r = eparse_logand(p);
-        if (p->failed) { expr_free(l); return NULL; }
-        Expr *b = expr_new(EXPR_BINARY, op->line); b->as.binary.op = OP_OR; b->as.binary.left = l; b->as.binary.right = r; l = b;
-    }
-    return l;
-}
+
 static Expr *eparse_pipe(ExParser *p) {
-    Expr *l = eparse_logor(p);
+    Expr *l = eparse_binary(p, 1);
     while (!p->failed && epeek(p)->kind == ETOKEN_PIPE) {
+        if (p->height >= EDIT_MAX_NESTING) { efail_nesting(p); expr_free(l); return NULL; }
         eadvance(p); eskip_nl(p);
         Expr *r = eparse_primary(p);
         if (p->failed) { expr_free(l); return NULL; }
@@ -881,11 +889,12 @@ static Expr *eparse_pipe(ExParser *p) {
             expr_list_push(&c->as.call.args, l);
             expr_free(r); l = c;
         } else { expr_free(l); expr_free(r); efail(p, "right side of '|>' must be a call"); return NULL; }
+        p->height++;
     }
     return l;
 }
 
-static Expr *eparse_expr(ExParser *p) {
+static Expr *eparse_expr_inner(ExParser *p) {
     if (epeek(p)->kind == ETOKEN_IDENT && epeek_at(p, 1)->kind == ETOKEN_ASSIGN) {
         const ExToken *id = eadvance(p); eadvance(p);
         Expr *value = eparse_expr(p);
@@ -894,6 +903,7 @@ static Expr *eparse_expr(ExParser *p) {
         a->as.assign.name = copy_string(id->text);
         a->as.assign.is_alterable = false;
         a->as.assign.value = value;
+        p->height++;
         return a;
     }
     if (epeek(p)->kind == ETOKEN_AT && epeek_at(p, 1)->kind == ETOKEN_IDENT && epeek_at(p, 2)->kind == ETOKEN_ASSIGN) {
@@ -905,9 +915,21 @@ static Expr *eparse_expr(ExParser *p) {
         Expr *e = expr_new(EXPR_ATTR_SET, at_t->line);
         e->as.attr_set.name = copy_string(id->text);
         e->as.attr_set.value = value;
+        p->height++;
         return e;
     }
     return eparse_pipe(p);
+}
+
+static Expr *eparse_expr(ExParser *p) {
+    int outer = p->height;
+    p->height = 0;
+    Expr *e = eenter(p) ? eparse_expr_inner(p) : NULL;
+    eleave(p);
+    if (!p->failed && p->height > EDIT_MAX_NESTING) efail_nesting(p);
+    p->height = etaller(outer, p->height);
+    if (p->failed) { expr_free(e); return NULL; }
+    return e;
 }
 
 static bool eparse_def(ExParser *p, Program *out) {
@@ -957,7 +979,9 @@ static bool eparse_toplevel(ExParser *p, Program *out) {
         if (!eexpect(p, ETOKEN_DO, "expected 'do'")) return false;
         eskip_nl(p);
         while (!p->failed && epeek(p)->kind != ETOKEN_END && epeek(p)->kind != ETOKEN_EOF) {
-            if (!eparse_toplevel(p, out)) return false;
+            bool ok = eenter(p) && eparse_toplevel(p, out);
+            eleave(p);
+            if (!ok) return false;
             if (epeek(p)->kind == ETOKEN_NEWLINE) eskip_nl(p);
             else if (epeek(p)->kind != ETOKEN_END && epeek(p)->kind != ETOKEN_EOF) { efail(p, "expected newline or 'end'"); return false; }
         }
@@ -1016,7 +1040,13 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
         case EXPR_STRING:
             fputc('"', out);
             for (const char *s = e->as.string_value; *s; s++) {
-                if (*s == '\n') fputs("\\n", out); else if (*s == '\\') fputs("\\\\", out);
+                unsigned char byte = (unsigned char)*s;
+                if (*s == '\n') fputs("\\n", out);
+                else if (*s == '\t') fputs("\\t", out);
+                else if (*s == '\r') fputs("\\r", out);
+                else if (byte == 27) fputs("\\e", out);
+                else if (byte < 32 || byte == 127) fprintf(out, "\\x%02x", byte);
+                else if (*s == '\\') fputs("\\\\", out);
                 else if (*s == '"') fputs("\\\"", out);
                 else if (*s == '#' && s[1] == '{') fputs("\\#", out); /* text, not #{...}: it has to read back the same */
                 else fputc(*s, out);
@@ -1116,13 +1146,17 @@ static int elixir_incomplete_depth(const char *source) {
     ExTokenList tokens;
     char dummy[64];
     if (!elixir_tokenize(source, &tokens, dummy, sizeof(dummy))) return 0;
-    int depth = 0;
+    int blocks = 0, parentheses = 0;
     for (size_t i = 0; i < tokens.count; i++) {
-        if (tokens.items[i].kind == ETOKEN_DO) depth++;
-        else if (tokens.items[i].kind == ETOKEN_END) depth--;
+        ExTokenKind kind = tokens.items[i].kind;
+        if (kind == ETOKEN_DO) blocks++;
+        else if (kind == ETOKEN_END) blocks--;
+        else if (kind == ETOKEN_LPAREN) parentheses++;
+        else if (kind == ETOKEN_RPAREN && --parentheses < 0) break;   /* a stray ')': let the parser say so */
     }
     etoken_free(&tokens);
-    return depth;
+    if (parentheses < 0) return 0;
+    return blocks > 0 || parentheses > 0 ? 1 : 0;
 }
 
 const SyntaxFrontend SYNTAX_ELIXIR = {

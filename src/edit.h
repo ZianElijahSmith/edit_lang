@@ -37,6 +37,7 @@
 #define EDIT_MAX_LOCALS          128
 #define EDIT_MAX_BAKES           16
 #define EDIT_MAX_NAME            64
+#define EDIT_MAX_NESTING         2000             /* how deep code can nest: parentheses, blocks, operators in a row */
 #define EDIT_MAX_HISTORY         256              /* versions kept per function */
 #define EDIT_CODE_CHUNK_SIZE     (4 * 1024 * 1024) /* code memory grows in chunks */
 #define EDIT_TRAMPOLINE_CHUNK_SIZE (64 * 1024)
@@ -433,7 +434,7 @@ int64_t   rt_builtin_integer_to_string(int64_t number);
 int64_t   rt_builtin_hex_to_string(int64_t number);
 int64_t   rt_builtin_string_to_integer(const char *source);
 int64_t   rt_builtin_allocate(int64_t bytes);
-int64_t   rt_builtin_free(int64_t address);
+int64_t   rt_builtin_free(Runtime *rt, int64_t address);
 int64_t   rt_builtin_system_call(int64_t number, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e);
 int64_t   rt_builtin_open(Runtime *rt, const char *path, int64_t mode);
 int64_t   rt_builtin_read(int64_t fd, int64_t buffer, int64_t length);

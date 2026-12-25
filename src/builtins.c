@@ -24,7 +24,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("hex_to_string",     1, false, rt_builtin_hex_to_string),
     BUILTIN("string_to_integer", 1, false, rt_builtin_string_to_integer),
     BUILTIN("allocate",          1, false, rt_builtin_allocate),
-    BUILTIN("free",              1, false, rt_builtin_free),
+    BUILTIN("free",              1, true,  rt_builtin_free),
     BUILTIN("system_call",       6, false, rt_builtin_system_call),
     BUILTIN("open",              2, true,  rt_builtin_open),
     BUILTIN("read",              3, false, rt_builtin_read),

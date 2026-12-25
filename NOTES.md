@@ -121,6 +121,14 @@ What already held: the child has no terminal (`setsid`), reads `/dev/null`, has 
 - **Variables start at 0.** A variable first set inside an `if`, `while`, `once`, a later `cond` test, or the right side of `and`/`or` had a stack slot but no value when that code didn't run, so reading it gave whatever was on the stack. Edit now sets the slot to 0 before the code that may not run (`inspect_asm` shows `y starts as 0`). Functions without such a variable compile to the same bytes as before. Variables set in a `case` or `cond` arm still belong to that arm.
 - **`source` keeps `\#{`.** The printer dropped the backslash, so rewriting a function with its own source (or loading a snapshot) turned that text into `#{...}`.
 
+## 2026-12-25: The Other Bugs From the 1.0 List
+
+- **What I write is kept or refused, never quietly changed.** A number over 64 bits wrapped around, `"\0"` and `"\x41"` turned into plain letters, and a name over 63 characters was cut, then reported as undefined. Now each is an error with a line and column. `\e` and `\xNN` are real escapes, and `source` writes control bytes that way, so printing a function's source can't send them to my terminal.
+- **`free` knows what Edit handed out.** Every address from `allocate`, the string builtins, `read_file` and so on goes in a small hash set until it's freed. A double `free`, or a `free` of something else, used to make the C library stop the whole program, prompt included; now it's a normal error with the line. Running out of memory in a builtin is one too. Edit still doesn't check stores: writing past a block can damage the heap.
+- **The prompt** reads lines of any length (it split them at 1,023 characters), keeps reading while a `(` is open, and says what's missing if the input ends inside a block.
+- **Nesting has a limit: 2,000 levels** (`EDIT_MAX_NESTING`) of parentheses, blocks and operators in a row. The parser and the code generator call themselves once per level, so about 20,000 parentheses used to crash Edit. 2,000 fits in the usual 8 MB stack even in an unoptimized or AddressSanitizer build.
+- **One operator parser instead of ten.** There was a nearly identical function for each precedence level. Now there's one, with a table (`eprecedence`). On 10,458 random functions the old and new parsers printed the same source.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.
