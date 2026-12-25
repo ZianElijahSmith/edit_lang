@@ -28,6 +28,7 @@ static void usage(FILE *to) {
         "  --network          allow the network (off by default)\n"
         "  --time SECONDS     stop it after this long (default 10)\n"
         "  --memory MB        memory limit (default 1024)\n"
+        "  --disk MB          how much its scratch folder may use (default 256; at most 10000 files and folders)\n"
         "  --trace-all        report every system call, not only the ones that reach outside\n"
         "  --keep             keep its scratch folder afterwards\n"
         "  --edit-lang PATH   the edit_lang to run (default: the one this program ships with)\n"
@@ -92,7 +93,7 @@ int main(int argc, char **argv) {
         return 64;
     }
 
-    SandboxPolicy policy = { .time_limit = 10, .memory_limit = 1024 };
+    SandboxPolicy policy = { .time_limit = 10, .memory_limit = 1024, .disk_limit = 256 };
     const char *edit_lang = NULL, *file = NULL;
     long offset = 0, length = 0, number = 0;
     for (int i = 2; i < argc; i++) {
@@ -114,6 +115,8 @@ int main(int argc, char **argv) {
             policy.time_limit = (int)number; i++;
         } else if (strcmp(option, "--memory") == 0 && has_value && parse_number(argv[i + 1], &number) && number >= 16 && number <= 1048576) {
             policy.memory_limit = (int)number; i++;
+        } else if (strcmp(option, "--disk") == 0 && has_value && parse_number(argv[i + 1], &number) && number >= 1 && number <= 1048576) {
+            policy.disk_limit = (int)number; i++;
         } else if (strcmp(option, "--edit-lang") == 0 && has_value) {
             edit_lang = argv[++i];
         } else if (strcmp(option, "--offset") == 0 && has_value && parse_number(argv[i + 1], &offset) && offset >= 0) {

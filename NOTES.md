@@ -72,6 +72,18 @@ I want Edit to run on the device itself, not only on my laptop talking to it. A 
 
 The sandbox has a second name: **melbox**, after Mel Kaye. `make` builds `sandbox/melbox` as a link to `edit_sandbox`; started as `melbox`, it uses that name in its messages, its report (`--- melbox report ---`) and its hints. Started as `edit_sandbox`, nothing changes. Sandbox tests: 47.
 
+## 2026-12-25: Auditing melbox
+
+I tried to break out of melbox with harmless probes, and found holes the report missed (it said "stayed inside the sandbox"):
+
+- **Changing other processes:** `prlimit64` worked on the supervisor, and would have worked on any process of mine (my shell, my browser): the kernel allows it for the same user, and Landlock doesn't cover it. The same goes for `setpriority`, `ioprio_set`, `sched_setaffinity` and the other `sched_*` calls, `migrate_pages`, `move_pages` and `get_robust_list`. Now they work only on the code itself; on anything else they're refused and reported, and the "every process of a user" forms are always refused.
+- **Other ways to send signals:** `rt_sigqueueinfo`, `rt_tgsigqueueinfo` and `pidfd_open`. On Linux 6.12, Landlock already blocked the signals, but silently; on older kernels they'd have gone through. Now the supervisor refuses and reports them on every kernel.
+- **Local sockets with `--network`:** a Unix socket reached my D-Bus session bus, and through it `systemd --user` could start any program outside the sandbox (ssh-agent would have been reachable the same way). Now `--network` means IPv4 and IPv6 only, for `socket`, `connect`, `bind` and `sendto`.
+- **Filling the disk:** each file was limited to 64 MB, but the number of files wasn't. Now the scratch folder has a budget (`--disk`, 256 MB by default, at most 10,000 files and folders), checked whenever the code opens a file for writing, a few times a second, and once more at the end.
+- **`bytes` mode** cleared its environment: the machine code runs inside the sandbox's own process, so it could have read my environment variables.
+
+What already held: the child has no terminal (`setsid`), reads `/dev/null`, has every file descriptor past 2 closed, and runs `edit_lang` with a three-variable environment. Sandbox tests: 59.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

@@ -34,6 +34,7 @@ typedef struct {
     bool        keep_scratch;   /* --keep: don't delete the scratch folder */
     int         time_limit;     /* --time SECONDS (wall clock; CPU time is limited too) */
     int         memory_limit;   /* --memory MEGABYTES (address space) */
+    int         disk_limit;     /* --disk MEGABYTES (what its scratch folder may use) */
 } SandboxPolicy;
 
 /* system_call_names.c */

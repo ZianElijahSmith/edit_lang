@@ -120,6 +120,50 @@ has "bytes: reading /etc is refused" "open read: /etc/hostname  (outside" "$out"
 has "bytes: --offset and --length cut code out of a bigger file" "the code returned 42" "$("$BIN" bytes --offset 0x64 --length 6 "$TMP/firmware.bin" 2>&1)"
 has "bytes: --trace-all lists every call" "  write" "$("$BIN" bytes --trace-all "$TMP/hello.bin" 2>&1)"
 
+# calls that act on another process: allowed on itself only (the kernel allows them on any process of the same user)
+limits=$(edit_file limits 'parent = system_call(110, 0, 0, 0, 0, 0)
+old = allocate(16)
+print(system_call(302, parent, 4, 0, old, 0))
+print(system_call(302, 0, 4, 0, old, 0))')
+out=$(run "$limits"); code=$?
+has "prlimit64 on another process is refused" "change or read the resource limits of process" "$out"
+has "prlimit64 on itself still works" $'-1\n0' "$out"
+assert_eq "prlimit64 on another process counts as reaching outside" "1" "$code"
+signals=$(edit_file signals 'parent = system_call(110, 0, 0, 0, 0, 0)
+info = allocate(128)
+print(system_call(129, parent, 18, info, 0, 0))
+print(system_call(434, parent, 0, 0, 0, 0))')
+out=$(run "$signals")
+has "rt_sigqueueinfo to another process is refused" "send a signal to process" "$out"
+has "pidfd_open on another process is refused" "get a handle on process" "$out"
+everyone=$(edit_file everyone 'print(system_call(141, 2, system_call(102, 0, 0, 0, 0, 0), 0, 0, 0))')
+has "setpriority on every process of the user is refused" "change the priority of every process of user" "$(run "$everyone")"
+
+# --network means IPv4 and IPv6 only: a local socket could reach D-Bus, systemd or ssh-agent
+local_socket=$(edit_file local_socket 'print(system_call(41, 1, 1, 0, 0, 0))')
+has "--network: a local (unix) socket is refused" "(--network allows IPv4 and IPv6 only: refused)" "$(run --network "$local_socket")"
+internet=$(edit_file internet 'print(system_call(41, 2, 1, 0, 0, 0) >= 0)')
+has "--network: an IPv4 socket is allowed" $'\n1\n' "$(run --network "$internet")"
+
+# --disk: what the scratch folder may use (default 256 MB, at most 10000 files and folders)
+fill=$(edit_file fill 'buffer = allocate(1048576)
+i = 0
+while i < 20 do
+  write_file("f#{i}", buffer, 1048576)
+  i = i + 1
+end
+print_string("wrote 20 MB")')
+out=$(run --disk 4 "$fill"); code=$?
+has "--disk: more than its budget stops it" "its scratch folder used more than 4 MB of disk (--disk)" "$out"
+assert_eq "--disk: stopped for disk exits 2" "2" "$code"
+has "--disk: within its budget it finishes" "wrote 20 MB" "$(run --disk 64 "$fill")"
+many=$(edit_file many 'i = 0
+while i < 20000 do
+  write_file("e#{i}", 0, 0)
+  i = i + 1
+end')
+has "--disk: more than 10000 files stops it" "made more than 10000 files and folders" "$(run "$many")"
+
 # melbox: edit_lang's other name for the sandbox, the same program
 MEL=$(dirname "$BIN")/melbox
 if [ -e "$MEL" ]; then

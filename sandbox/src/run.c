@@ -9,7 +9,8 @@
  *     is final. "Carry on" hands the call to the kernel, where Landlock still applies:
  *     the supervisor can only refuse more than Landlock does, never allow more.
  *     If the supervisor dies, every watched call fails (the kernel answers ENOSYS).
- *   - resource limits: CPU time, memory, file size, open files; plus a wall-clock timer.
+ *   - resource limits: CPU time, memory, file size, open files; plus a wall-clock timer and a
+ *     budget for the scratch folder (--disk: its size and how many files).
  *
  * The supervisor reads paths and addresses out of the child's memory to report them
  * and to decide about signals and sockets. That's reliable only because nothing else
@@ -158,6 +159,10 @@ static const char *const WATCHED[] = {
     "socket", "connect", "bind", "listen", "accept", "accept4", "sendto",
     "execve", "execveat", "fork", "vfork", "clone", "clone3", "kill", "tkill", "tgkill",
     "ioctl",
+    /* calls that can act on another process (see PROCESS_CALLS) */
+    "prlimit64", "setpriority", "ioprio_set", "sched_setaffinity", "sched_setscheduler", "sched_setparam",
+    "sched_setattr", "migrate_pages", "move_pages", "get_robust_list", "rt_sigqueueinfo", "rt_tgsigqueueinfo",
+    "pidfd_open",
 };
 
 static bool name_in(const char *name, const char *const *list, size_t count) {
@@ -307,11 +312,12 @@ static void child_main(int output_pipe, int error_pipe) {
 
     set_limit(RLIMIT_CPU, (rlim_t)policy->time_limit + 1);   /* a backstop: the wall-clock timer normally stops it first */
     set_limit(RLIMIT_AS, (rlim_t)policy->memory_limit * 1024 * 1024);
-    set_limit(RLIMIT_FSIZE, 64 * 1024 * 1024);
+    set_limit(RLIMIT_FSIZE, (rlim_t)(policy->disk_limit < 64 ? policy->disk_limit : 64) * 1024 * 1024);
     set_limit(RLIMIT_CORE, 0);
     set_limit(RLIMIT_NOFILE, 64);
 
     if (g_plan.mode == MODE_BYTES) {
+        clearenv();   /* machine code runs in this process: it mustn't find this program's environment */
         static uint8_t alternate_stack[64 * 1024];
         stack_t stack = { .ss_sp = alternate_stack, .ss_size = sizeof(alternate_stack) };
         sigaltstack(&stack, NULL);
@@ -446,12 +452,13 @@ static const PathCall PATH_CALLS[] = {
     { "symlink",   "make a link at",  -1, 1, -1, -1 }, { "symlinkat", "make a link at",  1, 2, -1, -1 },
 };
 
-static void describe_address(pid_t pid, uint64_t address, uint64_t length, char *out, size_t size) {
+/* Describes a socket address in the child; returns its family, or -1 if there is none to read. */
+static int describe_address(pid_t pid, uint64_t address, uint64_t length, char *out, size_t size) {
     struct sockaddr_storage storage;
     memset(&storage, 0, sizeof(storage));
-    if (address == 0) { snprintf(out, size, "(no address)"); return; }
+    if (address == 0) { snprintf(out, size, "(no address)"); return -1; }
     if (length > sizeof(storage)) length = sizeof(storage);
-    if (length < sizeof(sa_family_t) || !read_child(pid, address, &storage, (size_t)length)) { snprintf(out, size, "(unreadable address)"); return; }
+    if (length < sizeof(sa_family_t) || !read_child(pid, address, &storage, (size_t)length)) { snprintf(out, size, "(unreadable address)"); return -1; }
     char text[INET6_ADDRSTRLEN];
     if (storage.ss_family == AF_INET) {
         struct sockaddr_in *ip = (struct sockaddr_in *)&storage;
@@ -466,7 +473,36 @@ static void describe_address(pid_t pid, uint64_t address, uint64_t length, char 
     } else {
         snprintf(out, size, "address family %d", storage.ss_family);
     }
+    return storage.ss_family;
 }
+
+/* Calls that take a process (or a group, or every process of a user) and can change it or look
+ * into it. The kernel allows them on any process of the same user, and Landlock doesn't cover
+ * them, so the code may use them on itself only. */
+typedef enum { WHO_PROCESS, WHO_GROUP, WHO_USER } Who;
+typedef struct {
+    const char *name;
+    const char *verb;
+    int pid;      /* the argument holding the process */
+    int which;    /* the argument saying process / group / user, or -1 */
+    int which_base;   /* what "process" is numbered in that argument (setpriority 0, ioprio_set 1) */
+} ProcessCall;
+
+static const ProcessCall PROCESS_CALLS[] = {
+    { "prlimit64",          "change or read the resource limits of", 0, -1, 0 },
+    { "setpriority",        "change the priority of",                1,  0, 0 },
+    { "ioprio_set",         "change the disk priority of",           1,  0, 1 },
+    { "sched_setaffinity",  "choose the CPUs of",                    0, -1, 0 },
+    { "sched_setscheduler", "change the scheduling of",              0, -1, 0 },
+    { "sched_setparam",     "change the scheduling of",              0, -1, 0 },
+    { "sched_setattr",      "change the scheduling of",              0, -1, 0 },
+    { "migrate_pages",      "move the memory of",                    0, -1, 0 },
+    { "move_pages",         "move the memory of",                    0, -1, 0 },
+    { "get_robust_list",    "look into",                             0, -1, 0 },
+    { "rt_sigqueueinfo",    "send a signal to",                      0, -1, 0 },
+    { "rt_tgsigqueueinfo",  "send a signal to",                      0, -1, 0 },
+    { "pidfd_open",         "get a handle on",                       0, -1, 0 },
+};
 
 static const char *family_name(int family) {
     switch (family) {
@@ -477,6 +513,50 @@ static const char *family_name(int family) {
         case AF_NETLINK: return "kernel netlink";
         default:         return "other";
     }
+}
+
+static double seconds_now(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
+}
+
+/* What the scratch folder uses: the disk blocks really taken (a file full of holes counts only
+ * what it filled), and how many files and folders, so empty files can't use up the filesystem either. */
+#define SCRATCH_MAX_ENTRIES 10000
+static uint64_t g_disk_bytes;
+static size_t   g_disk_entries;
+
+static int add_usage(const char *path, const struct stat *information, int type, struct FTW *where) {
+    (void)path; (void)type;
+    if (where->level == 0) return 0;
+    g_disk_bytes += (uint64_t)information->st_blocks * 512;
+    g_disk_entries++;
+    return 0;
+}
+
+static void measure_scratch(void) {
+    g_disk_bytes = 0;
+    g_disk_entries = 0;
+    nftw(g_plan.scratch, add_usage, 16, FTW_PHYS);
+}
+
+static bool   g_disk_full;      /* stopped for using too much */
+static double g_next_measure;   /* measuring a big folder takes time: wait at least 4 times as long between looks */
+
+static bool over_budget(void) {
+    return g_disk_bytes > (uint64_t)g_plan.policy->disk_limit * 1024 * 1024 || g_disk_entries > SCRATCH_MAX_ENTRIES;
+}
+
+/* Measures (at most every 10 ms) and stops the code if it's over its budget. */
+static bool disk_check(double now) {
+    if (g_disk_full) return true;
+    if (now < g_next_measure) return false;
+    measure_scratch();
+    double took = seconds_now() - now;
+    g_next_measure = now + (took * 4 > 0.01 ? took * 4 : 0.01);
+    if (over_budget()) { g_disk_full = true; kill(g_plan.child, SIGKILL); }
+    return g_disk_full;
 }
 
 /* Returns 0 to let the call go on to the kernel, or the error to refuse it with. */
@@ -509,6 +589,8 @@ static int decide(pid_t pid, long number, const __u64 *args) {
         bool device = strncmp(where, "/dev/", 5) == 0;
         record(device ? GROUP_DEVICES : GROUP_FILES, !allowed, "open %s%s: %s%s", how,
                (flags & O_CREAT) ? " (create)" : "", where, refusal_note(allowed));
+        /* about to write: check the scratch folder's size first (writes themselves aren't stopped) */
+        if (allowed && writes && disk_check(seconds_now())) return ENOSPC;
         return 0;   /* Landlock decides */
     }
 
@@ -528,10 +610,35 @@ static int decide(pid_t pid, long number, const __u64 *args) {
         return 0;
     }
 
+    for (size_t i = 0; i < sizeof(PROCESS_CALLS) / sizeof(PROCESS_CALLS[0]); i++) {
+        const ProcessCall *call = &PROCESS_CALLS[i];
+        if (strcmp(call->name, name) != 0) continue;
+        Who who = WHO_PROCESS;
+        if (call->which >= 0) {
+            long which = (long)(int)args[call->which] - call->which_base;
+            who = which == 0 ? WHO_PROCESS : which == 1 ? WHO_GROUP : WHO_USER;
+        }
+        long target = (long)(int)args[call->pid];
+        /* 0 means "myself"; the child is its own process group too (setsid) */
+        if (who != WHO_USER && (target == 0 || target == g_plan.child)) {
+            if (policy->trace_all) record(GROUP_OTHER, false, "%s", name);
+            return 0;
+        }
+        if (who == WHO_USER) record(GROUP_PROCESSES, true, "%s every process of user %ld  (refused)", call->verb, target);
+        else record(GROUP_PROCESSES, true, "%s %s %ld  (refused)", call->verb, who == WHO_GROUP ? "process group" : "process", target);
+        return EPERM;
+    }
+
     if (strcmp(name, "socket") == 0) {
         int family = (int)args[0];
         if (!policy->network) {
             record(GROUP_NETWORK, true, "open a socket: %s  (no network: refused)", family_name(family));
+            return EACCES;
+        }
+        /* --network means the internet: a local socket could reach D-Bus, systemd or ssh-agent
+         * (programs that act for you outside the sandbox), and the other families reach the kernel. */
+        if (family != AF_INET && family != AF_INET6) {
+            record(GROUP_NETWORK, true, "open a socket: %s  (--network allows IPv4 and IPv6 only: refused)", family_name(family));
             return EACCES;
         }
         record(GROUP_NETWORK, false, "open a socket: %s", family_name(family));
@@ -541,10 +648,13 @@ static int decide(pid_t pid, long number, const __u64 *args) {
         bool sends = strcmp(name, "sendto") == 0;
         if (sends && args[4] == 0) return 0;   /* sendto on a connected socket: nothing new */
         char address[200];
-        describe_address(pid, sends ? args[4] : args[1], sends ? args[5] : args[2], address, sizeof(address));
+        int family = describe_address(pid, sends ? args[4] : args[1], sends ? args[5] : args[2], address, sizeof(address));
         const char *verb = name[0] == 'c' ? "connect to" : name[0] == 'b' ? "listen on" : "send to";
-        record(GROUP_NETWORK, !policy->network, "%s %s%s", verb, address, policy->network ? "" : "  (no network: refused)");
-        return policy->network ? 0 : EACCES;
+        bool internet = family == AF_INET || family == AF_INET6;
+        bool allowed = policy->network && internet;
+        record(GROUP_NETWORK, !allowed, "%s %s%s", verb, address,
+               allowed ? "" : !policy->network ? "  (no network: refused)" : "  (--network allows IPv4 and IPv6 only: refused)");
+        return allowed ? 0 : EACCES;
     }
     if (strcmp(name, "listen") == 0 || strcmp(name, "accept") == 0 || strcmp(name, "accept4") == 0) {
         record(GROUP_NETWORK, false, "%s", name[0] == 'l' ? "wait for connections" : "accept a connection");
@@ -639,11 +749,6 @@ static int remove_entry(const char *path, const struct stat *information, int ty
 
 /* ---------- The supervisor ---------- */
 
-static double seconds_now(void) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
-}
 
 static void add_real_rule(char rules[][PATH_MAX], size_t *count, const char *path) {
     if (*count >= MAX_RULES) return;
@@ -718,6 +823,7 @@ static int supervise(void) {
 
     double deadline = started + policy->time_limit;
     bool timed_out = false;
+    double next_measure = started;
     int output_fd = output[0], error_fd = errors[0];
     while (listener >= 0 || output_fd >= 0 || error_fd >= 0) {
         struct pollfd watch[3];
@@ -725,9 +831,14 @@ static int supervise(void) {
         if (listener >= 0)  { listener_slot = watch_count; watch[watch_count++] = (struct pollfd){ listener, POLLIN, 0 }; }
         if (output_fd >= 0) { output_slot = watch_count;   watch[watch_count++] = (struct pollfd){ output_fd, POLLIN, 0 }; }
         if (error_fd >= 0)  { error_slot = watch_count;    watch[watch_count++] = (struct pollfd){ error_fd, POLLIN, 0 }; }
-        double left = deadline - seconds_now();
-        if (left <= 0 && !timed_out) { timed_out = true; kill(child, SIGKILL); }
-        int wait_ms = timed_out ? 200 : (int)(left * 1000) + 1;
+        double now = seconds_now(), left = deadline - now;
+        bool stopped = timed_out || g_disk_full;
+        if (left <= 0 && !stopped) { timed_out = true; stopped = true; kill(child, SIGKILL); }
+        if (!stopped && now >= next_measure) {   /* a few times a second: the scratch folder's size */
+            stopped = disk_check(now);
+            next_measure = now + 0.2;
+        }
+        int wait_ms = stopped ? 200 : (int)((left < 0.2 ? left : 0.2) * 1000) + 1;
         int ready = poll(watch, (nfds_t)watch_count, wait_ms);
         if (ready < 0 && errno != EINTR) break;
         if (ready <= 0) continue;
@@ -757,6 +868,8 @@ static int supervise(void) {
     memset(&usage, 0, sizeof(usage));
     wait4(child, &status, 0, &usage);
     double elapsed = seconds_now() - started;
+    bool over_at_end = false;
+    if (!g_disk_full) { measure_scratch(); over_at_end = over_budget(); }   /* it may have finished between two looks */
     free(notice);
     free(response);
 
@@ -769,6 +882,10 @@ static int supervise(void) {
     printf("result:   ");
     if (timed_out) {
         printf("stopped: still running after the time limit (%d s)\n", policy->time_limit);
+        failed = true;
+    } else if (g_disk_full) {
+        if (g_disk_entries > SCRATCH_MAX_ENTRIES) printf("stopped: made more than %d files and folders in its scratch folder\n", SCRATCH_MAX_ENTRIES);
+        else printf("stopped: its scratch folder used more than %d MB of disk (--disk)\n", policy->disk_limit);
         failed = true;
     } else if (g_plan.mode == MODE_BYTES && __atomic_load_n(&g_shared->finished, __ATOMIC_ACQUIRE)) {
         printf("the code returned %lld (0x%llx)\n", (long long)g_shared->result, (unsigned long long)g_shared->result);
@@ -783,6 +900,11 @@ static int supervise(void) {
     } else if (WIFEXITED(status)) {
         printf("finished, exit code %d\n", WEXITSTATUS(status));
         failed = WEXITSTATUS(status) != 0;
+        if (over_at_end) {
+            printf("          but its scratch folder used %.1f MB in %zu files and folders: more than --disk %d MB (or %d entries)\n",
+                   (double)g_disk_bytes / (1024.0 * 1024.0), g_disk_entries, policy->disk_limit, SCRATCH_MAX_ENTRIES);
+            failed = true;
+        }
     } else if (WIFSIGNALED(status)) {
         int signal_number = WTERMSIG(status);
         printf("killed by %s%s\n", strsignal(signal_number), signal_number == SIGXCPU ? " (the CPU time limit)" :

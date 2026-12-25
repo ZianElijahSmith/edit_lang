@@ -189,7 +189,7 @@ edit_sandbox run [options] FILE.edit    # run it locked down, then report what i
 edit_sandbox bytes [options] FILE       # the same for raw x86-64 machine code (--offset / --length cut it from a bigger file)
 ```
 
-By default the code may read only itself, `edit_lang` and the system libraries, may write only a scratch folder, has no network, and gets 10 seconds and 1 GB. `--read PATH`, `--write PATH` (a file, a folder, or a device such as `/dev/ttyUSB0`), `--network`, `--time`, `--memory` widen that; `--trace-all` reports every system call. The kernel enforces it (Landlock for files, TCP and signals; seccomp for system calls); the report lists what was refused:
+By default the code may read only itself, `edit_lang` and the system libraries, may write only a scratch folder (256 MB, at most 10,000 files), has no network, and gets 10 seconds and 1 GB of memory. `--read PATH`, `--write PATH` (a file, a folder, or a device such as `/dev/ttyUSB0`), `--network` (IPv4 and IPv6 only: never local sockets such as D-Bus or ssh-agent, which act for you outside the sandbox), `--time`, `--memory`, `--disk` widen that; `--trace-all` reports every system call. It can never start programs or processes, or change other processes (signals, resource limits, priorities). The kernel enforces it (Landlock for files, TCP and signals; seccomp for system calls); the report lists what was refused:
 
 ```
 files:
@@ -241,4 +241,3 @@ If a raw hex or bit patch breaks an instruction, the signal handler catches it, 
 | `tests/run_tests.sh` | Test suite (`make test` runs it and the sandbox's) |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `NOTES.md` | Design notes, benchmarks, and open questions |
-
