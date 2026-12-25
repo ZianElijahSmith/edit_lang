@@ -276,3 +276,17 @@ If a raw hex or bit patch breaks an instruction, the signal handler catches it, 
 | `tests/run_tests.sh` | Test suite (`make test` runs it and the sandbox's) |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `NOTES.md` | Design notes, benchmarks, and open questions |
+
+
+## Why not Rust?
+Why C genuinely fits edit_lang:
+
+1. The core of the project is exactly what Rust can't make safe. edit generates machine code into memory, marks it executable, jumps into it, and then patches those bytes while they run (patch_hex, alter, the W^X dual-mapping). Rust's safety comes from the compiler reasoning about memory, but it can't reason about code you're emitting at runtime. You'd wrap nearly all of codegen and the JIT in unsafe, which switches off the very guarantees Rust was made for. So for the heart of edit, Rust gives you little safety while still charging you its complexity.
+   
+2. melbox lives in syscall territory. seccomp BPF, Landlock, unshare namespaces, pidfd_getfd, SIGSYS handlers, reading an offspring's memory through /proc, path resolution the way the kernel does it, these APIs are defined in C. The man pages are C, the structs map one-to-one. In Rust this is the libc crate plus unsafe everywhere, or less-mature wrapper crates. C is the native language of the kernel interface the sandbox is built on. (C is also the lingua franca of computing).
+   
+3. It builds anywhere, with nothing. pkg install clang make on a stock Android phone and it compiles, that's the whole build_android.sh story. Cross-compiling to ARM64 was a one liner with a C cross-compiler. No cargo, no crate downloads, no network. For the "runs on the device itself" and offline goals, that matters.
+
+4. No dependencies, fully auditable. The README's "no dependencies" claim is real, and it's worth something for a security tool in particular. A sandbox you can read end-to-end, with zero third party code, is easier to trust than one sitting on a 150-crate dependency tree.
+
+5. It matches the spirit. The whole language is "the bytes are the numbers," raw 64-bit words, no tags, Mel inspired, minimal distance between source and metal. C is the honest choice there. Rust's abstractions would sit at odds with the thing the language is trying to show people. It also keeps you close to the machine you're learning (NASM, syscalls, ELF).
