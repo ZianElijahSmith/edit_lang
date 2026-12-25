@@ -1072,6 +1072,19 @@ int64_t rt_builtin_tcp_accept(int64_t server_fd) {
 
 int64_t rt_builtin_tcp_connect(const char *host, int64_t port) {
     if (!host || port < 1 || port > 65535) return -1;
+    /* A numeric address connects straight away. Only a name needs looking up, which on Android goes
+     * through the system's resolver over a local socket (which melbox refuses). */
+    struct sockaddr_in numeric;
+    memset(&numeric, 0, sizeof(numeric));
+    numeric.sin_family = AF_INET;
+    numeric.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &numeric.sin_addr) == 1) {
+        int direct = socket(AF_INET, SOCK_STREAM, 0);
+        if (direct < 0) return -1;
+        if (connect(direct, (struct sockaddr *)&numeric, sizeof(numeric)) == 0) return (int64_t)direct;
+        close(direct);
+        return -1;
+    }
     char port_text[16];
     snprintf(port_text, sizeof(port_text), "%lld", (long long)port);
     struct addrinfo hints;

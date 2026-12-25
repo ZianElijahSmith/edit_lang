@@ -308,6 +308,14 @@ else
     echo "SKIP devices and --ask: they need python3 for a fake serial port"
 fi
 
+# --read and --write with a relative path mean the folder melbox was started in, not the scratch folder
+echo "relative" > "$TMP/relative.txt"
+f=$(edit_file relative 'print_string(read_file("'"$TMP"'/relative.txt"))')
+WHOLE_BIN=$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")
+out=$(cd "$TMP" && "$WHOLE_BIN" run --read relative.txt "$f" 2>&1)
+has "a relative --read path means the folder you're in" "may read:  the code, edit_lang, system libraries, $TMP/relative.txt" "$out"
+has "a relative --read path: the code reads it" "stayed inside the sandbox" "$out"
+
 # melbox: edit_lang's other name for the sandbox, the same program
 MEL=$(dirname "$BIN")/melbox
 if [ -e "$MEL" ]; then

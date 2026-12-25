@@ -121,8 +121,8 @@ one new feature
   folders).
 
 
-2026-12-25: melbox round 2  [not committed yet]
------------------------------------------------
+2026-12-25: melbox round 2  [7895256]
+-------------------------------------
 
 fixed 2 holes
 - File metadata: Landlock doesn't cover a file's mode, owner, times or extended
@@ -168,8 +168,8 @@ tests now
 - edit: 46. melbox: 87 (86 without namespaces), also under AddressSanitizer.
 
 
-2026-12-25: melbox on a real phone, and build_android.sh  [not committed yet]
-------------------------------------------------------------------------------
+2026-12-25: melbox on a real phone, and build_android.sh  [e055ac7]
+--------------------------------------------------------------------
 
 melbox ran on an Android phone (Samsung SM-S166V, Android 16, Termux). Android gives it
 no Landlock and no namespaces, so it relies on its own path checks, and they held.
@@ -187,11 +187,44 @@ fixed 4 bugs
 one new feature
 - build_android.sh: builds, tests and installs edit_lang and melbox in Termux. It checks
   it's on Android, on ARM64, and not in Download; installs clang and make if missing;
-  --no-tests and --no-path. On the phone: built, edit 45 passed (example 06 skipped),
-  melbox 82 of 85; the last 3 are fixed on the laptop, waiting for the next phone run.
+  --no-tests and --no-path. First run on the phone: built, edit 45 passed (example 06
+  skipped), melbox 82 of 85; the last 3 were fixed before this commit (see below for
+  the next phone run).
 
 tests
 - Example 06 finds the file by the size the example prints (Termux sends other programs'
   /bin/... to its own folder).
 - On Android, the tests expect Android's stricter answer (SIGSYS) for System V shared
   memory and for calls newer than melbox's tables.
+
+
+2026-12-25: what demo 3 turned up  [not committed yet]
+-------------------------------------------------------
+
+Making the third demo video (a web server and client in edit, reverse engineering a
+small compiled program, melbox on a serial device, and the phone) found 3 bugs.
+
+fixed 3 bugs
+- melbox: a relative --read or --write path (--read vault) didn't work, because the
+  code starts inside its scratch folder, where "vault" means something else. melbox
+  now makes those paths absolute first, from the folder you started it in.
+- melbox on Android: the system's own C library tries to write Android's trace files
+  (/sys/kernel/tracing/trace_marker, and the same under /sys/kernel/debug) at start.
+  They're still refused, but quietly, as the system's doing, not counted against the
+  code. Before this, even harmless code got "tried to reach outside" on the phone.
+- tcp_connect: a numeric address (127.0.0.1) now connects straight away; only a name
+  is looked up. On Android every lookup goes through a system helper over a local
+  socket, so a numeric address no longer needs that helper.
+
+tests now
+- edit: 46. melbox: 89 (88 without namespaces), also under AddressSanitizer: 2 new
+  tests for relative paths.
+- On the phone (Samsung SM-S166V, Android 16): edit 45 passed (example 06 skipped),
+  melbox 87 passed, 0 failed.
+
+still not covered
+- melbox --network on Android can't connect yet: Android's C library tells a system
+  helper (netd) about each connection over a local socket, and melbox refuses local
+  sockets. The fix would be to allow exactly Android's network helpers' sockets.
+- Example 06 is still skipped on the phone: the test can't find a file the size of
+  the one edit read there (2,479,808 bytes).

@@ -76,6 +76,21 @@ static bool find_edit_lang(char *out, size_t size) {
     return false;
 }
 
+/* --read and --write paths, made absolute here: the code starts inside its scratch folder, where a
+   relative path would mean something else. */
+static const char *absolute_path(const char *path) {
+    static char joined[2 * SANDBOX_MAX_PATHS][PATH_MAX];   /* one for each --read and --write */
+    static size_t used = 0;
+    char folder[PATH_MAX];
+    if (path[0] == '/' || used == 2 * SANDBOX_MAX_PATHS || !getcwd(folder, sizeof(folder))) return path;
+    size_t folder_length = strlen(folder), path_length = strlen(path);
+    if (folder_length + path_length + 2 > PATH_MAX) return path;
+    memcpy(joined[used], folder, folder_length);
+    joined[used][folder_length] = '/';
+    memcpy(joined[used] + folder_length + 1, path, path_length + 1);
+    return joined[used++];
+}
+
 int main(int argc, char **argv) {
     if (argc > 0 && argv[0]) {
         const char *started_as = strrchr(argv[0], '/');
@@ -104,10 +119,10 @@ int main(int argc, char **argv) {
         bool has_value = i + 1 < argc;
         if (strcmp(option, "--read") == 0 && has_value) {
             if (policy.read_count == SANDBOX_MAX_PATHS) { fprintf(stderr, "%s: too many --read paths\n", program_name); return 64; }
-            policy.read_paths[policy.read_count++] = argv[++i];
+            policy.read_paths[policy.read_count++] = absolute_path(argv[++i]);
         } else if (strcmp(option, "--write") == 0 && has_value) {
             if (policy.write_count == SANDBOX_MAX_PATHS) { fprintf(stderr, "%s: too many --write paths\n", program_name); return 64; }
-            policy.write_paths[policy.write_count++] = argv[++i];
+            policy.write_paths[policy.write_count++] = absolute_path(argv[++i]);
         } else if (strcmp(option, "--network") == 0) {
             policy.network = true;
         } else if (strcmp(option, "--trace-all") == 0) {

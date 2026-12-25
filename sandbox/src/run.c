@@ -650,6 +650,21 @@ static bool is_system_file(const char *path) {
     return false;
 }
 
+/* Files the system's own libraries try to open at start and are refused, quietly: they're still refused,
+ * but they're the system's doing, not the code's, so they don't count as reaching outside. */
+static bool is_quiet_refusal(const char *path) {
+#if defined(__ANDROID__)
+    static const char *const QUIET[] = {
+        "/sys/kernel/tracing/trace_marker", "/sys/kernel/debug/tracing/trace_marker",   /* Android's tracing */
+    };
+    for (size_t i = 0; g_plan.mode == MODE_EDIT && i < sizeof(QUIET) / sizeof(QUIET[0]); i++)
+        if (strcmp(path, QUIET[i]) == 0) return true;
+#else
+    (void)path;
+#endif
+    return false;
+}
+
 static const char *refusal_note(bool allowed) { return allowed ? "" : "  (outside what it may touch: refused)"; }
 
 /* ---------- Deciding about one stopped system call ---------- */
@@ -1127,6 +1142,7 @@ static int decide(pid_t pid, long number, const __u64 *args) {
         bool allowed = clear && may_touch(where, writes);
         const char *how = access == O_RDONLY ? "read" : access == O_WRONLY ? "write" : "read and write";
         if (allowed && !writes && is_system_file(where)) { record(GROUP_SYSTEM_FILES, false, "%s", where); return 0; }
+        if (!allowed && is_quiet_refusal(where)) { record(GROUP_SYSTEM_FILES, false, "%s  (refused, quietly: the system's own start)", where); return EACCES; }
         bool device = strncmp(where, "/dev/", 5) == 0 || strncmp(where, "/sys/", 5) == 0;
         char text[PATH_MAX + 64];
         snprintf(text, sizeof(text), "open %s%s: %s", how, (flags & O_CREAT) ? " (create)" : "", where);
