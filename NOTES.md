@@ -129,6 +129,18 @@ What already held: the child has no terminal (`setsid`), reads `/dev/null`, has 
 - **Nesting has a limit: 2,000 levels** (`EDIT_MAX_NESTING`) of parentheses, blocks and operators in a row. The parser and the code generator call themselves once per level, so about 20,000 parentheses used to crash Edit. 2,000 fits in the usual 8 MB stack even in an unoptimized or AddressSanitizer build.
 - **One operator parser instead of ten.** There was a nearly identical function for each precedence level. Now there's one, with a table (`eprecedence`). On 10,458 random functions the old and new parsers printed the same source.
 
+## 2026-12-25: Arguments, exit, and load_file
+
+What a script needs before it's a tool:
+
+- **`argument(index)` and `argument_count()`:** what follows the file name on the command line, as text. Past the last one it's `0` (`nil`), so `if argument(1)` asks whether it was given.
+- **`exit(code)`:** 0 to 255. Linux keeps only the low 8 bits, so `exit(256)` would have said "it worked"; it's an error.
+- **`load_file(path)`** runs at the moment it's called, like `rewrite`, not before the program starts. That fits Edit: a running program can load a new version of a file over the old one, and `revert` goes back. The cost is that the loading file is already compiled by then, so it can't use the loaded file's top-level variables by name. Functions and `@attributes` work, since calls find their function when they happen.
+- **Relative paths** start from the folder of the file being run, not the current folder, so a program with two files works from anywhere. `read_file`, `open` and the rest still use the current folder, like every other command-line tool.
+- **Errors name the loaded file.** A line number alone doesn't say which file. Every function remembers the file it came from (`FnDef.file`), and top-level code is a stack now (`TopCode`), one level per file being loaded. The program's own functions are shown as before.
+- **A function can't take a builtin's name.** Calls always went to the builtin, so `def exit(x)` was ignored without a word. New builtins would have made that happen more often.
+- **melbox:** `melbox run FILE.edit -- ARGUMENT...` passes arguments on. The `--` keeps them apart from melbox's own options, so nothing meant for the code can loosen the sandbox. A loaded file needs `--read`, and `check` lists `load_file`.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

@@ -59,7 +59,7 @@ int check_file(const char *path);
 
 /* run.c: 0 = stayed inside and finished, 1 = tried to reach outside,
  * 2 = crashed / failed / ran out of time, 3 = couldn't set up the sandbox */
-int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const char *code_path);
+int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const char *code_path, char **arguments, int argument_count);
 int run_machine_code(const SandboxPolicy *policy, const char *code_path, long offset, long length);
 
 #endif

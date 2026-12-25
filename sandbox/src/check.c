@@ -39,6 +39,7 @@ static const Rule RULES[] = {
     { "read_file",   KIND_FILES,  "reads a whole file" },
     { "write_file",  KIND_FILES,  "creates or replaces a file" },
     { "map_file",    KIND_FILES,  "maps a file into memory (stores change the file)" },
+    { "load_file",   KIND_FILES,  "runs the code in another file (check that file too)" },
     { "snapshot",    KIND_FILES,  "writes its own source to a file" },
     { "ioctl",       KIND_DEVICES, "sends a device a control request" },
     { "system_call", KIND_SYSTEM_CALLS, "makes a raw Linux system call" },
@@ -209,7 +210,7 @@ static void describe_call(Checker *checker, const Expr *expr) {
     } else if (rule->kind == KIND_FILES || rule->kind == KIND_NETWORK) {
         const char *text = args->count > 0 ? text_of(checker, args->items[0]) : NULL;
         bool takes_path = strcmp(name, "open") == 0 || strcmp(name, "file_size") == 0 || strcmp(name, "read_file") == 0 ||
-                          strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0;
+                          strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0 || strcmp(name, "load_file") == 0;
         bool takes_host = strcmp(name, "tcp_connect") == 0 || strcmp(name, "tcp_listen") == 0;
         if (takes_path && text) {
             snprintf(detail, sizeof(detail), "%s(\"%s\")", name, text);

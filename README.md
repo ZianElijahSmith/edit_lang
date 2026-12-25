@@ -56,6 +56,7 @@ Needs `gcc` (or `clang`) on Linux x86-64 or ARM64, nothing else. The binary is n
 make                         # build ./edit_lang and sandbox/edit_sandbox
 make test                    # run both test suites
 ./edit_lang 01_words.edit    # run a file
+./edit_lang tool.edit a b    # run a file with arguments: argument(0) is "a"
 ./edit_lang                  # interactive JIT prompt (:help lists all commands)
 ./edit_lang -e 'print(6 * 7)'
 ```
@@ -128,6 +129,7 @@ once do ... end                          # runs once, then patches its own jump 
 
 | Category | Functions |
 |---|---|
+| Program | `argument(index)`, `argument_count()`, `exit(code)`, `load_file(path)` |
 | Memory | `allocate(bytes)`, `free(address)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
 | Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `>>>` (shifts in zeros; `>>` keeps the sign) |
 | Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, address, length)`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
@@ -146,6 +148,27 @@ File and device builtins return a word like the kernel does: a failure is a nega
 Strings allocated at runtime (by `<>`, `integer_to_string`, `source`, etc.) are owned by your program: free them with `free(s)` when you're done, or let the OS reclaim them on exit.
 
 **The six-letter rule:** Words of 6 letters or fewer are written out in full (`string_length` instead of `str_len`, `print_string` instead of `puts`, `offset` instead of `off`). Old short names raise a clear error telling you the full name.
+
+## Arguments, exit codes and more than one file
+
+```elixir
+load_file("lists.edit")                   # run another file here, then use its functions
+
+path = argument(0)                        # the first word after the file name, or 0 (nil)
+if not path do
+  print_string("usage: edit_lang tool.edit FILE")
+  exit(2)                                 # 0 means it worked; 1 to 255 means it didn't
+end
+```
+
+- Arguments are text: `string_to_integer(argument(1))` makes one a number.
+- `load_file` defines the other file's functions and `@attributes`, runs its top-level code, and gives that code's last value. Loading a file again replaces its functions, like `rewrite` does, and `revert` goes back.
+- A relative path starts from the folder of the file being run, so a program works from any folder. At the prompt, it starts from the current folder.
+- Variables set at the top level of a loaded file can't be used by name in the file that loads it. Share values through functions, `@attributes`, or the value `load_file` gives back.
+- An error in a loaded file names it: `segmentation fault (...) in head/1 (lists.edit), line 6`. Files that load each other in a circle are an error.
+- Your own functions can't have a builtin's name.
+
+[07_hex_tool.edit](07_hex_tool.edit) is a small command-line tool made this way. With `#!/usr/bin/env edit_lang` as its first line (and `edit_lang` on your `PATH`), a file runs as a command.
 
 ## Working with binary data, files and devices
 
@@ -199,7 +222,7 @@ What each new builtin does:
 
 ```
 edit_sandbox check FILE.edit            # read it without running it: every call that reaches outside, by line
-edit_sandbox run [options] FILE.edit    # run it locked down, then report what it tried
+edit_sandbox run [options] FILE.edit    # run it locked down, then report what it tried (-- ARGUMENT... at the end goes to the code)
 edit_sandbox bytes [options] FILE       # the same for raw machine code for this machine, x86-64 or ARM64 (--offset / --length cut it from a bigger file)
 ```
 
@@ -273,6 +296,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `04_mel_patch_arm64.edit` | The same on ARM64, where the `0a` sits in the function's number pool |
 | `05_self_rewrite.edit` | High-level `alter`/`unquote`, `@attributes` inside code, `once`, and `revert` |
 | `06_elf_header.edit` | Maps `/bin/ls` and reads its ELF header and section table by hand (`map_file`, `load_16`/`load_32`, `hex_dump`); compare with `readelf -h -S -W /bin/ls` |
+| `07_hex_tool.edit` | A command-line tool: arguments, a usage message, exit codes (`./edit_lang 07_hex_tool.edit edit_lang 0x10 32`) |
 
 ## Project layout
 

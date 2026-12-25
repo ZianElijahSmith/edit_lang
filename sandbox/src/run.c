@@ -96,6 +96,7 @@ typedef struct {
     char                 scratch[PATH_MAX];
     char                 edit_lang[PATH_MAX];
     char                 code_path[PATH_MAX];
+    char               **command;         /* edit_lang, the file, its arguments, NULL */
     uint8_t             *code;            /* bytes: the executable copy */
     size_t               code_length;
     long                 code_offset;
@@ -520,8 +521,7 @@ static void child_main(int output_pipe, int error_pipe) {
         char home[PATH_MAX + 8];
         snprintf(home, sizeof(home), "HOME=%s", g_plan.scratch);
         char *environment[] = { "PATH=/usr/bin:/bin", home, "TERM=dumb", NULL };
-        char *arguments[] = { "edit_lang", g_plan.code_path, NULL };
-        execve(g_plan.edit_lang, arguments, environment);
+        execve(g_plan.edit_lang, g_plan.command, environment);
         _exit(126);
     }
 
@@ -1654,16 +1654,22 @@ static void print_plan(const char *what) {
             policy->ask ? "; asking you before anything outside its scratch folder" : "");
 }
 
-int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const char *code_path) {
+int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const char *code_path, char **arguments, int argument_count) {
     memset(&g_plan, 0, sizeof(g_plan));
     g_plan.mode = MODE_EDIT;
     g_plan.policy = policy;
     if (!realpath(edit_lang_path, g_plan.edit_lang)) { fprintf(stderr, "%s: %s: %s\n", program_name, edit_lang_path, strerror(errno)); return 3; }
     if (!realpath(code_path, g_plan.code_path)) { fprintf(stderr, "%s: %s: %s\n", program_name, code_path, strerror(errno)); return 3; }
+    g_plan.command = calloc((size_t)argument_count + 3, sizeof(char *));
+    if (!g_plan.command) { system_error("calloc"); return 3; }
+    g_plan.command[0] = "edit_lang";
+    g_plan.command[1] = g_plan.code_path;
+    for (int i = 0; i < argument_count; i++) g_plan.command[i + 2] = arguments[i];
     if (!make_scratch()) return 3;
     print_plan(g_plan.code_path);
     int result = supervise();
     if (result == 3) nftw(g_plan.scratch, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+    free(g_plan.command);
     return result;
 }
 

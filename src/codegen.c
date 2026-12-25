@@ -67,6 +67,7 @@ typedef struct {
     int        waiting_base;             /* a case or cond arm sees only its own */
     int        frame_bytes;
     bool       top_level;    /* top-level code: variables outside any def live in rt->variables */
+    const char *file;        /* the loaded file this code is from, or NULL */
 
     AttrFixup *attr_fixups;
     size_t     attr_fixup_count;
@@ -879,6 +880,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             FnDef *tmpl = calloc(1, sizeof(FnDef));
             if (!tmpl) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
             tmpl->name = copy_string(expr->as.alter_expr.target_name);
+            tmpl->file = e->file;
             tmpl->is_cell = true;
             tmpl->param_count = expr->as.alter_expr.param_count;
             tmpl->clause_count = 1;
@@ -1067,6 +1069,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
     e.error_size = error_size;
 
     const FnDef *fn = cell->ast;
+    e.file = fn->file;
     if (fn->clause_count > 0 && fn->clauses[0].body) e.current_line = fn->clauses[0].body->line;
     size_t sub_index = 0;
     emit_prologue(&e, &sub_index);
@@ -1108,8 +1111,8 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
             }
         }
         if (!e.failed) {
-            char who[EDIT_MAX_NAME + 16];
-            snprintf(who, sizeof(who), "%s/%d", fn->name, fn->param_count);
+            char who[EDIT_MAX_NAME + 80];
+            fndef_describe(fn, who, sizeof(who));
             int64_t name_address = rt_intern_string(rt, who);
             x64_mov_reg_imm64(&e, REG_RDI, (uint64_t)(uintptr_t)rt, "runtime");
             x64_mov_reg_imm64(&e, REG_RSI, (uint64_t)name_address, who);
@@ -1164,6 +1167,7 @@ bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *
     e.error = error;
     e.error_size = error_size;
     e.top_level = true;
+    e.file = rt->source ? rt->source->shown : NULL;
     size_t variables_before = rt->variable_count;
 
     size_t sub_index = 0;

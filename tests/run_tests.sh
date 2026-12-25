@@ -316,6 +316,95 @@ print(free(0))")"
 assert_eq "out of memory is an error; the prompt goes on" $'error: out of memory (asked for 4611686018427387904 bytes)\n=> 1' \
   "$(printf 'allocate(1 << 62)\n1\n' | ASAN_OPTIONS="${ASAN_OPTIONS:-}:allocator_may_return_null=1" "$BIN" 2>&1 | grep -v 'WARNING\|^ \|^$\|SUMMARY\|==')"
 
+# arguments: what follows the file (or -e CODE) on the command line
+cat > "$TMP/arguments.edit" << 'EOF'
+print(argument_count())
+i = 0
+while argument(i) do
+  print_string(argument(i))
+  i = i + 1
+end
+print(argument(-1) == nil and argument(99) == nil)
+EOF
+assert_eq "argument(n), argument_count()" $'4\none\ntwo words\n\n--help\n1' "$("$BIN" "$TMP/arguments.edit" one 'two words' '' --help 2>&1)"
+assert_eq "arguments after run FILE, -e and -i; none is 0" $'1\nx\n42\n0\n=> 7' \
+  "$("$BIN" run "$TMP/arguments.edit" x 2>&1 | head -2; "$BIN" -e 'print(string_to_integer(argument(0)))' 42 2>&1; "$BIN" -e 'print(argument_count())' 2>&1
+     printf 'string_to_integer(argument(0))\n' | "$BIN" -i "$TMP/vars.edit" 7 2>&1)"
+
+# exit
+assert_eq "exit(code) stops there, output and all" $'a\nb 3 0 255' \
+  "$(printf '%s %s' "$("$BIN" -e $'print_string("a")\nwrite_string("b")\nexit(3)\nprint_string("c")' 2>&1; echo " $?")" \
+     "$("$BIN" -e 'exit(0)'; printf '%s ' $?; "$BIN" -e $'def f(x), do: exit(x)\nf(255)'; printf $?)")"
+assert_eq "an exit code that doesn't fit is an error" $'edit: exit(256): the code goes from 0 to 255, called from top level, line 2\nedit: exit(-1): the code goes from 0 to 255, called from top level, line 1' \
+  "$(code $'x = 1\nexit(256)'; code 'exit(-1)')"
+assert_eq "exit at the prompt" $'=> 1\n 4' "$(printf '1\nexit(4)\n2\n' | "$BIN" 2>&1; printf " $?")"
+assert_eq "a function can't take a builtin's name" $'edit: line 2: exit is one of edit\'s own functions: give yours another name' \
+  "$(code $'x = 1\ndef exit(a, b), do: a')"
+
+# load_file
+mkdir -p "$TMP/main/lib/deep"
+cat > "$TMP/main/program.edit" << 'EOF'
+print(load_file("lib/lists.edit"))
+print(double(21))
+print(@limit)
+EOF
+cat > "$TMP/main/lib/lists.edit" << 'EOF'
+# relative to this file's folder, not program.edit's
+load_file("deep/more.edit")
+@limit = 10
+def double(x), do: twice(x)
+def crash(x) do
+  load_word(x)
+end
+def only(1), do: 1
+print_string("loading")
+double(4) + 1
+EOF
+printf 'def twice(x), do: x * 2\n' > "$TMP/main/lib/deep/more.edit"
+assert_eq "load_file: functions, @attributes, the last value, relative paths" $'loading\n9\n42\n10' "$(run "$TMP/main/program.edit")"
+assert_eq "load_file from another folder" $'loading\n9\n42\n10' "$(cd / && "$(cd "$OLDPWD" && realpath "$BIN")" "$TMP/main/program.edit" 2>&1)"
+SEGFAULT="segmentation fault (a word was used as an address that is not readable or writable)"
+FROM_LIST="load_file(\"$TMP/main/lib/lists.edit\")"
+assert_eq "errors in a loaded file name it" \
+  "edit: $SEGFAULT in crash/1 (lists.edit), line 6
+edit: no clause of only/1 (lists.edit) matched its arguments (it starts at line 8)" \
+  "$(code "$FROM_LIST"$'\ncrash(16)' | tail -1; code "$FROM_LIST"$'\nonly(2)' | tail -1)"
+printf 'x = 1\nload_word(16)\n' > "$TMP/main/bad_top.edit"
+printf 'x = 1\ny = (2\n' > "$TMP/main/bad_text.edit"
+printf 'def f(x) do\n  nosuch\nend\n' > "$TMP/main/bad_name.edit"
+printf 'x = 1\n\0y = 2\n' > "$TMP/main/zero.edit"
+assert_eq "errors while loading, and the line that loaded it" \
+  "edit: $SEGFAULT in the top level of bad_top.edit, line 2
+edit: load_file(\"$TMP/main/bad_text.edit\"): line 3:1: expected ')', called from top level, line 2
+edit: load_file(\"$TMP/main/bad_name.edit\"): line 2: undefined variable 'nosuch', called from top level, line 2
+edit: load_file(\"$TMP/main/zero.edit\"): line 2: there's a 0 byte here, so this isn't a text file, called from top level, line 2
+edit: load_file(\"$TMP/main/none.edit\"): No such file or directory, called from top level, line 2
+edit: load_file(\"$TMP/main\"): Is a directory, called from top level, line 2" \
+  "$(for name in /bad_top.edit /bad_text.edit /bad_name.edit /zero.edit /none.edit ""; do code $'x = 1\n'"load_file(\"$TMP/main$name\")"; done)"
+printf 'print(1)\nload_file("loop_b.edit")\n' > "$TMP/main/loop_a.edit"
+printf 'print(2)\nload_file("loop_a.edit")\n' > "$TMP/main/loop_b.edit"
+assert_eq "files that load each other are an error" \
+  $'1\n2\n'"edit: $TMP/main/loop_a.edit: load_file(\"$TMP/main/loop_a.edit\"): it's already running (it would load itself without end), called from the top level of loop_b.edit, line 2" \
+  "$(run "$TMP/main/loop_a.edit")"
+assert_eq "after an error in a loaded file, the prompt and its lines go on" \
+  "error: $SEGFAULT in the top level of bad_top.edit, line 2
+loading
+=> 9
+=> 6
+error: $SEGFAULT in top level, line 1" \
+  "$(printf 'load_file("%s")\n%s\ntwice(3)\nload_word(16)\n' "$TMP/main/bad_top.edit" "$FROM_LIST" | "$BIN" 2>&1)"
+assert_eq "loading again replaces the functions; revert goes back" $'loading\nloading\n2\n0\n8' \
+  "$(code "$FROM_LIST
+alter double(x) do 0 end
+$FROM_LIST
+print(versions(:double) - 1)
+revert(:double)
+print(double(4))
+revert(:double)
+print(double(4))")"
+assert_eq ":load at the prompt" $'loading\n=> 10\nerror: /none.edit: No such file or directory' \
+  "$(printf ':load %s\ndouble(5)\n:load /none.edit\n' "$TMP/main/lib/lists.edit" | "$BIN" 2>&1)"
+
 # the prompt reads long lines whole, and goes on while a ( is open
 assert_eq "a 5,000-character line at the prompt" "=> 5000" \
   "$(printf 'string_length("%s")\n' "$(printf 'x%.0s' $(seq 5000))" | "$BIN" 2>&1)"
@@ -412,6 +501,9 @@ else
   echo "SKIP example 06 (no readelf, or no file of the size it read, $size bytes:" \
        "$(for candidate in /bin/ls /system/bin/ls "$BIN"; do printf '%s %s; ' "$candidate" "$(stat -L -c %s "$candidate" 2>&1)"; done))"
 fi
+
+assert_eq "example 07 (a tool with arguments)" $'00000000: 6263                                     bc\nusage: edit_lang 07_hex_tool.edit FILE [OFFSET [COUNT]]\n/none: No such file or directory\n9 is outside the file (4 bytes)\n0 2 1 1' \
+  "$(printf abcd > "$TMP/abcd"; codes=; for words in "$TMP/abcd 1 2" "" "/none" "$TMP/abcd 9"; do "$BIN" 07_hex_tool.edit $words 2>&1; codes="$codes $?"; done; echo ${codes# })"
 
 echo
 echo "edit: $pass passed, $fail failed"

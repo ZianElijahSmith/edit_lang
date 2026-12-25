@@ -549,11 +549,18 @@ int fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool
     return changes;
 }
 
+void fndef_describe(const FnDef *fn, char *buffer, size_t size) {
+    if (!fn->file) { snprintf(buffer, size, "%s/%d", fn->name, fn->param_count); return; }
+    const char *slash = strrchr(fn->file, '/');
+    snprintf(buffer, size, "%s/%d (%.60s)", fn->name, fn->param_count, slash ? slash + 1 : fn->file);
+}
+
 FnDef *fndef_clone(const FnDef *fn) {
     if (!fn) return NULL;
     FnDef *copy = calloc(1, sizeof(FnDef));
     if (!copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     copy->name = copy_string(fn->name);
+    copy->file = fn->file;
     copy->is_cell = fn->is_cell;
     copy->param_count = fn->param_count;
     copy->clause_count = fn->clause_count;

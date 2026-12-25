@@ -1,4 +1,5 @@
 #include "edit.h"
+#include "builtins.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -7,6 +8,7 @@
 #include <netinet/in.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -142,11 +144,12 @@ static void format_place(char *buffer, size_t size, const char *who, bool has_li
 
 /* Names the function (and source line) that owns a machine-code address. */
 static bool describe_code_address(Runtime *rt, uintptr_t address, char *buffer, size_t size) {
-    char who[EDIT_MAX_NAME + 32];
+    char who[EDIT_MAX_NAME + 80];
     int line = 0;
     for (int i = 0; i < rt->cell_count; i++) {
         CodeCell *cell = rt->cells[i];
-        snprintf(who, sizeof(who), "%s/%d", cell->name, cell->arity);
+        if (cell->ast) fndef_describe(cell->ast, who, sizeof(who));
+        else snprintf(who, sizeof(who), "%s/%d", cell->name, cell->arity);
         uintptr_t start = (uintptr_t)cell->code;
         if (cell->code && address >= start && address < start + cell->code_length) {
             bool found = line_in_insns(cell->insns, cell->insn_count, address - start, &line);
@@ -157,6 +160,7 @@ static bool describe_code_address(Runtime *rt, uintptr_t address, char *buffer, 
             uintptr_t old_start = (uintptr_t)cell->history[h].code;
             if (address >= old_start && address < old_start + cell->history[h].code_length) {
                 char extra[48];
+                fndef_describe(cell->history[h].ast, who, sizeof(who));
                 snprintf(extra, sizeof(extra), " (old version v%llu)", (unsigned long long)cell->history[h].version);
                 bool found = line_in_insns(cell->history[h].insns, cell->history[h].insn_count, address - old_start, &line);
                 format_place(buffer, size, who, found, line, extra);
@@ -169,10 +173,14 @@ static bool describe_code_address(Runtime *rt, uintptr_t address, char *buffer, 
             return true;
         }
     }
-    uintptr_t top = (uintptr_t)rt->top_code;
-    if (rt->top_code && address >= top && address < top + rt->top_code_length) {
-        bool found = line_in_insns(rt->top_insns, rt->top_insn_count, address - top, &line);
-        format_place(buffer, size, "top level", found, line, "");
+    for (const TopCode *top = rt->top; top; top = top->outer) {
+        uintptr_t start = (uintptr_t)top->code;
+        if (address < start || address >= start + top->length) continue;
+        bool found = line_in_insns(top->insns, top->insn_count, address - start, &line);
+        const char *slash = top->file ? strrchr(top->file, '/') : NULL;
+        if (top->file) snprintf(who, sizeof(who), "the top level of %.60s", slash ? slash + 1 : top->file);
+        else snprintf(who, sizeof(who), "top level");
+        format_place(buffer, size, who, found, line, "");
         return true;
     }
     return false;
@@ -239,9 +247,29 @@ static CodeCell *cell_at_address(Runtime *rt, uintptr_t address) {
     return NULL;
 }
 
+static void push_top_code(Runtime *rt, TopCode code) {
+    TopCode *top = malloc(sizeof(TopCode));
+    if (!top) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    *top = code;
+    top->outer = rt->top;
+    rt->top = top;
+}
+
+static void pop_top_code(Runtime *rt, TopCode *until) {
+    while (rt->top != until) {
+        TopCode *top = rt->top;
+        rt->top = top->outer;
+        free(top->insns);
+        free(top);
+    }
+}
+
 static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t *result_out, char *error, size_t error_size) {
     g_runtime_error[0] = '\0';
     g_crash_signal = 0;
+    /* an error jumps straight out of any load_file in progress: forget those files */
+    TopCode *const top = rt->top;
+    SourceFile *const source = rt->source;
 
     int jumped = sigsetjmp(g_edit_jump, 1);
     if (jumped == 0) {
@@ -256,7 +284,9 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
     }
 
     g_in_native = 0;
+    rt->source = source;
     if (jumped == 2 && g_runtime_error[0] != '\0') {
+        pop_top_code(rt, top);
         snprintf(error, error_size, "%s", g_runtime_error);
         return false;
     }
@@ -287,6 +317,7 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
     } else {
         snprintf(error, error_size, "%s in %s%s", signal_reason(g_crash_signal), where, hint);
     }
+    pop_top_code(rt, top);
     return false;
 }
 
@@ -533,7 +564,7 @@ void rt_destroy(Runtime *rt) {
     free(rt->literals);
     rt_drop_variables_after(rt, 0);
     free(rt->variables);
-    free(rt->top_insns);
+    pop_top_code(rt, NULL);
 
     Arena *arenas[2] = { &rt->code, &rt->trampolines };
     for (int a = 0; a < 2; a++) {
@@ -736,6 +767,12 @@ void rt_push_history(CodeCell *cell, CodeVersion version) {
 }
 
 bool rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_size) {
+    if (is_builtin_name(fn->name)) {   /* calls would go to the builtin, never here */
+        snprintf(error, error_size, "line %d: %s is one of edit's own functions: give yours another name",
+                 fn->clause_count && fn->clauses[0].body ? fn->clauses[0].body->line : 0, fn->name);
+        fndef_free(fn);
+        return false;
+    }
     CodeCell *cell = rt_get_or_create_cell(rt, fn->name, fn->param_count);
     if (!cell) { snprintf(error, error_size, "cannot map memory for %s/%d", fn->name, fn->param_count); fndef_free(fn); return false; }
 
@@ -804,14 +841,14 @@ bool rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, siz
     InsnInfo *insns = NULL;
     size_t insn_count = 0;
     if (!codegen_compile_thunk(rt, expr, &code, &length, &insns, &insn_count, error, error_size)) return false;
-    free(rt->top_insns);
-    rt->top_code = code;
-    rt->top_code_length = length;
-    rt->top_insns = insns;
-    rt->top_insn_count = insn_count;
+    TopCode *outer = rt->top;
+    push_top_code(rt, (TopCode){ .code = code, .length = length, .insns = insns, .insn_count = insn_count,
+                                 .file = rt->source ? rt->source->shown : NULL });
     typedef int64_t (*ThunkFunction)(void);
     ThunkFunction function = (ThunkFunction)(uintptr_t)code;
-    return call_native_guarded(rt, function, result_out, error, error_size);
+    bool ok = call_native_guarded(rt, function, result_out, error, error_size);
+    pop_top_code(rt, outer);
+    return ok;
 }
 
 bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size) {
@@ -844,6 +881,76 @@ bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *er
     }
     if (last_value) *last_value = result;
     return true;
+}
+
+/* ---------- Source files ---------- */
+
+static size_t count_lines(const char *text) {
+    size_t lines = 0;
+    for (; *text; text++) if (*text == '\n') lines++;
+    return lines;
+}
+
+/* Reads and parses a file, and fills in "source" (which file it is). The caller puts it on rt->source. */
+static bool read_source_file(Runtime *rt, const char *path, SourceFile *source, Program *program, char *error, size_t error_size) {
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    struct stat information;
+    if (fd < 0 || fstat(fd, &information) < 0) {
+        snprintf(error, error_size, "%s", strerror(errno));
+        if (fd >= 0) close(fd);
+        return false;
+    }
+    for (const SourceFile *running = rt->source; running; running = running->outer) {
+        if (running->device == (uint64_t)information.st_dev && running->inode == (uint64_t)information.st_ino) {
+            close(fd);
+            snprintf(error, error_size, "it's already running (it would load itself without end)");
+            return false;
+        }
+    }
+
+    size_t capacity = information.st_size > 0 ? (size_t)information.st_size + 1 : 4096;
+    size_t length = 0;
+    char *text = NULL;
+    for (;;) {   /* a pipe reports size 0, so read until the end */
+        char *grown = realloc(text, capacity + 1);
+        if (!grown) { free(text); close(fd); snprintf(error, error_size, "out of memory"); return false; }
+        text = grown;
+        ssize_t count = read(fd, text + length, capacity - length);
+        if (count < 0) { snprintf(error, error_size, "%s", strerror(errno)); free(text); close(fd); return false; }
+        if (count == 0) break;
+        length += (size_t)count;
+        if (length == capacity) capacity *= 2;
+    }
+    close(fd);
+    text[length] = '\0';
+    if (strlen(text) != length) {   /* the rest would be left out without a word */
+        snprintf(error, error_size, "line %d: there's a 0 byte here, so this isn't a text file", 1 + (int)count_lines(text));
+        free(text);
+        return false;
+    }
+
+    source->path = (const char *)(uintptr_t)rt_intern_string(rt, path);
+    source->shown = source->path;
+    source->device = (uint64_t)information.st_dev;
+    source->inode = (uint64_t)information.st_ino;
+    source->outer = rt->source;
+    bool ok = rt->syntax->parse(text, program, error, error_size);
+    free(text);
+    return ok;
+}
+
+/* Runs a file from outside edit code: the program itself, or the prompt's :load. */
+bool rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_value, char *error, size_t error_size) {
+    SourceFile source;
+    Program program;
+    if (!read_source_file(rt, path, &source, &program, error, error_size)) return false;
+    if (is_program) source.shown = NULL;   /* its errors start with the file's name anyway */
+    for (size_t i = 0; i < program.def_count; i++) program.defs[i]->file = source.shown;
+    rt->source = &source;
+    bool ok = rt_run_program(rt, &program, last_value, error, error_size);
+    rt->source = source.outer;
+    program_free(&program);
+    return ok;
 }
 
 /* ---------- Builtins: every argument and result is one 64-bit word ---------- */
@@ -947,20 +1054,104 @@ int64_t rt_builtin_allocate(int64_t bytes) {
     return hand_out(memory);
 }
 
+/* Stops edit code with "message, called from ..., line N". return_address: from inside the builtin. */
+static void builtin_error(Runtime *rt, void *return_address, const char *format, ...) __attribute__((format(printf, 3, 4)));
+static void builtin_error(Runtime *rt, void *return_address, const char *format, ...) {
+    char message[400];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(message, sizeof(message), format, arguments);
+    va_end(arguments);
+    char caller[192];
+    if (!describe_code_address(rt, (uintptr_t)return_address - 1, caller, sizeof(caller))) snprintf(caller, sizeof(caller), "unknown code");
+    snprintf(g_runtime_error, sizeof(g_runtime_error), "%s, called from %s", message, caller);
+    raise_runtime_error();
+}
+
 /* free(address): gives back memory from allocate, a string builtin, read_file, ... (0 is fine, and does nothing). */
 int64_t rt_builtin_free(Runtime *rt, int64_t address) {
     if (address == 0) return 0;
     if (!take_back((uintptr_t)address)) {
-        char caller[192];
-        if (!describe_code_address(rt, (uintptr_t)__builtin_return_address(0) - 1, caller, sizeof(caller))) snprintf(caller, sizeof(caller), "unknown code");
-        snprintf(g_runtime_error, sizeof(g_runtime_error),
-                 "free(0x%llx): that memory is already free, or edit never handed it out, called from %s",
-                 (unsigned long long)address, caller);
-        raise_runtime_error();
+        builtin_error(rt, __builtin_return_address(0), "free(0x%llx): that memory is already free, or edit never handed it out",
+                      (unsigned long long)address);
         return 0;
     }
     free((void *)(uintptr_t)address);
     return 0;
+}
+
+/* ---------- The program: its arguments, its end, and other files ---------- */
+
+/* argument(0) is the first word after the file name on the command line, as text; 0 (nil) past the last one. */
+int64_t rt_builtin_argument(Runtime *rt, int64_t index) {
+    if (index < 0 || index >= rt->argument_count) return 0;
+    return (int64_t)(uintptr_t)rt->arguments[index];
+}
+
+int64_t rt_builtin_argument_count(Runtime *rt) { return rt->argument_count; }
+
+/* exit(code): ends the program. Linux keeps only the low 8 bits, so 256 would turn into 0, "it worked". */
+int64_t rt_builtin_exit(Runtime *rt, int64_t code) {
+    if (code < 0 || code > 255) {
+        builtin_error(rt, __builtin_return_address(0), "exit(%lld): the code goes from 0 to 255", (long long)code);
+        return 0;
+    }
+    fflush(NULL);
+    exit((int)code);
+}
+
+/* load_file(path): runs another file here and now: defines its functions (over any with the same name and
+ * arity, as rewrite does), then runs its top-level code. Gives that code's last value (0 if there's none).
+ * A relative path starts from the folder of the file that is running, or from the current one at the prompt. */
+int64_t rt_builtin_load_file(Runtime *rt, const char *path) {
+    void *return_address = __builtin_return_address(0);
+    char full[4096], error[256];
+    const char *folder_end = rt->source ? strrchr(rt->source->path, '/') : NULL;
+    int folder_length = path && path[0] != '/' && folder_end ? (int)(folder_end - rt->source->path) + 1 : 0;
+    int length = snprintf(full, sizeof(full), "%.*s%s", folder_length, folder_length ? rt->source->path : "", path ? path : "");
+    if (length < 0 || (size_t)length >= sizeof(full)) {
+        builtin_error(rt, return_address, "load_file: the path is too long (%d characters)", length);
+        return 0;
+    }
+
+    SourceFile source;
+    Program program;
+    if (!read_source_file(rt, full, &source, &program, error, sizeof(error))) {
+        builtin_error(rt, return_address, "load_file(\"%.120s\"): %s", full, error);
+        return 0;
+    }
+    rt->source = &source;   /* if an error jumps out of here, call_native_guarded puts the old one back */
+    bool ok = true;
+    for (size_t i = 0; i < program.def_count && ok; i++) {
+        FnDef *fn = program.defs[i];
+        program.defs[i] = NULL;
+        fn->file = source.shown;
+        ok = rt_define_and_compile(rt, fn, error, sizeof(error));
+    }
+    TopCode code = { .file = source.shown };
+    if (ok && program.top_stmts.count > 0) {
+        Expr block;
+        memset(&block, 0, sizeof(block));
+        block.kind = EXPR_BLOCK;
+        block.as.block.stmts = program.top_stmts;
+        ok = codegen_compile_thunk(rt, &block, &code.code, &code.length, &code.insns, &code.insn_count, error, sizeof(error));
+    }
+    program_free(&program);
+    if (!ok) {
+        builtin_error(rt, return_address, "load_file(\"%.120s\"): %s", full, error);
+        return 0;
+    }
+
+    int64_t value = 0;
+    if (code.code) {
+        TopCode *outer = rt->top;
+        push_top_code(rt, code);
+        typedef int64_t (*ThunkFunction)(void);
+        value = ((ThunkFunction)(uintptr_t)code.code)();
+        pop_top_code(rt, outer);
+    }
+    rt->source = source.outer;
+    return value;
 }
 
 /* ---------- Files, devices and system calls ----------
@@ -1559,6 +1750,7 @@ int64_t rt_builtin_alter_apply(Runtime *rt, int64_t template_id, const int64_t *
         next_fn = calloc(1, sizeof(FnDef));
         if (!next_fn) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
         next_fn->name = copy_string(tmpl->name);
+        next_fn->file = tmpl->file;
         next_fn->is_cell = true;
         next_fn->param_count = new_clause.param_count;
         next_fn->clause_count = 1;

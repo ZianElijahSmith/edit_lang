@@ -5,21 +5,6 @@
 #include <string.h>
 #include <unistd.h>
 
-static char *read_file_all(const char *path, char *error, size_t error_size) {
-    FILE *file = fopen(path, "rb");
-    if (!file) { snprintf(error, error_size, "cannot open '%s'", path); return NULL; }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    if (size < 0) { fclose(file); snprintf(error, error_size, "cannot read '%s'", path); return NULL; }
-    fseek(file, 0, SEEK_SET);
-    char *buffer = malloc((size_t)size + 1);
-    if (!buffer) { fclose(file); snprintf(error, error_size, "out of memory"); return NULL; }
-    size_t read_count = fread(buffer, 1, (size_t)size, file);
-    buffer[read_count] = '\0';
-    fclose(file);
-    return buffer;
-}
-
 static bool eval_source_chunk(Runtime *rt, const char *source, int64_t *value_out, bool *had_expr, char *error, size_t error_size) {
     Program program;
     if (!rt->syntax->parse(source, &program, error, error_size)) return false;
@@ -36,6 +21,10 @@ static void print_help(void) {
            "  alter scale(x) do x * unquote(factor) end   bake a value into the new code\n"
            "  @limit = 10 / @limit                    a value stored inside the machine code\n"
            "  once do ... end                         runs one time, then patches itself away\n"
+           "The program:\n"
+           "  argument(0) / argument_count()          the words after the file name (0 past the last)\n"
+           "  exit(code)                              end the program, code 0 to 255\n"
+           "  load_file(path)                         run another file here, and use its functions\n"
            "Memory (a word is an address when you use it as one):\n"
            "  allocate(bytes) / free(address)\n"
            "  load_word(address) / store_word(address, value) / load_byte / store_byte\n"
@@ -105,16 +94,9 @@ static bool handle_prompt_command(Runtime *rt, const char *line, bool *should_qu
         return true;
     }
     if (strcmp(command, ":load") == 0 && count >= 2) {
-        char error[256];
-        char *source = read_file_all(argument, error, sizeof(error));
-        if (!source) {
-            fprintf(stderr, "error: %s\n", error);
-        } else {
-            int64_t value = 0;
-            if (!eval_source_chunk(rt, source, &value, NULL, error, sizeof(error))) {
-                fprintf(stderr, "error: %s\n", error);
-            }
-            free(source);
+        char error[512];
+        if (!rt_run_file(rt, argument, false, NULL, error, sizeof(error))) {
+            fprintf(stderr, "error: %s: %s\n", argument, error);
         }
         return true;
     }
@@ -195,12 +177,8 @@ static int run_prompt(Runtime *rt) {
 
 static int run_file(Runtime *rt, const char *path) {
     char error[512];
-    char *source = read_file_all(path, error, sizeof(error));
-    if (!source) { fprintf(stderr, "edit: %s\n", error); return 1; }
-    int64_t value = 0;
-    bool ok = eval_source_chunk(rt, source, &value, NULL, error, sizeof(error));
+    bool ok = rt_run_file(rt, path, true, NULL, error, sizeof(error));
     if (!ok) fprintf(stderr, "edit: %s: %s\n", path, error);
-    free(source);
     return ok ? 0 : 1;
 }
 
@@ -212,15 +190,22 @@ int main(int argc, char **argv) {
         return 1;
     }
 
+    /* argument(0) is what follows the file: edit_lang FILE HERE..., edit_lang -e CODE HERE... */
+    int first_argument = argc >= 2 && (argv[1][0] == '-' || strcmp(argv[1], "run") == 0) ? 3 : 2;
+    if (argc > first_argument) {
+        rt.arguments = argv + first_argument;
+        rt.argument_count = argc - first_argument;
+    }
+
     int status = 0;
     if (argc < 2 || strcmp(argv[1], "repl") == 0) {
         status = run_prompt(&rt);
     } else if (strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0) {
         printf("usage:\n"
-               "  %s                 the prompt\n"
-               "  %s FILE.edit       run a file\n"
-               "  %s -i FILE.edit    run a file, then the prompt\n"
-               "  %s -e 'CODE'       run code\n", argv[0], argv[0], argv[0], argv[0]);
+               "  %s                          the prompt\n"
+               "  %s FILE.edit [ARGUMENT...]  run a file (argument(0) is the first ARGUMENT)\n"
+               "  %s -i FILE.edit             run a file, then the prompt\n"
+               "  %s -e 'CODE'                run code\n", argv[0], argv[0], argv[0], argv[0]);
         print_help();
     } else if (strcmp(argv[1], "-e") == 0 && argc >= 3) {
         int64_t value = 0;

@@ -1,0 +1,38 @@
+# 07: a small command-line tool, with arguments and an exit code.
+#
+#   ./edit_lang 07_hex_tool.edit FILE [OFFSET [COUNT]]
+#
+# Shows COUNT bytes (64 if you don't say) of FILE from OFFSET (0 if you don't say).
+# Numbers can be decimal or hex, like 0x40. Try it on edit_lang itself:
+#
+#   ./edit_lang 07_hex_tool.edit edit_lang 0x10 32
+#
+# argument(0) is the first word after the file name, as text. One that isn't there is 0 (nil),
+# so "if argument(1)" asks whether it was given.
+
+def number_or(text, default) do
+  if text, do: string_to_integer(text), else: default
+end
+
+def smaller(a, b), do: if a < b, do: a, else: b
+
+def stop(message) do
+  print_string(message)
+  exit(1)                       # 0 means it worked; anything else means it didn't
+end
+
+path = argument(0)
+if not path do
+  print_string("usage: edit_lang 07_hex_tool.edit FILE [OFFSET [COUNT]]")
+  exit(2)
+end
+
+size = file_size(path)
+if size < 0, do: stop(path <> ": " <> error_text(size))
+
+offset = number_or(argument(1), 0)
+if offset < 0 or offset >= size, do: stop("#{offset} is outside the file (#{size} bytes)")
+
+bytes = read_file(path)
+hex_dump(bytes + offset, smaller(number_or(argument(2), 64), size - offset))
+free(bytes)

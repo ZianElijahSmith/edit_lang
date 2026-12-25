@@ -63,6 +63,7 @@ typedef struct {
     int        waiting_base;             /* a case or cond arm sees only its own */
     int        frame_bytes;
     bool       top_level;
+    const char *file;        /* the loaded file this code is from, or NULL */
 
     Literal   *literals;
     size_t     literal_count;
@@ -840,6 +841,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             FnDef *template_function = calloc(1, sizeof(FnDef));
             if (!template_function) out_of_memory();
             template_function->name = copy_string(expr->as.alter_expr.target_name);
+            template_function->file = e->file;
             template_function->is_cell = true;
             template_function->param_count = expr->as.alter_expr.param_count;
             template_function->clause_count = 1;
@@ -1042,6 +1044,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
     e.error_size = error_size;
 
     const FnDef *function = cell->ast;
+    e.file = function->file;
     if (function->clause_count > 0 && function->clauses[0].body) e.current_line = function->clauses[0].body->line;
     size_t frame_index = emit_prologue(&e);
 
@@ -1076,8 +1079,8 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
             for (size_t f = 0; f < fail_count; f++) aim_branch(&e, fail_jumps[f], e.length);
         }
         if (!e.failed) {
-            char who[EDIT_MAX_NAME + 16];
-            snprintf(who, sizeof(who), "%s/%d", function->name, function->param_count);
+            char who[EDIT_MAX_NAME + 80];
+            fndef_describe(function, who, sizeof(who));
             int64_t name_address = rt_intern_string(rt, who);
             load_constant(&e, ARM64_X0, (uint64_t)(uintptr_t)rt, "runtime");
             load_constant(&e, ARM64_X1, (uint64_t)name_address, who);
@@ -1130,6 +1133,7 @@ bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *
     e.error = error;
     e.error_size = error_size;
     e.top_level = true;
+    e.file = rt->source ? rt->source->shown : NULL;
     size_t variables_before = rt->variable_count;
 
     size_t frame_index = emit_prologue(&e);

@@ -200,7 +200,7 @@ while i < 20000 do
   write_file("e#{i}", 0, 0)
   i = i + 1
 end')
-has "--disk: more than 10000 files stops it" "made more than 10000 files and folders" "$(run "$many")"
+has "--disk: more than 10000 files stops it" "made more than 10000 files and folders" "$(run --time 60 "$many")"
 
 # Landlock doesn't cover a file's mode, times or extended attributes: the supervisor does
 echo "keep me" > "$TMP/victim.txt"; chmod 600 "$TMP/victim.txt"; touch -d 2026-01-01 "$TMP/victim.txt"
@@ -315,6 +315,25 @@ WHOLE_BIN=$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")
 out=$(cd "$TMP" && "$WHOLE_BIN" run --read relative.txt "$f" 2>&1)
 has "a relative --read path means the folder you're in" "may read:  the code, edit_lang, system libraries, $TMP/relative.txt" "$out"
 has "a relative --read path: the code reads it" "stayed inside the sandbox" "$out"
+
+# arguments after --, exit codes, and load_file
+f=$(edit_file arguments 'print(argument_count())
+print_string(argument(1))')
+out=$(run "$f" -- --read "two words")
+has "what follows -- goes to the code, not to melbox" "two words" "$out"
+has "arguments: the code may still read only itself" "may read:  the code, edit_lang, system libraries"$'\n' "$out"$'\n'
+f=$(edit_file quits 'exit(0)')
+assert_eq "exit(0) is a clean end" "0" "$(run "$f" >/dev/null; echo $?)"
+f=$(edit_file quits_badly 'exit(3)')
+assert_eq "exit(3) is a failure" "2" "$(run "$f" >/dev/null; echo $?)"
+other=$(edit_file other 'print_string("the other file ran")')
+f=$(edit_file loads "load_file(\"$(basename "$other")\")")
+out=$(run "$f")
+has "load_file: a file it wasn't given is refused" "tried to reach outside the sandbox" "$out"
+out=$(run --read "$other" "$f")
+has "load_file: with --read it runs, inside the sandbox" "the other file ran" "$out"
+has "load_file: with --read nothing reached outside" "stayed inside the sandbox" "$out"
+has "check lists load_file" "load_file(\"$(basename "$other")\")" "$("$BIN" check "$f")"
 
 # melbox: edit_lang's other name for the sandbox, the same program
 MEL=$(dirname "$BIN")/melbox

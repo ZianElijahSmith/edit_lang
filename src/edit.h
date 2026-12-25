@@ -202,6 +202,7 @@ typedef struct {
 
 typedef struct {
     char      *name;
+    const char *file;      /* the file load_file read it from (an interned string); NULL for the program itself */
     bool       is_cell;
     int        param_count;
     FnClause  *clauses;
@@ -237,6 +238,7 @@ void    expr_list_prepend(ExprList *list, Expr *item);
 Expr   *expr_clone(const Expr *expr);
 void    expr_free(Expr *expr);
 FnDef  *fndef_clone(const FnDef *fn);
+void    fndef_describe(const FnDef *fn, char *buffer, size_t size);   /* "f/1", or "f/1 (lists.edit)" from a loaded file */
 void    fndef_free(FnDef *fn);
 bool    program_add_clause(Program *program, const char *name, bool is_cell, FnClause clause, char *error, size_t error_size);
 void    program_free(Program *program);
@@ -346,6 +348,25 @@ typedef struct {
     int64_t value;
 } TopVariable;
 
+/* Top-level code that is running. A file run by load_file has its own, on top of its caller's,
+ * so an error in either one can name a line. */
+typedef struct TopCode {
+    uint8_t        *code;
+    size_t          length;
+    InsnInfo       *insns;
+    size_t          insn_count;
+    const char     *file;      /* as in FnDef */
+    struct TopCode *outer;
+} TopCode;
+
+/* A file whose code is running: load_file starts from its folder, and never loads it inside itself. */
+typedef struct SourceFile {
+    const char        *path;
+    const char        *shown;  /* its name in error messages; NULL for the program itself */
+    uint64_t           device, inode;
+    struct SourceFile *outer;
+} SourceFile;
+
 typedef struct {
     const SyntaxFrontend *syntax;
 
@@ -373,11 +394,11 @@ typedef struct {
     size_t        variable_count;
     size_t        variable_capacity;
 
-    /* the most recent top-level code, so errors there can name a line */
-    uint8_t  *top_code;
-    size_t    top_code_length;
-    InsnInfo *top_insns;
-    size_t    top_insn_count;
+    TopCode    *top;           /* the innermost top-level code running now, or NULL */
+    SourceFile *source;        /* the innermost file running now, or NULL (the prompt, -e) */
+
+    char      **arguments;     /* what follows the file name on the command line */
+    int         argument_count;
 } Runtime;
 
 bool      rt_init(Runtime *rt, char *error, size_t error_size);
@@ -407,6 +428,7 @@ void      rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size
 bool      rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_size);
 bool      rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, size_t error_size);
 bool      rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size);
+bool      rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_value, char *error, size_t error_size);
 bool      rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_size);
 void      rt_print_history(Runtime *rt, const char *name);
 
@@ -433,6 +455,10 @@ int64_t   rt_builtin_string_contains(const char *haystack, const char *needle);
 int64_t   rt_builtin_integer_to_string(int64_t number);
 int64_t   rt_builtin_hex_to_string(int64_t number);
 int64_t   rt_builtin_string_to_integer(const char *source);
+int64_t   rt_builtin_argument(Runtime *rt, int64_t index);
+int64_t   rt_builtin_argument_count(Runtime *rt);
+int64_t   rt_builtin_exit(Runtime *rt, int64_t code);
+int64_t   rt_builtin_load_file(Runtime *rt, const char *path);
 int64_t   rt_builtin_allocate(int64_t bytes);
 int64_t   rt_builtin_free(Runtime *rt, int64_t address);
 int64_t   rt_builtin_system_call(int64_t number, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e);

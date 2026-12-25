@@ -20,6 +20,7 @@ static void usage(FILE *to) {
         "\n"
         "  %1$s check FILE.edit            read it without running it; list every call that reaches outside\n"
         "  %1$s run [options] FILE.edit    run it in a locked-down child process and report what it tried\n"
+        "      [-- ARGUMENT...]              what follows -- goes to the code: argument(0), argument(1), ...\n"
         "  %1$s bytes [options] FILE       run raw %2$s machine code from FILE the same way\n"
         "\n"
         "options:\n"
@@ -114,9 +115,16 @@ int main(int argc, char **argv) {
     SandboxPolicy policy = { .time_limit = 10, .memory_limit = 1024, .disk_limit = 256 };
     const char *edit_lang = NULL, *file = NULL;
     long offset = 0, length = 0, number = 0;
+    char **arguments = NULL;
+    int argument_count = 0;
     for (int i = 2; i < argc; i++) {
         const char *option = argv[i];
         bool has_value = i + 1 < argc;
+        if (strcmp(option, "--") == 0 && strcmp(command, "run") == 0) {
+            arguments = argv + i + 1;
+            argument_count = argc - i - 1;
+            break;
+        }
         if (strcmp(option, "--read") == 0 && has_value) {
             if (policy.read_count == SANDBOX_MAX_PATHS) { fprintf(stderr, "%s: too many --read paths\n", program_name); return 64; }
             policy.read_paths[policy.read_count++] = absolute_path(argv[++i]);
@@ -162,5 +170,5 @@ int main(int argc, char **argv) {
         if (!find_edit_lang(found, sizeof(found))) { fprintf(stderr, "%s: can't find edit_lang (use --edit-lang PATH)\n", program_name); return 3; }
         edit_lang = found;
     }
-    return run_edit_file(&policy, edit_lang, file);
+    return run_edit_file(&policy, edit_lang, file, arguments, argument_count);
 }

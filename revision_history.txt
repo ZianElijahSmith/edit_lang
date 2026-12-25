@@ -253,8 +253,8 @@ tests now
   qemu. melbox: 89. Not run on the phone yet.
 
 
-2026-12-25: the other bugs from the 1.0 list  [not committed yet]
-------------------------------------------------------------------
+2026-12-25: the other bugs from the 1.0 list  [5e76896]
+--------------------------------------------------------
 
 fixed 8 bugs
 - A number that doesn't fit in 64 bits wrapped around. It's an error now.
@@ -280,3 +280,29 @@ inside
 tests now
 - edit: 76 (18 new), also under AddressSanitizer/UBSan, with clang, without optimization,
   and on ARM64 under qemu. melbox: 89. Not run on the phone yet.
+
+
+2026-12-25: arguments, exit and load_file  [not committed yet]
+---------------------------------------------------------------
+
+four new features
+- argument(index) and argument_count(): the words after the file name on the command
+  line (also after -e CODE and -i FILE). argument gives 0 (nil) past the last one.
+- exit(code): ends the program with an exit code from 0 to 255.
+- load_file(path): runs another file and shares its functions and @attributes. Relative
+  paths start from the folder of the file being run. Errors name the loaded file; files
+  that load each other in a circle are an error. :load at the prompt works the same way.
+- melbox run FILE.edit -- ARGUMENT...: arguments for the code. check lists load_file.
+
+fixed 2 bugs
+- A function with a builtin's name (def exit(x)) was ignored without a word, since calls
+  go to the builtin. It's an error now.
+- A 0 byte in a source file hid the rest of the file. It's an error now.
+
+example
+- 07_hex_tool.edit: a small command-line tool with arguments and exit codes.
+
+tests now
+- edit: 91 (15 new), also under AddressSanitizer/UBSan, with clang and gcc -O3, and on
+  ARM64 under qemu. melbox: 97 (8 new). The melbox test that makes 10,000 files has more
+  time, so a busy machine doesn't fail it. Not run on the phone yet.
