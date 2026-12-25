@@ -1,0 +1,43 @@
+# Mel-style patching on ARM64 (Raspberry Pi, Android): the bytes are the numbers here too.
+# Every ARM64 instruction is 4 bytes, so edit keeps each number in an 8-byte slot after
+# the function's code and loads it with one instruction: x + 10 compiles to ldr x0, =10,
+# and the slot holds 0a 00 00 00 00 00 00 00. The 10 is the byte 0a.
+# (On x86-64 it's inside the instruction itself: see 04_mel_patch.edit.)
+# Run: ./edit_lang 04_mel_patch_arm64.edit
+
+def add_ten(x), do: x + 10
+
+print(add_ten(5))                  # 15
+inspect_asm(:add_ten)
+
+def byte_is(offset, value), do: read_byte(:add_ten, offset) == value
+def zeros_from(offset, count) do
+  cond do
+    count == 0 -> true
+    byte_is(offset, 0) -> zeros_from(offset + 1, count - 1)
+    true -> false
+  end
+end
+def is_ten_at(offset), do: byte_is(offset, 0x0a) and zeros_from(offset + 1, 7)
+
+# the slots are 8-byte aligned: look at every 8th byte
+def find_ten(offset) do
+  cond do
+    offset + 7 >= code_length(:add_ten) -> -1
+    is_ten_at(offset) -> offset
+    true -> find_ten(offset + 8)
+  end
+end
+
+offset = find_ten(0)
+write_string("the 10 is byte ")
+print(offset)
+
+patch_hex(:add_ten, offset, 0x2a)  # 0x2a is 42
+print(add_ten(5))                  # 47
+
+patch_bit(:add_ten, offset, 0, 1)  # bit 0 is the number's own bit: 42 becomes 43
+print(add_ten(5))                  # 48
+
+revert(:add_ten)                   # recompile the clean version
+print(add_ten(5))                  # 15

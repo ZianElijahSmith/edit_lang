@@ -3,9 +3,16 @@
 # into memory and reads it with load_16 / load_32 / load_word at fixed offsets,
 # the same way you'd read a firmware image or a device's registers.
 # Check the result against: readelf -h -S -W /bin/ls
+# (Where apps can't read /bin/ls, like Android, it reads edit_lang itself: readelf -h -S -W edit_lang)
 # Run: ./edit_lang 06_elf_header.edit
 
 path = "/bin/ls"
+fd = open(path, :read)
+if fd < 0 do
+  path = "/proc/self/exe"           # can't read /bin/ls (Android doesn't let apps): read edit_lang itself
+else
+  close(fd)
+end
 
 # write_string, then spaces up to width, so the table lines up.
 def pad(text, width) do

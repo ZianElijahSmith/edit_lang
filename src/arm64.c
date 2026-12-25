@@ -1,0 +1,1194 @@
+/* The ARM64 (AArch64) backend: the same six codegen_* functions as codegen.c (x86-64),
+ * for Linux on ARM64: a Raspberry Pi with a 64-bit OS, or an Android phone (Termux).
+ * The Makefile builds one backend or the other, by the machine it's built for.
+ *
+ * Same plan as codegen.c, translated:
+ *   x86-64            ARM64
+ *   rax (result)      x0
+ *   rcx (second)      x1
+ *   rdi..r9 (args)    x0..x5
+ *   rbp (frame)       x29, with the return address saved next to it (x30)
+ *   call r10          blr x16
+ *   mov rax, imm64    ldr x0, <literal>: an 8-byte slot after the function's code
+ *
+ * Constants live in those 8-byte slots (a "literal pool"), so the bytes are the numbers
+ * here too: 10 is 0a 00 00 00 00 00 00 00 in the machine code, and patching that byte
+ * changes the number. @attr values live in the same slots.
+ *
+ * ARM has separate instruction and data caches: after changing code, the CPU must be
+ * told (arena_write_end does it, and so do the helpers below), or it may run old bytes. */
+#include "edit.h"
+#include "builtins.h"
+#include "arm64.h"
+
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+
+static const int ARG_REGS[EDIT_MAX_PARAMS] = { ARM64_X0, ARM64_X1, ARM64_X2, ARM64_X3, ARM64_X4, ARM64_X5 };
+
+typedef struct {
+    char name[EDIT_MAX_NAME];
+    int  frame_offset;          /* the slot is at x29 - frame_offset */
+} LocalVar;
+
+/* What a literal slot holds. */
+typedef enum {
+    LITERAL_VALUE,              /* the number itself */
+    LITERAL_CODE_ADDRESS,       /* the executable address of an offset in this code */
+} LiteralKind;
+
+typedef struct {
+    size_t      load_offset;    /* the ldr that reads it */
+    LiteralKind kind;
+    uint64_t    value;          /* LITERAL_VALUE: the value; LITERAL_CODE_ADDRESS: the code offset */
+    AttrEntry  *attr;           /* an @attr site: registered once the code is in place */
+    char        note[EDIT_MAX_NAME + 32];
+} Literal;
+
+typedef struct {
+    Runtime   *rt;
+    uint8_t   *buffer;
+    size_t     length;
+    size_t     capacity;
+
+    InsnInfo  *insns;
+    size_t     insn_count;
+    size_t     insn_capacity;
+
+    LocalVar   locals[EDIT_MAX_LOCALS];
+    int        local_count;
+    int        frame_bytes;
+    bool       top_level;
+
+    Literal   *literals;
+    size_t     literal_count;
+    size_t     literal_capacity;
+
+    char      *error;
+    size_t     error_size;
+    bool       failed;
+    int        current_line;
+} Emitter;
+
+static void emit_error(Emitter *emitter, const char *format, ...) {
+    if (emitter->failed) return;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(emitter->error, emitter->error_size, format, args);
+    va_end(args);
+    emitter->failed = true;
+}
+
+static void out_of_memory(void) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+
+static void emit_reserve(Emitter *emitter, size_t extra) {
+    if (emitter->length + extra <= emitter->capacity) return;
+    size_t next = emitter->capacity ? emitter->capacity * 2 : 256;
+    while (next < emitter->length + extra) next *= 2;
+    emitter->buffer = realloc(emitter->buffer, next);
+    if (!emitter->buffer) out_of_memory();
+    emitter->capacity = next;
+}
+
+static size_t emit_bytes(Emitter *emitter, const uint8_t *bytes, size_t count, bool is_prologue, bool is_epilogue,
+                         const char *format, va_list args) {
+    size_t start = emitter->length;
+    emit_reserve(emitter, count);
+    memcpy(emitter->buffer + emitter->length, bytes, count);
+    emitter->length += count;
+    if (emitter->insn_count == emitter->insn_capacity) {
+        size_t next = emitter->insn_capacity ? emitter->insn_capacity * 2 : 64;
+        emitter->insns = realloc(emitter->insns, next * sizeof(InsnInfo));
+        if (!emitter->insns) out_of_memory();
+        emitter->insn_capacity = next;
+    }
+    InsnInfo *info = &emitter->insns[emitter->insn_count++];
+    info->offset = start;
+    info->length = count;
+    info->line = emitter->current_line;
+    info->is_prologue = is_prologue;
+    info->is_epilogue = is_epilogue;
+    vsnprintf(info->nasm, sizeof(info->nasm), format, args);
+    return emitter->insn_count - 1;
+}
+
+static void put_u32(uint8_t *dest, uint32_t value) {
+    for (int i = 0; i < 4; i++) dest[i] = (uint8_t)(value >> (8 * i));
+}
+static uint32_t get_u32(const uint8_t *source) {
+    return (uint32_t)source[0] | (uint32_t)source[1] << 8 | (uint32_t)source[2] << 16 | (uint32_t)source[3] << 24;
+}
+static void put_u64(uint8_t *dest, uint64_t value) {
+    put_u32(dest, (uint32_t)value);
+    put_u32(dest + 4, (uint32_t)(value >> 32));
+}
+
+/* One instruction word. Returns its index in e->insns. */
+static size_t emit_word_tagged(Emitter *e, uint32_t word, bool is_prologue, bool is_epilogue, const char *format, ...)
+    __attribute__((format(printf, 5, 6)));
+static size_t emit_word_tagged(Emitter *e, uint32_t word, bool is_prologue, bool is_epilogue, const char *format, ...) {
+    uint8_t bytes[4];
+    put_u32(bytes, word);
+    va_list args;
+    va_start(args, format);
+    size_t index = emit_bytes(e, bytes, 4, is_prologue, is_epilogue, format, args);
+    va_end(args);
+    return index;
+}
+#define emit_word(e, word, ...) emit_word_tagged((e), (word), false, false, __VA_ARGS__)
+
+/* Data in the code (a literal slot), listed by inspect_asm like an instruction. */
+static size_t emit_data(Emitter *e, const uint8_t *bytes, size_t count, const char *format, ...)
+    __attribute__((format(printf, 4, 5)));
+static size_t emit_data(Emitter *e, const uint8_t *bytes, size_t count, const char *format, ...) {
+    va_list args;
+    va_start(args, format);
+    size_t index = emit_bytes(e, bytes, count, false, false, format, args);
+    va_end(args);
+    return index;
+}
+
+static int alloc_slot(Emitter *emitter) {
+    emitter->frame_bytes += 8;
+    return emitter->frame_bytes;
+}
+
+static int alloc_slots_contiguous(Emitter *emitter, int count) {
+    if (count <= 0) return 0;
+    emitter->frame_bytes += count * 8;
+    return emitter->frame_bytes;
+}
+
+static int find_local(Emitter *emitter, const char *name) {
+    for (int i = emitter->local_count - 1; i >= 0; i--) {
+        if (strcmp(emitter->locals[i].name, name) == 0) return emitter->locals[i].frame_offset;
+    }
+    return -1;
+}
+
+static int bind_local_to_slot(Emitter *emitter, const char *name, int slot) {
+    if (emitter->local_count >= EDIT_MAX_LOCALS) {
+        emit_error(emitter, "too many local variables (max %d)", EDIT_MAX_LOCALS);
+        return slot;
+    }
+    snprintf(emitter->locals[emitter->local_count].name, EDIT_MAX_NAME, "%s", name);
+    emitter->locals[emitter->local_count].frame_offset = slot;
+    emitter->local_count++;
+    return slot;
+}
+
+static int get_or_alloc_local(Emitter *emitter, const char *name) {
+    int offset = find_local(emitter, name);
+    if (offset >= 0) return offset;
+    return bind_local_to_slot(emitter, name, alloc_slot(emitter));
+}
+
+/* ---------- Building blocks ---------- */
+
+/* x17 = x29 - offset, for slots too far for ldur/stur */
+static void slot_address(Emitter *e, int reg, int offset) {
+    if (offset < 4096) {
+        emit_word(e, arm64_sub_immediate(reg, ARM64_FP, (uint32_t)offset, 0), "sub x%d, x29, #%d", reg, offset);
+    } else {
+        emit_word(e, arm64_sub_immediate(reg, ARM64_FP, (uint32_t)offset >> 12, 1), "sub x%d, x29, #%d, lsl #12", reg, offset >> 12);
+        emit_word(e, arm64_sub_immediate(reg, reg, (uint32_t)offset & 0xfffu, 0), "sub x%d, x%d, #%d", reg, reg, offset & 0xfff);
+    }
+}
+
+static void store_slot(Emitter *e, int offset, int reg) {
+    if (offset <= 256) {
+        emit_word(e, arm64_stur(reg, ARM64_FP, -offset), "stur x%d, [x29, #-%d]", reg, offset);
+        return;
+    }
+    slot_address(e, ARM64_X17, offset);
+    emit_word(e, arm64_store(8, reg, ARM64_X17), "str x%d, [x17]", reg);
+}
+
+static void load_slot(Emitter *e, int reg, int offset) {
+    if (offset <= 256) {
+        emit_word(e, arm64_ldur(reg, ARM64_FP, -offset), "ldur x%d, [x29, #-%d]", reg, offset);
+        return;
+    }
+    slot_address(e, ARM64_X17, offset);
+    emit_word(e, arm64_load(8, reg, ARM64_X17), "ldr x%d, [x17]", reg);
+}
+
+static Literal *add_literal(Emitter *e, size_t load_offset, LiteralKind kind, uint64_t value, const char *note) {
+    if (e->literal_count == e->literal_capacity) {
+        size_t next = e->literal_capacity ? e->literal_capacity * 2 : 16;
+        e->literals = realloc(e->literals, next * sizeof(Literal));
+        if (!e->literals) out_of_memory();
+        e->literal_capacity = next;
+    }
+    Literal *literal = &e->literals[e->literal_count++];
+    memset(literal, 0, sizeof(*literal));
+    literal->load_offset = load_offset;
+    literal->kind = kind;
+    literal->value = value;
+    snprintf(literal->note, sizeof(literal->note), "%s", note ? note : "");
+    return literal;
+}
+
+/* ldr xREG, =value: the value goes into the literal pool after the code. */
+static Literal *load_constant(Emitter *e, int reg, uint64_t value, const char *note) {
+    size_t index;
+    if (note) index = emit_word(e, arm64_ldr_literal(reg, 0), "ldr x%d, =0x%llx  ; %s", reg, (unsigned long long)value, note);
+    else      index = emit_word(e, arm64_ldr_literal(reg, 0), "ldr x%d, =%lld", reg, (long long)value);
+    return add_literal(e, e->insns[index].offset, LITERAL_VALUE, value, note);
+}
+
+static void load_zero(Emitter *e, int reg) {
+    emit_word(e, arm64_mov(reg, ARM64_ZERO), "mov x%d, xzr", reg);
+}
+
+static void call_address(Emitter *e, const void *target, const char *label) {
+    load_constant(e, ARM64_X16, (uint64_t)(uintptr_t)target, label);
+    emit_word(e, ARM64_BLR_X16, "blr x16  ; %s", label);
+}
+
+static void emit_epilogue(Emitter *e) {
+    emit_word_tagged(e, ARM64_DROP_FRAME, false, true, "mov sp, x29");
+    emit_word_tagged(e, ARM64_POP_FRAME, false, true, "ldp x29, x30, [sp], #16");
+    emit_word_tagged(e, ARM64_RET, false, true, "ret");
+}
+
+/* Branches are emitted pointing at themselves and aimed later. */
+static size_t emit_cbz(Emitter *e, int reg)  { return emit_word(e, arm64_cbz(reg, 0), "cbz x%d, <pending>", reg); }
+static size_t emit_cbnz(Emitter *e, int reg) { return emit_word(e, arm64_cbnz(reg, 0), "cbnz x%d, <pending>", reg); }
+static size_t emit_b_ne(Emitter *e)          { return emit_word(e, arm64_b_condition(ARM64_NE, 0), "b.ne <pending>"); }
+static size_t emit_jump(Emitter *e)          { return emit_word(e, arm64_b(0), "b <pending>"); }
+
+/* cbz, cbnz, b.cond and ldr (literal) reach 1 MB either way; b reaches 128 MB. */
+#define ARM64_NEAR_REACH (1 << 20)
+#define ARM64_FAR_REACH  (1 << 27)
+
+static bool within(int64_t distance, int64_t reach) { return distance >= -reach && distance < reach; }
+
+static void aim_branch(Emitter *e, size_t insn_index, size_t target_offset) {
+    InsnInfo *info = &e->insns[insn_index];
+    uint8_t *at = e->buffer + info->offset;
+    uint32_t word = get_u32(at);
+    int64_t full_distance = (int64_t)target_offset - (int64_t)info->offset;
+    bool far = (word & 0xfc000000u) == 0x14000000u;
+    if (!within(full_distance, far ? ARM64_FAR_REACH : ARM64_NEAR_REACH)) {
+        emit_error(e, "line %d: this function is too big for an ARM64 branch (%lld bytes away)", info->line, (long long)full_distance);
+        return;
+    }
+    int32_t distance = (int32_t)full_distance;
+    char text[sizeof(info->nasm)];
+    if ((word & 0xfc000000u) == 0x14000000u) {
+        word = arm64_b(distance);
+        snprintf(text, sizeof(text), "b +0x%zx", target_offset);
+    } else if ((word & 0x7e000000u) == 0x34000000u) {
+        int reg = (int)(word & 31u);
+        bool not_zero = (word & 0x01000000u) != 0;
+        word = not_zero ? arm64_cbnz(reg, distance) : arm64_cbz(reg, distance);
+        snprintf(text, sizeof(text), "%s x%d, +0x%zx", not_zero ? "cbnz" : "cbz", reg, target_offset);
+    } else {
+        int condition = (int)(word & 15u);
+        word = arm64_b_condition(condition, distance);
+        snprintf(text, sizeof(text), "b.%s +0x%zx", condition == ARM64_NE ? "ne" : condition == ARM64_EQ ? "eq" : "cond", target_offset);
+    }
+    put_u32(at, word);
+    snprintf(info->nasm, sizeof(info->nasm), "%s", text);
+}
+
+/* ---------- Helpers the machine code calls ---------- */
+
+/* Where a byte of the writable view of code is in the executable view. */
+static uint8_t *executable_of(Runtime *rt, uint8_t *writable) {
+    for (size_t i = 0; i < rt->code.chunk_count; i++) {
+        ArenaChunk *chunk = &rt->code.chunks[i];
+        if (writable >= chunk->writable && writable < chunk->writable + chunk->capacity) {
+            return chunk->executable + (writable - chunk->writable);
+        }
+    }
+    return NULL;
+}
+
+/* @name = value: store the value into every site (the literal slots in machine code,
+ * plus the stored value itself), and tell the CPU the code changed. */
+static int64_t arm64_set_attribute(int64_t value, int64_t **table_address, Runtime *rt) {
+    int64_t *table = *table_address;
+    int64_t count = table[0];
+    for (int64_t site = 1; site <= count; site++) {
+        uint8_t *writable = (uint8_t *)(uintptr_t)table[site + 1];
+        uint8_t *executable = executable_of(rt, writable);
+        if (!executable) { memcpy(writable, &value, sizeof(value)); continue; }   /* the stored value itself */
+        arena_write_begin(rt, &rt->code, executable, sizeof(value));
+        memcpy(writable, &value, sizeof(value));
+        arena_write_end(rt, &rt->code, executable, sizeof(value));
+    }
+    return value;
+}
+
+/* once: replace one instruction (the branch at the start of the block) and tell the CPU. */
+static void arm64_patch_word(Runtime *rt, uint8_t *executable, uint32_t word) {
+    uint8_t *writable = arena_writable(&rt->code, executable);
+    if (!writable) return;
+    arena_write_begin(rt, &rt->code, executable, 4);
+    put_u32(writable, word);
+    arena_write_end(rt, &rt->code, executable, 4);
+}
+
+/* ---------- Expressions ---------- */
+
+static void emit_expr(Emitter *e, const Expr *expr, bool tail);
+
+/* load_* / store_* compile to single instructions: the word is used as an address,
+ * exactly as written. Smaller loads fill the rest of the word with zeros (unsigned). */
+static void emit_memory_builtin(Emitter *e, const Expr *expr) {
+    const char *name = expr->as.call.callee;
+    size_t argc = expr->as.call.args.count;
+    const MemoryAccess *access = find_memory_access(name);
+    bool is_load = access->is_load;
+    if (argc != (is_load ? 1u : 2u)) {
+        emit_error(e, "line %d: %s expects %s", expr->line, name, is_load ? "(address)" : "(address, value)");
+        return;
+    }
+    static const char *const LOAD_TEXT[9]  = { [1] = "ldrb w0, [x0]  ; load_byte", [2] = "ldrh w0, [x0]  ; load_16",
+                                               [4] = "ldr w0, [x0]  ; load_32 (clears the top half)", [8] = "ldr x0, [x0]  ; load_word" };
+    static const char *const STORE_TEXT[9] = { [1] = "strb w1, [x0]  ; store_byte", [2] = "strh w1, [x0]  ; store_16",
+                                               [4] = "str w1, [x0]  ; store_32", [8] = "str x1, [x0]  ; store_word" };
+    emit_expr(e, expr->as.call.args.items[0], false);
+    if (e->failed) return;
+    if (is_load) {
+        emit_word(e, arm64_load(access->size, ARM64_X0, ARM64_X0), "%s", LOAD_TEXT[access->size]);
+        return;
+    }
+    int address_slot = alloc_slot(e);
+    store_slot(e, address_slot, ARM64_X0);
+    emit_expr(e, expr->as.call.args.items[1], false);
+    if (e->failed) return;
+    emit_word(e, arm64_mov(ARM64_X1, ARM64_X0), "mov x1, x0");
+    load_slot(e, ARM64_X0, address_slot);
+    emit_word(e, arm64_store(access->size, ARM64_X1, ARM64_X0), "%s", STORE_TEXT[access->size]);
+    emit_word(e, arm64_mov(ARM64_X0, ARM64_X1), "mov x0, x1  ; the stored value");
+}
+
+static void emit_c_call(Emitter *e, bool pass_rt, void *function, const char *label, const ExprList *args) {
+    size_t argc = args->count;
+    int slots[EDIT_MAX_ARGS];
+    for (size_t i = 0; i < argc; i++) {
+        emit_expr(e, args->items[i], false);
+        if (e->failed) return;
+        slots[i] = alloc_slot(e);
+        store_slot(e, slots[i], ARM64_X0);
+    }
+    int reg_index = 0;
+    if (pass_rt) load_constant(e, ARG_REGS[reg_index++], (uint64_t)(uintptr_t)e->rt, "runtime");
+    for (size_t i = 0; i < argc; i++) load_slot(e, ARG_REGS[reg_index++], slots[i]);
+    call_address(e, function, label);
+}
+
+static void emit_builtin_call(Emitter *e, const Expr *expr) {
+    const char *name = expr->as.call.callee;
+    size_t argc = expr->as.call.args.count;
+
+    if (is_memory_name(name)) { emit_memory_builtin(e, expr); return; }
+    if (is_byte_swap_name(name)) {
+        if (argc != 1) { emit_error(e, "line %d: %s expects (value)", expr->line, name); return; }
+        emit_expr(e, expr->as.call.args.items[0], false);
+        if (e->failed) return;
+        if (strcmp(name, "byte_swap") == 0) {
+            emit_word(e, arm64_rev(ARM64_X0, ARM64_X0), "rev x0, x0  ; byte_swap");
+        } else if (strcmp(name, "byte_swap_32") == 0) {
+            emit_word(e, arm64_rev32(ARM64_X0, ARM64_X0), "rev w0, w0  ; byte_swap_32 (clears the top half)");
+        } else {
+            emit_word(e, arm64_rev16(ARM64_X0, ARM64_X0), "rev16 w0, w0  ; byte_swap_16");
+            emit_word(e, arm64_uxth(ARM64_X0, ARM64_X0), "uxth w0, w0");
+        }
+        return;
+    }
+
+    if (is_patch_name(name)) {
+        if (argc < 3) { emit_error(e, "%s expects (:target, offset, byte0, ...)", name); return; }
+        int function_slot = alloc_slot(e);
+        int offset_slot = alloc_slot(e);
+        emit_expr(e, expr->as.call.args.items[0], false);
+        store_slot(e, function_slot, ARM64_X0);
+        emit_expr(e, expr->as.call.args.items[1], false);
+        store_slot(e, offset_slot, ARM64_X0);
+        for (size_t k = 2; k < argc; k++) {
+            int value_slot = alloc_slot(e);
+            emit_expr(e, expr->as.call.args.items[k], false);
+            store_slot(e, value_slot, ARM64_X0);
+            load_slot(e, ARM64_X2, offset_slot);
+            if (k > 2) {
+                load_constant(e, ARM64_X9, (uint64_t)(k - 2), "byte index");
+                emit_word(e, arm64_add(ARM64_X2, ARM64_X2, ARM64_X9), "add x2, x2, x9");
+            }
+            load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+            load_slot(e, ARM64_X1, function_slot);
+            load_slot(e, ARM64_X3, value_slot);
+            call_address(e, (void *)(uintptr_t)rt_builtin_patch_byte, "rt_builtin_patch_byte");
+        }
+        return;
+    }
+
+    const Builtin *builtin = find_builtin(name);
+    if (!builtin) { emit_error(e, "line %d: unknown builtin '%s'", expr->line, name); return; }
+    if (argc != builtin->arity) {
+        emit_error(e, "line %d: %s expects %zu argument(s), got %zu", expr->line, name, builtin->arity, argc);
+        return;
+    }
+    emit_c_call(e, builtin->pass_rt, (void *)(uintptr_t)builtin->function, builtin->label, &expr->as.call.args);
+}
+
+static void emit_pattern_match(Emitter *e, const Expr *pattern, int value_slot, size_t *fail_jumps, size_t *fail_count, size_t max_fails) {
+    if (pattern->kind == EXPR_VAR) {
+        if (strcmp(pattern->as.var.name, "_") == 0) return;
+        int existing = find_local(e, pattern->as.var.name);
+        if (existing >= 0) {
+            load_slot(e, ARM64_X0, value_slot);
+            load_slot(e, ARM64_X1, existing);
+            emit_word(e, arm64_cmp(ARM64_X0, ARM64_X1), "cmp x0, x1");
+            if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = emit_b_ne(e);
+        } else {
+            bind_local_to_slot(e, pattern->as.var.name, value_slot);
+        }
+        return;
+    }
+    if (pattern->kind == EXPR_INT || pattern->kind == EXPR_ATOM) {
+        if (pattern->kind == EXPR_INT) load_constant(e, ARM64_X1, (uint64_t)pattern->as.int_value, NULL);
+        else load_constant(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, pattern->as.string_value), pattern->as.string_value);
+        load_slot(e, ARM64_X0, value_slot);
+        emit_word(e, arm64_cmp(ARM64_X0, ARM64_X1), "cmp x0, x1");
+        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = emit_b_ne(e);
+        return;
+    }
+    if (pattern->kind == EXPR_STRING) {
+        load_slot(e, ARM64_X0, value_slot);
+        load_constant(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, pattern->as.string_value), pattern->as.string_value);
+        call_address(e, (void *)(uintptr_t)rt_builtin_string_equal, "rt_builtin_string_equal");
+        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = emit_cbz(e, ARM64_X0);
+        return;
+    }
+    emit_error(e, "unsupported pattern kind");
+}
+
+/* x0 = x0 / x1 (quotient) or x0 % x1 (remainder). ARM's sdiv never faults: dividing by
+ * zero gives 0. x86 stops with SIGFPE, and so does edit here, by raising it: the
+ * signal arrives at the instruction after the svc, inside this function, so the error
+ * names the right function and line. (The smallest integer divided by -1 too.) */
+static void emit_division(Emitter *e, bool remainder) {
+    size_t to_raise = emit_cbz(e, ARM64_X1);
+    emit_word(e, arm64_cmn_immediate(ARM64_X1, 1), "cmn x1, #1  ; dividing by -1?");
+    size_t not_minus_one = emit_b_ne(e);
+    load_constant(e, ARM64_X9, (uint64_t)INT64_MIN, "the smallest integer");
+    emit_word(e, arm64_cmp(ARM64_X0, ARM64_X9), "cmp x0, x9");
+    size_t not_smallest = emit_b_ne(e);
+    aim_branch(e, to_raise, e->length);
+    emit_word(e, arm64_movz(ARM64_X8, ARM64_SYSTEM_CALL_GETPID), "mov x8, #%d  ; getpid", ARM64_SYSTEM_CALL_GETPID);
+    emit_word(e, ARM64_SVC, "svc #0");
+    emit_word(e, arm64_mov(ARM64_X9, ARM64_X0), "mov x9, x0");
+    emit_word(e, arm64_movz(ARM64_X8, ARM64_SYSTEM_CALL_GETTID), "mov x8, #%d  ; gettid", ARM64_SYSTEM_CALL_GETTID);
+    emit_word(e, ARM64_SVC, "svc #0");
+    emit_word(e, arm64_mov(ARM64_X1, ARM64_X0), "mov x1, x0");
+    emit_word(e, arm64_mov(ARM64_X0, ARM64_X9), "mov x0, x9");
+    emit_word(e, arm64_movz(ARM64_X2, 8), "mov x2, #8  ; SIGFPE");
+    emit_word(e, arm64_movz(ARM64_X8, ARM64_SYSTEM_CALL_TGKILL), "mov x8, #%d  ; tgkill: raise SIGFPE here", ARM64_SYSTEM_CALL_TGKILL);
+    emit_word(e, ARM64_SVC, "svc #0");
+    aim_branch(e, not_minus_one, e->length);
+    aim_branch(e, not_smallest, e->length);
+    emit_word(e, arm64_sdiv(ARM64_X9, ARM64_X0, ARM64_X1), "sdiv x9, x0, x1");
+    if (remainder) emit_word(e, arm64_msub(ARM64_X0, ARM64_X9, ARM64_X1, ARM64_X0), "msub x0, x9, x1, x0  ; the remainder");
+    else           emit_word(e, arm64_mov(ARM64_X0, ARM64_X9), "mov x0, x9");
+}
+
+static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
+
+/* Every instruction remembers the source line it came from (for error messages). */
+static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
+    if (!expr || e->failed) return;
+    int saved_line = e->current_line;
+    if (expr->line > 0) e->current_line = expr->line;
+    emit_expr_inner(e, expr, tail);
+    e->current_line = saved_line;
+}
+
+static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
+    switch (expr->kind) {
+        case EXPR_INT:
+            load_constant(e, ARM64_X0, (uint64_t)expr->as.int_value, NULL);
+            break;
+
+        case EXPR_ATOM:
+        case EXPR_STRING:
+            load_constant(e, ARM64_X0, (uint64_t)rt_intern_string(e->rt, expr->as.string_value), expr->as.string_value);
+            break;
+
+        case EXPR_VAR: {
+            int offset = find_local(e, expr->as.var.name);
+            if (offset >= 0) { load_slot(e, ARM64_X0, offset); break; }
+            TopVariable *variable = e->top_level ? rt_find_variable(e->rt, expr->as.var.name) : NULL;
+            if (!variable) {
+                emit_error(e, "line %d: undefined variable '%s'", expr->line, expr->as.var.name);
+                return;
+            }
+            /* a top-level variable: load it from its fixed address */
+            load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)&variable->value, expr->as.var.name);
+            emit_word(e, arm64_load(8, ARM64_X0, ARM64_X0), "ldr x0, [x0]  ; %s", expr->as.var.name);
+            break;
+        }
+
+        case EXPR_RETURN:
+            emit_expr(e, expr->as.return_expr.value, true);
+            if (!e->failed) emit_epilogue(e);
+            break;
+
+        case EXPR_ATTR: {
+            AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.string_value);
+            char label[EDIT_MAX_NAME + 4];
+            snprintf(label, sizeof(label), "@%s", expr->as.string_value);
+            Literal *literal = load_constant(e, ARM64_X0, (uint64_t)entry->table[1], label);
+            literal->attr = entry;
+            break;
+        }
+
+        case EXPR_ATTR_SET: {
+            emit_expr(e, expr->as.attr_set.value, false);
+            if (e->failed) return;
+            AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.attr_set.name);
+            char label[EDIT_MAX_NAME + 10];
+            snprintf(label, sizeof(label), "@%s entry", expr->as.attr_set.name);
+            load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)&entry->table, label);
+            load_constant(e, ARM64_X2, (uint64_t)(uintptr_t)e->rt, "runtime");
+            call_address(e, (void *)(uintptr_t)arm64_set_attribute, "arm64_set_attribute  ; patch every site in code!");
+            break;
+        }
+
+        case EXPR_ONCE: {
+            /* b +4 falls into the block; after the first run it becomes a branch past it */
+            size_t branch_index = emit_word(e, arm64_b(4), "b +4  ; once (self-patching)");
+            size_t branch_offset = e->insns[branch_index].offset;
+            emit_expr(e, expr->as.once_expr.body, false);
+            if (e->failed) return;
+            int value_slot = alloc_slot(e);
+            store_slot(e, value_slot, ARM64_X0);
+            load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+            size_t address_index = emit_word(e, arm64_ldr_literal(ARM64_X1, 0), "ldr x1, =<the once branch>");
+            add_literal(e, e->insns[address_index].offset, LITERAL_CODE_ADDRESS, branch_offset, "the once branch");
+            load_constant(e, ARM64_X2, 0, "the branch past the block");
+            size_t new_word = e->literal_count - 1;   /* an index: the array can move */
+            call_address(e, (void *)(uintptr_t)arm64_patch_word, "arm64_patch_word  ; rewrite the once branch!");
+            load_slot(e, ARM64_X0, value_slot);
+            size_t jump_done = emit_jump(e);
+            size_t skip_offset = e->length;
+            e->literals[new_word].value = arm64_b((int32_t)(skip_offset - branch_offset));
+            load_zero(e, ARM64_X0);
+            aim_branch(e, jump_done, e->length);
+            break;
+        }
+
+        case EXPR_ASSIGN: {
+            emit_expr(e, expr->as.assign.value, false);
+            if (e->failed) return;
+            if (e->top_level && find_local(e, expr->as.assign.name) < 0) {
+                /* a top-level variable: store it at its fixed address, where the next input finds it */
+                TopVariable *variable = rt_get_or_create_variable(e->rt, expr->as.assign.name);
+                load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)&variable->value, expr->as.assign.name);
+                emit_word(e, arm64_store(8, ARM64_X0, ARM64_X1), "str x0, [x1]  ; %s", expr->as.assign.name);
+                break;
+            }
+            int offset = get_or_alloc_local(e, expr->as.assign.name);
+            store_slot(e, offset, ARM64_X0);
+            break;
+        }
+
+        case EXPR_UNARY:
+            emit_expr(e, expr->as.unary.operand, false);
+            if (e->failed) return;
+            if (expr->as.unary.op == OP_MINUS) {
+                emit_word(e, arm64_neg(ARM64_X0, ARM64_X0), "neg x0, x0");
+            } else if (expr->as.unary.op == OP_NOT) {
+                emit_word(e, arm64_cmp_immediate(ARM64_X0, 0), "cmp x0, #0");
+                emit_word(e, arm64_cset(ARM64_X0, ARM64_EQ), "cset x0, eq");
+            }
+            break;
+
+        case EXPR_BINARY: {
+            if (expr->as.binary.op == OP_CONCAT) {
+                emit_expr(e, expr->as.binary.left, false);
+                if (e->failed) return;
+                int left_slot = alloc_slot(e);
+                store_slot(e, left_slot, ARM64_X0);
+                emit_expr(e, expr->as.binary.right, false);
+                if (e->failed) return;
+                emit_word(e, arm64_mov(ARM64_X1, ARM64_X0), "mov x1, x0");
+                load_slot(e, ARM64_X0, left_slot);
+                call_address(e, (void *)(uintptr_t)rt_builtin_string_concat, "rt_builtin_string_concat  ; <> (words are addresses of text)");
+                break;
+            }
+            if (expr->as.binary.op == OP_AND || expr->as.binary.op == OP_OR) {
+                emit_expr(e, expr->as.binary.left, false);
+                if (e->failed) return;
+                size_t done = expr->as.binary.op == OP_AND ? emit_cbz(e, ARM64_X0) : emit_cbnz(e, ARM64_X0);
+                emit_expr(e, expr->as.binary.right, tail);
+                aim_branch(e, done, e->length);
+                break;
+            }
+
+            emit_expr(e, expr->as.binary.left, false);
+            if (e->failed) return;
+            int left_slot = alloc_slot(e);
+            store_slot(e, left_slot, ARM64_X0);
+            emit_expr(e, expr->as.binary.right, false);
+            if (e->failed) return;
+            emit_word(e, arm64_mov(ARM64_X1, ARM64_X0), "mov x1, x0");
+            load_slot(e, ARM64_X0, left_slot);
+
+            switch (expr->as.binary.op) {
+                case OP_PLUS:    emit_word(e, arm64_add(0, 0, 1), "add x0, x0, x1"); break;
+                case OP_MINUS:   emit_word(e, arm64_sub(0, 0, 1), "sub x0, x0, x1"); break;
+                case OP_STAR:    emit_word(e, arm64_mul(0, 0, 1), "mul x0, x0, x1"); break;
+                case OP_SLASH:   emit_division(e, false); break;
+                case OP_PERCENT: emit_division(e, true); break;
+                case OP_AMP:     emit_word(e, arm64_and(0, 0, 1), "and x0, x0, x1"); break;
+                case OP_BAR:     emit_word(e, arm64_orr(0, 0, 1), "orr x0, x0, x1"); break;
+                case OP_CARET:   emit_word(e, arm64_eor(0, 0, 1), "eor x0, x0, x1"); break;
+                case OP_SHL:     emit_word(e, arm64_lsl(0, 0, 1), "lsl x0, x0, x1"); break;
+                case OP_SHR:     emit_word(e, arm64_asr(0, 0, 1), "asr x0, x0, x1"); break;
+                case OP_USHR:    emit_word(e, arm64_lsr(0, 0, 1), "lsr x0, x0, x1"); break;
+                case OP_EQ: case OP_NEQ: case OP_LT: case OP_LE: case OP_GT: case OP_GE: {
+                    int condition = ARM64_EQ;
+                    const char *name = "eq";
+                    switch (expr->as.binary.op) {
+                        case OP_EQ:  condition = ARM64_EQ; name = "eq"; break;
+                        case OP_NEQ: condition = ARM64_NE; name = "ne"; break;
+                        case OP_LT:  condition = ARM64_LT; name = "lt"; break;
+                        case OP_LE:  condition = ARM64_LE; name = "le"; break;
+                        case OP_GT:  condition = ARM64_GT; name = "gt"; break;
+                        case OP_GE:  condition = ARM64_GE; name = "ge"; break;
+                        default: break;
+                    }
+                    emit_word(e, arm64_cmp(ARM64_X0, ARM64_X1), "cmp x0, x1");
+                    emit_word(e, arm64_cset(ARM64_X0, condition), "cset x0, %s", name);
+                    break;
+                }
+                default:
+                    emit_error(e, "unsupported binary operator");
+                    break;
+            }
+            break;
+        }
+
+        case EXPR_CALL: {
+            const char *full_name = codegen_full_name(expr->as.call.callee);
+            if (full_name && !rt_find_cell_by_name(e->rt, expr->as.call.callee)) {
+                emit_error(e, "line %d: edit writes out words of 6 letters or fewer: use %s, not %s",
+                           expr->line, full_name, expr->as.call.callee);
+                return;
+            }
+            if (is_builtin_name(expr->as.call.callee)) { emit_builtin_call(e, expr); break; }
+            size_t argc = expr->as.call.args.count;
+            if (argc > EDIT_MAX_ARGS) {
+                emit_error(e, "too many arguments to '%s' (max %d)", expr->as.call.callee, EDIT_MAX_ARGS);
+                return;
+            }
+            int arg_slots[EDIT_MAX_ARGS];
+            for (size_t i = 0; i < argc; i++) {
+                emit_expr(e, expr->as.call.args.items[i], false);
+                if (e->failed) return;
+                arg_slots[i] = alloc_slot(e);
+                store_slot(e, arg_slots[i], ARM64_X0);
+            }
+            for (size_t i = 0; i < argc; i++) load_slot(e, ARG_REGS[i], arg_slots[i]);
+            CodeCell *target = rt_get_or_create_cell(e->rt, expr->as.call.callee, (int)argc);
+            if (!target) { emit_error(e, "cannot map memory for %s/%zu", expr->as.call.callee, argc); return; }
+            if (tail) {
+                load_constant(e, ARM64_X16, (uint64_t)(uintptr_t)target->trampoline, target->name);
+                emit_word_tagged(e, ARM64_DROP_FRAME, false, true, "mov sp, x29");
+                emit_word_tagged(e, ARM64_POP_FRAME, false, true, "ldp x29, x30, [sp], #16");
+                emit_word_tagged(e, arm64_br(ARM64_X16), false, true, "br x16  ; tail call %s", target->name);
+            } else {
+                call_address(e, target->trampoline, target->name);
+            }
+            break;
+        }
+
+        case EXPR_IF: {
+            emit_expr(e, expr->as.if_expr.cond, false);
+            if (e->failed) return;
+            size_t to_else = emit_cbz(e, ARM64_X0);
+            emit_expr(e, expr->as.if_expr.then_branch, tail);
+            if (e->failed) return;
+            size_t to_end = emit_jump(e);
+            aim_branch(e, to_else, e->length);
+            if (expr->as.if_expr.else_branch) emit_expr(e, expr->as.if_expr.else_branch, tail);
+            else load_zero(e, ARM64_X0);
+            aim_branch(e, to_end, e->length);
+            break;
+        }
+
+        case EXPR_COND: {
+            size_t *done_jumps = calloc(expr->as.cond_expr.count + 1, sizeof(size_t));
+            if (!done_jumps) out_of_memory();
+            size_t done_count = 0;
+            for (size_t i = 0; i < expr->as.cond_expr.count; i++) {
+                emit_expr(e, expr->as.cond_expr.clauses[i].test, false);
+                if (e->failed) { free(done_jumps); return; }
+                size_t to_next = emit_cbz(e, ARM64_X0);
+                int saved = e->local_count;
+                emit_expr(e, expr->as.cond_expr.clauses[i].body, tail);
+                e->local_count = saved;
+                if (e->failed) { free(done_jumps); return; }
+                done_jumps[done_count++] = emit_jump(e);
+                aim_branch(e, to_next, e->length);
+            }
+            load_zero(e, ARM64_X0);
+            for (size_t i = 0; i < done_count; i++) aim_branch(e, done_jumps[i], e->length);
+            free(done_jumps);
+            break;
+        }
+
+        case EXPR_CASE: {
+            emit_expr(e, expr->as.case_expr.subject, false);
+            if (e->failed) return;
+            int subject_slot = alloc_slot(e);
+            store_slot(e, subject_slot, ARM64_X0);
+            size_t *done_jumps = calloc(expr->as.case_expr.count + 1, sizeof(size_t));
+            if (!done_jumps) out_of_memory();
+            size_t done_count = 0;
+            for (size_t i = 0; i < expr->as.case_expr.count; i++) {
+                int saved = e->local_count;
+                size_t fail_jumps[8];
+                size_t fail_count = 0;
+                emit_pattern_match(e, expr->as.case_expr.clauses[i].pattern, subject_slot, fail_jumps, &fail_count, 8);
+                if (expr->as.case_expr.clauses[i].guard) {
+                    emit_expr(e, expr->as.case_expr.clauses[i].guard, false);
+                    if (fail_count < 8) fail_jumps[fail_count++] = emit_cbz(e, ARM64_X0);
+                }
+                emit_expr(e, expr->as.case_expr.clauses[i].body, tail);
+                e->local_count = saved;
+                if (e->failed) { free(done_jumps); return; }
+                done_jumps[done_count++] = emit_jump(e);
+                for (size_t f = 0; f < fail_count; f++) aim_branch(e, fail_jumps[f], e->length);
+            }
+            load_zero(e, ARM64_X0);
+            for (size_t i = 0; i < done_count; i++) aim_branch(e, done_jumps[i], e->length);
+            free(done_jumps);
+            break;
+        }
+
+        case EXPR_WHILE: {
+            size_t loop_start = e->length;
+            emit_expr(e, expr->as.while_expr.cond, false);
+            if (e->failed) return;
+            size_t to_done = emit_cbz(e, ARM64_X0);
+            emit_expr(e, expr->as.while_expr.body, false);
+            if (e->failed) return;
+            size_t back = emit_jump(e);
+            aim_branch(e, back, loop_start);
+            aim_branch(e, to_done, e->length);
+            load_zero(e, ARM64_X0);
+            break;
+        }
+
+        case EXPR_BLOCK:
+            if (expr->as.block.stmts.count == 0) { load_zero(e, ARM64_X0); break; }
+            for (size_t i = 0; i < expr->as.block.stmts.count; i++) {
+                bool is_last = (i + 1 == expr->as.block.stmts.count);
+                emit_expr(e, expr->as.block.stmts.items[i], tail && is_last);
+                if (e->failed) return;
+            }
+            break;
+
+        case EXPR_ALTER:
+        case EXPR_CLAUSE_PREPEND: {
+            FnDef *template_function = calloc(1, sizeof(FnDef));
+            if (!template_function) out_of_memory();
+            template_function->name = copy_string(expr->as.alter_expr.target_name);
+            template_function->is_cell = true;
+            template_function->param_count = expr->as.alter_expr.param_count;
+            template_function->clause_count = 1;
+            template_function->clause_capacity = 1;
+            template_function->clauses = calloc(1, sizeof(FnClause));
+            if (!template_function->clauses) out_of_memory();
+            FnClause *clause = &template_function->clauses[0];
+            clause->param_count = template_function->param_count;
+            for (int i = 0; i < template_function->param_count; i++) clause->patterns[i] = expr_clone(expr->as.alter_expr.patterns[i]);
+            clause->guard = expr_clone(expr->as.alter_expr.guard);
+            clause->body = expr_clone(expr->as.alter_expr.body);
+
+            /* Collect bake(...) expressions across patterns, guard, and body in pre-order */
+            int total_bakes = 0;
+            for (int i = 0; i < template_function->param_count; i++) total_bakes += expr_count_bakes(clause->patterns[i]);
+            total_bakes += expr_count_bakes(clause->guard) + expr_count_bakes(clause->body);
+            if (total_bakes > EDIT_MAX_BAKES) {
+                emit_error(e, "line %d: alter %s uses %d unquote/bake values (at most %d)",
+                           expr->line, template_function->name, total_bakes, EDIT_MAX_BAKES);
+                fndef_free(template_function);
+                return;
+            }
+            Expr *bake_exprs[EDIT_MAX_BAKES];
+            int bake_count = 0;
+            for (int i = 0; i < template_function->param_count; i++) expr_collect_bakes(clause->patterns[i], bake_exprs, &bake_count, EDIT_MAX_BAKES);
+            expr_collect_bakes(clause->guard, bake_exprs, &bake_count, EDIT_MAX_BAKES);
+            expr_collect_bakes(clause->body, bake_exprs, &bake_count, EDIT_MAX_BAKES);
+
+            int64_t template_id = rt_register_template(e->rt, template_function);
+            int base_offset = 0;
+            if (bake_count > 0) {
+                base_offset = alloc_slots_contiguous(e, bake_count);
+                for (int i = 0; i < bake_count; i++) {
+                    emit_expr(e, bake_exprs[i], false);
+                    if (e->failed) return;
+                    store_slot(e, base_offset - i * 8, ARM64_X0);
+                }
+            }
+            int64_t mode = (expr->kind == EXPR_CLAUSE_PREPEND) ? 1 : 0;
+            load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+            load_constant(e, ARM64_X1, (uint64_t)template_id, template_function->name);
+            if (bake_count > 0) slot_address(e, ARM64_X2, base_offset);
+            else load_zero(e, ARM64_X2);
+            load_constant(e, ARM64_X3, (uint64_t)bake_count, "bake_count");
+            load_constant(e, ARM64_X4, (uint64_t)mode, mode ? "prepend" : "replace");
+            call_address(e, (void *)(uintptr_t)rt_builtin_alter_apply, "rt_builtin_alter_apply");
+            break;
+        }
+
+        case EXPR_BAKE:
+            emit_error(e, "line %d: 'bake(...)' / 'unquote(...)' is only valid inside a live rewrite", expr->line);
+            break;
+    }
+}
+
+/* ---------- Placing code in executable memory ---------- */
+
+/* The prologue's two "sub sp" words get the frame size; the literal pool goes after the
+ * code (8-byte aligned); every ldr is aimed at its slot; then it's all copied in. */
+static bool finalize_to_arena(Runtime *rt, Emitter *e, size_t frame_index, uint8_t **code_out, size_t *length_out,
+                              InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
+    uint32_t frame = (uint32_t)((e->frame_bytes + 15) & ~15);
+    if (frame >= (1u << 24)) { snprintf(error, error_size, "function needs too much stack (%u bytes)", frame); return false; }
+    InsnInfo *high = &e->insns[frame_index], *low = &e->insns[frame_index + 1];
+    put_u32(e->buffer + high->offset, arm64_sub_immediate(ARM64_SP, ARM64_SP, frame >> 12, 1));
+    snprintf(high->nasm, sizeof(high->nasm), "sub sp, sp, #%u, lsl #12", frame >> 12);
+    put_u32(e->buffer + low->offset, arm64_sub_immediate(ARM64_SP, ARM64_SP, frame & 0xfffu, 0));
+    snprintf(low->nasm, sizeof(low->nasm), "sub sp, sp, #%u  ; frame: %u bytes", frame & 0xfffu, frame);
+
+    if (e->length % 8) emit_word(e, ARM64_NOP, "nop  ; (the literals start 8-byte aligned)");
+    size_t pool_start = e->length;
+    size_t total = pool_start + e->literal_count * 8;
+    if (e->literal_count > 0 && !within((int64_t)total - (int64_t)e->literals[0].load_offset, ARM64_NEAR_REACH)) {
+        snprintf(error, error_size, "%s", "this function is too big for ARM64 literal loads (over 1 MB)");
+        return false;
+    }
+
+    uint8_t *executable = NULL, *writable = NULL;
+    if (!arena_take(rt, &rt->code, total, &executable, &writable)) {
+        snprintf(error, error_size, "cannot map more executable memory");
+        return false;
+    }
+
+    for (size_t i = 0; i < e->literal_count; i++) {
+        Literal *literal = &e->literals[i];
+        size_t slot = pool_start + i * 8;
+        uint64_t value = literal->kind == LITERAL_CODE_ADDRESS ? (uint64_t)(uintptr_t)(executable + literal->value) : literal->value;
+        uint8_t bytes[8];
+        put_u64(bytes, value);
+        int saved_line = e->current_line;   /* the slot belongs to the line of its ldr */
+        for (size_t k = 0; k < e->insn_count; k++) {
+            if (e->insns[k].offset == literal->load_offset) { e->current_line = e->insns[k].line; break; }
+        }
+        emit_data(e, bytes, 8, ".quad 0x%llx  ; for the ldr at +0x%zx%s%s", (unsigned long long)value,
+                  literal->load_offset, literal->note[0] ? ": " : "", literal->note);
+        e->current_line = saved_line;
+        /* aim the ldr at it */
+        int32_t distance = (int32_t)((int64_t)slot - (int64_t)literal->load_offset);
+        uint32_t load = get_u32(e->buffer + literal->load_offset);
+        put_u32(e->buffer + literal->load_offset, arm64_ldr_literal((int)(load & 31u), distance));
+    }
+
+    arena_write_begin(rt, &rt->code, executable, total);
+    memcpy(writable, e->buffer, total);
+    for (size_t i = 0; i < e->literal_count; i++) {
+        if (e->literals[i].attr) rt_register_attr_site(rt, e->literals[i].attr, writable + pool_start + i * 8);
+    }
+    arena_write_end(rt, &rt->code, executable, total);
+
+    *code_out = executable;
+    *length_out = total;
+    if (insns_out && insn_count_out) {
+        *insns_out = e->insns;
+        *insn_count_out = e->insn_count;
+        e->insns = NULL;
+    }
+    return true;
+}
+
+static bool is_simple_single_clause(const FnDef *function) {
+    if (function->clause_count != 1) return false;
+    if (function->clauses[0].guard != NULL) return false;
+    for (int i = 0; i < function->clauses[0].param_count; i++) {
+        if (function->clauses[0].patterns[i]->kind != EXPR_VAR) return false;
+        if (strcmp(function->clauses[0].patterns[i]->as.var.name, "_") == 0) return false;
+    }
+    return true;
+}
+
+static bool block_ends_with_return(const Expr *expr) {
+    if (!expr) return false;
+    if (expr->kind == EXPR_RETURN) return true;
+    if (expr->kind == EXPR_BLOCK && expr->as.block.stmts.count > 0) {
+        return block_ends_with_return(expr->as.block.stmts.items[expr->as.block.stmts.count - 1]);
+    }
+    return false;
+}
+
+/* A trampoline: ldr x16, [pc + 8]; br x16; then the 8-byte target address. */
+void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
+    uint8_t stub[EDIT_TRAMPOLINE_SIZE];
+    put_u32(stub, arm64_ldr_literal(ARM64_X16, 8));
+    put_u32(stub + 4, arm64_br(ARM64_X16));
+    put_u64(stub + 8, (uint64_t)(uintptr_t)target);
+    arena_write_begin(rt, &rt->trampolines, cell->trampoline, EDIT_TRAMPOLINE_SIZE);
+    memcpy(cell->trampoline_writable, stub, EDIT_TRAMPOLINE_SIZE);
+    arena_write_end(rt, &rt->trampolines, cell->trampoline, EDIT_TRAMPOLINE_SIZE);
+}
+
+/* A function that is called before it exists lands here: the stub passes the
+ * runtime, the function, and the caller's return address (still in x30, because the
+ * trampoline jumped with br) to a C handler that reports "undefined function f/2,
+ * called from ..." and stops the program. */
+bool codegen_install_undefined_stub(Runtime *rt, CodeCell *cell) {
+    uint8_t stub[48];
+    put_u32(stub + 0,  arm64_ldr_literal(ARM64_X0, 24));    /* ldr x0, runtime */
+    put_u32(stub + 4,  arm64_ldr_literal(ARM64_X1, 28));    /* ldr x1, cell */
+    put_u32(stub + 8,  arm64_mov(ARM64_X2, ARM64_LR));      /* mov x2, x30: the caller */
+    put_u32(stub + 12, arm64_ldr_literal(ARM64_X16, 28));   /* ldr x16, handler */
+    put_u32(stub + 16, ARM64_BLR_X16);                      /* blr x16 */
+    put_u32(stub + 20, arm64_brk(0));                       /* brk #0 (never reached) */
+    put_u64(stub + 24, (uint64_t)(uintptr_t)rt);
+    put_u64(stub + 32, (uint64_t)(uintptr_t)cell);
+    put_u64(stub + 40, (uint64_t)(uintptr_t)rt_builtin_undefined_function);
+
+    uint8_t *executable = NULL, *writable = NULL;
+    if (!arena_take(rt, &rt->code, sizeof(stub), &executable, &writable)) return false;
+    arena_write_begin(rt, &rt->code, executable, sizeof(stub));
+    memcpy(writable, stub, sizeof(stub));
+    arena_write_end(rt, &rt->code, executable, sizeof(stub));
+    cell->undefined_stub = executable;
+    codegen_patch_trampoline(rt, cell, executable);
+    return true;
+}
+
+/* stp x29, x30, [sp, #-16]!; mov x29, sp; then two sub sp words for the frame size,
+ * filled in once it's known. Returns the index of the first sub. */
+static size_t emit_prologue(Emitter *e) {
+    emit_word_tagged(e, ARM64_PUSH_FRAME, true, false, "stp x29, x30, [sp, #-16]!");
+    emit_word_tagged(e, ARM64_SET_FRAME, true, false, "mov x29, sp");
+    size_t index = emit_word_tagged(e, arm64_sub_immediate(ARM64_SP, ARM64_SP, 0, 1), true, false, "sub sp, sp, #0, lsl #12");
+    emit_word_tagged(e, arm64_sub_immediate(ARM64_SP, ARM64_SP, 0, 0), true, false, "sub sp, sp, #0");
+    return index;
+}
+
+static void free_emitter(Emitter *e) {
+    free(e->buffer);
+    free(e->insns);
+    free(e->literals);
+}
+
+/* Compiles cell->ast into new machine code and points the trampoline at it.
+ * The replaced code is handed back in *previous_out (the caller keeps or frees it). */
+bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size) {
+    memset(previous_out, 0, sizeof(*previous_out));
+    Emitter e;
+    memset(&e, 0, sizeof(e));
+    e.rt = rt;
+    e.error = error;
+    e.error_size = error_size;
+
+    const FnDef *function = cell->ast;
+    if (function->clause_count > 0 && function->clauses[0].body) e.current_line = function->clauses[0].body->line;
+    size_t frame_index = emit_prologue(&e);
+
+    if (is_simple_single_clause(function)) {
+        const FnClause *clause = &function->clauses[0];
+        for (int i = 0; i < clause->param_count; i++) {
+            int offset = get_or_alloc_local(&e, clause->patterns[i]->as.var.name);
+            store_slot(&e, offset, ARG_REGS[i]);
+        }
+        emit_expr(&e, clause->body, true);
+        if (!e.failed && !block_ends_with_return(clause->body)) emit_epilogue(&e);
+    } else {
+        int param_slots[EDIT_MAX_PARAMS];
+        for (int i = 0; i < function->param_count; i++) {
+            param_slots[i] = alloc_slot(&e);
+            store_slot(&e, param_slots[i], ARG_REGS[i]);
+        }
+        for (size_t c = 0; c < function->clause_count && !e.failed; c++) {
+            const FnClause *clause = &function->clauses[c];
+            e.local_count = 0;
+            size_t fail_jumps[16];
+            size_t fail_count = 0;
+            for (int i = 0; i < clause->param_count; i++) {
+                emit_pattern_match(&e, clause->patterns[i], param_slots[i], fail_jumps, &fail_count, 16);
+            }
+            if (clause->guard) {
+                emit_expr(&e, clause->guard, false);
+                if (fail_count < 16) fail_jumps[fail_count++] = emit_cbz(&e, ARM64_X0);
+            }
+            emit_expr(&e, clause->body, true);
+            if (!e.failed && !block_ends_with_return(clause->body)) emit_epilogue(&e);
+            for (size_t f = 0; f < fail_count; f++) aim_branch(&e, fail_jumps[f], e.length);
+        }
+        if (!e.failed) {
+            char who[EDIT_MAX_NAME + 16];
+            snprintf(who, sizeof(who), "%s/%d", function->name, function->param_count);
+            int64_t name_address = rt_intern_string(rt, who);
+            load_constant(&e, ARM64_X0, (uint64_t)(uintptr_t)rt, "runtime");
+            load_constant(&e, ARM64_X1, (uint64_t)name_address, who);
+            load_constant(&e, ARM64_X2, (uint64_t)(function->clause_count ? function->clauses[0].body->line : 0), "line");
+            call_address(&e, (void *)(uintptr_t)rt_builtin_no_match_error, "rt_builtin_no_match_error");
+            emit_epilogue(&e);
+        }
+    }
+
+    bool ok = false;
+    uint8_t *code = NULL;
+    size_t code_length = 0;
+    InsnInfo *insns = NULL;
+    size_t insn_count = 0;
+    if (!e.failed) ok = finalize_to_arena(rt, &e, frame_index, &code, &code_length, &insns, &insn_count, error, error_size);
+    free_emitter(&e);
+    if (!ok) return false;
+
+    if (cell->code) {
+        /* the old code's @attribute sites will never be read again: stop patching them */
+        rt_forget_attr_sites(rt, arena_writable(&rt->code, cell->code), cell->code_length);
+        previous_out->version = cell->version;
+        previous_out->code = cell->code;
+        previous_out->code_length = cell->code_length;
+        previous_out->insns = cell->insns;
+        previous_out->insn_count = cell->insn_count;
+    } else {
+        free(cell->insns);
+    }
+
+    cell->insns = insns;
+    cell->insn_count = insn_count;
+    cell->insn_capacity = insn_count;
+    cell->patch_count = 0;
+    cell->raw_patched = false;
+    cell->is_cell = function->is_cell;
+    cell->code = code;
+    cell->code_length = code_length;
+    cell->version++;
+
+    codegen_patch_trampoline(rt, cell, code);
+    return true;
+}
+
+bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
+                           InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
+    Emitter e;
+    memset(&e, 0, sizeof(e));
+    e.rt = rt;
+    e.error = error;
+    e.error_size = error_size;
+    e.top_level = true;
+    size_t variables_before = rt->variable_count;
+
+    size_t frame_index = emit_prologue(&e);
+    emit_expr(&e, body, false);
+    if (!e.failed && !block_ends_with_return(body)) emit_epilogue(&e);
+
+    bool ok = false;
+    if (!e.failed) ok = finalize_to_arena(rt, &e, frame_index, code_out, length_out, insns_out, insn_count_out, error, error_size);
+    free_emitter(&e);
+    /* code that never runs must not leave new variables behind */
+    if (!ok) rt_drop_variables_after(rt, variables_before);
+    return ok;
+}
+
+/* Raw byte patches (patch_hex, patch_bit): the same as in codegen.c, nothing in it is x86.
+ * arena_write_end tells the CPU the code changed. */
+bool codegen_patch_bytes(
+    Runtime *rt,
+    CodeCell *cell,
+    size_t offset,
+    const uint8_t *bytes,
+    size_t count,
+    const char *note,
+    char *error,
+    size_t error_size
+) {
+    if (!cell || !cell->code) {
+        snprintf(error, error_size, "function has no machine code");
+        return false;
+    }
+    if (offset + count > cell->code_length) {
+        snprintf(error, error_size, "patch at byte %zu (+%zu) is outside %s/%d (%zu bytes)",
+                 offset, count, cell->name, cell->arity, cell->code_length);
+        return false;
+    }
+
+    /* Warnings, never refusals: edit lets you break things on purpose. */
+    for (size_t i = 0; i < cell->insn_count; i++) {
+        const InsnInfo *insn = &cell->insns[i];
+        if (offset < insn->offset + insn->length && offset + count > insn->offset) {
+            if (insn->is_prologue) {
+                fprintf(stderr, "edit: warning: raw patch at +0x%zx changes the setup code of %s/%d (%s)\n",
+                        offset, cell->name, cell->arity, insn->nasm);
+            } else if (insn->is_epilogue) {
+                fprintf(stderr, "edit: warning: raw patch at +0x%zx changes the exit code of %s/%d (%s)\n",
+                        offset, cell->name, cell->arity, insn->nasm);
+            }
+        }
+    }
+
+    /* Before the first raw patch, keep the clean version so revert(:f) can go back. */
+    if (!cell->raw_patched) {
+        uint8_t *backup = NULL, *backup_writable = NULL;
+        if (arena_take(rt, &rt->code, cell->code_length, &backup, &backup_writable)) {
+            arena_write_begin(rt, &rt->code, backup, cell->code_length);
+            memcpy(backup_writable, cell->code, cell->code_length);
+            arena_write_end(rt, &rt->code, backup, cell->code_length);
+            InsnInfo *insns_copy = NULL;
+            if (cell->insn_count > 0) {
+                insns_copy = malloc(cell->insn_count * sizeof(InsnInfo));
+                if (!insns_copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+                memcpy(insns_copy, cell->insns, cell->insn_count * sizeof(InsnInfo));
+            }
+            rt_push_history(cell, (CodeVersion){
+                .version = cell->version,
+                .ast = fndef_clone(cell->ast),
+                .code = backup,
+                .code_length = cell->code_length,
+                .insns = insns_copy,
+                .insn_count = cell->insn_count
+            });
+        }
+    }
+
+    uint8_t *writable = arena_writable(&rt->code, cell->code);
+    if (!writable) {
+        snprintf(error, error_size, "cannot find the writable mapping of %s/%d", cell->name, cell->arity);
+        return false;
+    }
+    arena_write_begin(rt, &rt->code, cell->code + offset, count);
+    for (size_t i = 0; i < count; i++) {
+        uint8_t old_byte = writable[offset + i];
+        writable[offset + i] = bytes[i];
+
+        if (cell->patch_count == cell->patch_capacity) {
+            size_t next = cell->patch_capacity ? cell->patch_capacity * 2 : 8;
+            cell->patches = realloc(cell->patches, next * sizeof(RawPatch));
+            if (!cell->patches) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+            cell->patch_capacity = next;
+        }
+        RawPatch *raw_patch = &cell->patches[cell->patch_count++];
+        raw_patch->offset = offset + i;
+        raw_patch->old_byte = old_byte;
+        raw_patch->new_byte = bytes[i];
+        snprintf(raw_patch->note, sizeof(raw_patch->note), "%s", note ? note : "raw");
+    }
+    arena_write_end(rt, &rt->code, cell->code + offset, count);
+
+    cell->raw_patched = true;
+    cell->version++;
+    return true;
+}

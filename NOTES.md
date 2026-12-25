@@ -53,6 +53,21 @@ I think Edit's best use is reverse engineering and hardware work: reading binary
 - Who enforces what: the kernel enforces everything (Landlock and seccomp). The supervisor can only refuse more, never allow more. If it dies, every watched call fails. It can trust what it reads from the child's memory only because the child can't start threads or processes, so nothing can change those bytes while the child waits.
 - What `check` can't see: code compiled from text at runtime (`rewrite`), and what raw stores or raw system calls do. `run` is the real test.
 
+## 2026-12-24: ARM64 (Raspberry Pi and Android)
+
+I want Edit to run on the device itself, not only on my laptop talking to it. A Raspberry Pi with the 64-bit OS and an Android phone are the same machine to Edit (Linux on ARM64), so one backend covers both.
+
+- **ARM has its own files:** `src/arm64.h` (instruction encoders, each checked against `llvm-mc`) and `src/arm64.c` (the emitter: the same six `codegen_*` functions as `codegen.c`). The Makefile builds one or the other by `uname -m`. The builtin table moved out of `codegen.c` into `src/builtins.c` / `builtins.h` so both emitters share it. Everything else changed only inside `#if defined(__aarch64__)` blocks: the crash handler reads ARM's `pc`, `sp` and `x29`, the "called from" scan looks for `blr x16` instead of `call r10`, `system_call` uses `svc #0`, and the banner says which machine it is. x86-64 builds exactly as before.
+- **Numbers in a pool:** every ARM64 instruction is 4 bytes, so a 64-bit number can't sit inside one the way `mov rax, 10` holds it. Each function keeps its numbers in 8-byte slots after its code and loads each with one `ldr`. That keeps the Mel idea: `10` is still `0a 00 00 00 00 00 00 00` in the machine code, and patching it changes the number. `@attributes` are those slots; `@name = value` rewrites them. Calls load their target from the pool too (`ldr x16, =target; blr x16`).
+- **Same registers, new names:** `x0` is the result (`rax`), `x1` the second value (`rcx`), arguments go in `x0`–`x5` (six again), `x29`/`x30` are the frame pointer and return address.
+- **Division by zero:** ARM's `sdiv` quietly answers 0, so Edit checks first and raises the same signal x86-64 gives (`SIGFPE`), from inside the function, so the error names the right function and line.
+- **The caches:** ARM keeps separate caches for code and data. After any change to code (`once`, `@name =`, `patch_hex`, a rewrite) the CPU is told to drop the old bytes, or it could keep running them.
+- **Android:** the Android C library only declares `memfd_create` from Android 11, so on Android Edit asks the kernel for it directly. Termux needs no root; without root, device files are off limits and Android's app filter refuses some system calls.
+- **How I tested it:** cross-compiled with `clang --target=aarch64-linux-gnu` and ran under `qemu-aarch64` on my laptop: all 46 tests pass (and with UBSan), all the examples run, 1,000,000 tail calls run in constant stack, and frames bigger than 4 KB work. The x86-64 build still passes 46 + 43 (and under ASan/UBSan).
+- **On a real phone:** a Samsung Galaxy (SM-S166V, Android 16) in Termux, no root: it builds with `-Werror`, all 46 tests pass, and a cache check that rewrites one instruction 20,000 times (`add` and `sub`, back and forth) got every answer right, so the CPU really does drop the old code. Android doesn't let apps read `/bin/ls`, so `06_elf_header.edit` reads `edit_lang` itself (`/proc/self/exe`) there.
+- **My Raspberry Pi can't run it:** it's a Pi 2 Model B V1.1, a 32-bit Cortex-A7. A Pi 2 V1.2, Pi 3, Zero 2 W, Pi 4 or Pi 5 with the 64-bit OS should work.
+- **Still x86-64 only:** `edit_sandbox` (its seccomp filter and system call list are x86-64's), and the x86 Mel example `04_mel_patch.edit` (the ARM64 one is `04_mel_patch_arm64.edit`).
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

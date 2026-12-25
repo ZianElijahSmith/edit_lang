@@ -1,0 +1,130 @@
+/* The builtin table: every name edit compiles to a call (or to one instruction),
+ * shared by every machine code backend (codegen.c for x86-64, arm64.c for ARM64). */
+#include "edit.h"
+#include "builtins.h"
+
+#include <string.h>
+
+/* ---------- Builtins (every name follows the six-letter rule) ---------- */
+
+#define BUILTIN(name, arity, pass_rt, function) { name, arity, pass_rt, (AnyFunction)function, #function }
+
+static const Builtin BUILTINS[] = {
+    BUILTIN("print",             1, false, rt_builtin_print),
+    BUILTIN("print_hex",         1, false, rt_builtin_print_hex),
+    BUILTIN("print_string",      1, false, rt_builtin_print_string),
+    BUILTIN("write_string",      1, false, rt_builtin_write_string),
+    BUILTIN("string_length",     1, false, rt_builtin_string_length),
+    BUILTIN("string_concat",     2, false, rt_builtin_string_concat),
+    BUILTIN("string_equal",      2, false, rt_builtin_string_equal),
+    BUILTIN("string_byte",       2, false, rt_builtin_string_byte),
+    BUILTIN("string_slice",      3, false, rt_builtin_string_slice),
+    BUILTIN("string_contains",   2, false, rt_builtin_string_contains),
+    BUILTIN("integer_to_string", 1, false, rt_builtin_integer_to_string),
+    BUILTIN("hex_to_string",     1, false, rt_builtin_hex_to_string),
+    BUILTIN("string_to_integer", 1, false, rt_builtin_string_to_integer),
+    BUILTIN("allocate",          1, false, rt_builtin_allocate),
+    BUILTIN("free",              1, false, rt_builtin_free),
+    BUILTIN("system_call",       6, false, rt_builtin_system_call),
+    BUILTIN("open",              2, true,  rt_builtin_open),
+    BUILTIN("read",              3, false, rt_builtin_read),
+    BUILTIN("write",             3, false, rt_builtin_write),
+    BUILTIN("close",             1, false, rt_builtin_close),
+    BUILTIN("seek",              3, true,  rt_builtin_seek),
+    BUILTIN("ioctl",             3, false, rt_builtin_ioctl),
+    BUILTIN("file_size",         1, false, rt_builtin_file_size),
+    BUILTIN("read_file",         1, false, rt_builtin_read_file),
+    BUILTIN("write_file",        3, false, rt_builtin_write_file),
+    BUILTIN("map_file",          3, false, rt_builtin_map_file),
+    BUILTIN("unmap",             2, false, rt_builtin_unmap),
+    BUILTIN("error_text",        1, false, rt_builtin_error_text),
+    BUILTIN("bits",              3, false, rt_builtin_bits),
+    BUILTIN("hex_dump",          2, false, rt_builtin_hex_dump),
+    BUILTIN("tcp_listen",        2, false, rt_builtin_tcp_listen),
+    BUILTIN("tcp_accept",        1, false, rt_builtin_tcp_accept),
+    BUILTIN("tcp_connect",       2, false, rt_builtin_tcp_connect),
+    BUILTIN("tcp_send",          2, false, rt_builtin_tcp_send),
+    BUILTIN("tcp_recv",          2, false, rt_builtin_tcp_recv),
+    BUILTIN("tcp_close",         1, false, rt_builtin_tcp_close),
+    BUILTIN("inspect_ast",       1, true,  rt_builtin_inspect_ast),
+    BUILTIN("inspect_asm",       1, true,  rt_builtin_inspect_asm),
+    BUILTIN("inspect_hex",       1, true,  rt_builtin_inspect_hex),
+    BUILTIN("inspect_binary",    1, true,  rt_builtin_inspect_binary),
+    BUILTIN("inspect_all",       1, true,  rt_builtin_inspect_all),
+    BUILTIN("source",            1, true,  rt_builtin_source),
+    BUILTIN("rewrite",           1, true,  rt_builtin_rewrite),
+    BUILTIN("rename",            3, true,  rt_builtin_rename),
+    BUILTIN("versions",          1, true,  rt_builtin_versions),
+    BUILTIN("revert",            1, true,  rt_builtin_revert),
+    BUILTIN("code_length",       1, true,  rt_builtin_code_length),
+    BUILTIN("code_address",      1, true,  rt_builtin_code_address),
+    BUILTIN("read_byte",         2, true,  rt_builtin_read_byte),
+    BUILTIN("peek",              2, true,  rt_builtin_read_byte),
+    BUILTIN("patch_bit",         4, true,  rt_builtin_patch_bit),
+    BUILTIN("snapshot",          1, true,  rt_builtin_snapshot),
+};
+
+/* Old short names: edit writes out every word of 6 letters or fewer. */
+static const struct { const char *short_name; const char *full_name; } SHORT_NAMES[] = {
+    { "puts",        "print_string (text) or print (a number)" },
+    { "to_string",   "integer_to_string (a word has no type to guess from)" },
+    { "write_str",   "write_string" },
+    { "str_len",     "string_length" },
+    { "str_length",  "string_length" },
+    { "str_concat",  "string_concat" },
+    { "str_eq",      "string_equal" },
+    { "str_byte",    "string_byte" },
+    { "str_slice",   "string_slice" },
+    { "str_contains","string_contains" },
+    { "int_to_str",  "integer_to_string" },
+    { "hex_to_str",  "hex_to_string" },
+    { "str_to_int",  "string_to_integer" },
+    { "inspect_bin", "inspect_binary" },
+    { "code_len",    "code_length" },
+    { "alloc",       "allocate" },
+};
+
+const char *codegen_full_name(const char *short_name) {
+    for (size_t i = 0; i < sizeof(SHORT_NAMES) / sizeof(SHORT_NAMES[0]); i++) {
+        if (strcmp(short_name, SHORT_NAMES[i].short_name) == 0) return SHORT_NAMES[i].full_name;
+    }
+    return NULL;
+}
+
+const Builtin *find_builtin(const char *name) {
+    for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) {
+        if (strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
+    }
+    return NULL;
+}
+
+bool is_patch_name(const char *name) {
+    return strcmp(name, "patch_byte") == 0 || strcmp(name, "patch_hex") == 0 || strcmp(name, "poke") == 0;
+}
+
+static const MemoryAccess MEMORY_ACCESS[] = {
+    { "load_byte",  true,  1 }, { "store_byte",  false, 1 },
+    { "load_16",    true,  2 }, { "store_16",    false, 2 },
+    { "load_32",    true,  4 }, { "store_32",    false, 4 },
+    { "load_word",  true,  8 }, { "store_word",  false, 8 },
+};
+
+const MemoryAccess *find_memory_access(const char *name) {
+    for (size_t i = 0; i < sizeof(MEMORY_ACCESS) / sizeof(MEMORY_ACCESS[0]); i++) {
+        if (strcmp(name, MEMORY_ACCESS[i].name) == 0) return &MEMORY_ACCESS[i];
+    }
+    return NULL;
+}
+
+bool is_memory_name(const char *name) {
+    return find_memory_access(name) != NULL;
+}
+
+/* byte_swap* turn big-endian numbers into the CPU's little-endian order (and back). */
+bool is_byte_swap_name(const char *name) {
+    return strcmp(name, "byte_swap") == 0 || strcmp(name, "byte_swap_32") == 0 || strcmp(name, "byte_swap_16") == 0;
+}
+
+bool is_builtin_name(const char *name) {
+    return find_builtin(name) || is_patch_name(name) || is_memory_name(name) || is_byte_swap_name(name);
+}

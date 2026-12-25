@@ -1,39 +1,76 @@
-# Edit (`edit_lang`)
+# Edit_lang
+## In Experimental phase
+## Currently works on Linux x86-64 and ARM64 (tested on an Android phone in Termux)
 
 Inspired by Mel Kaye, who wrote self-rewriting programs in raw hexadecimal on the LGP-30, **Edit** is a self-rewriting programming language built around raw 64-bit machine words.
 
-Edit uses Elixir-like syntax and compiles straight to native x86-64 machine code — no bytecode interpreter, no hidden type tags, and no guessing what a word means. You can rewrite functions at the language level while they run, or read and patch your own live machine code byte by byte and bit by bit.
+Edit uses Elixir like syntax and compiles straight to native machine code (x86-64, or ARM64 on a Raspberry Pi or an Android phone), no bytecode interpreter, no hidden type tags, and no guessing what a word means. You can rewrite functions at the language level while they run, or read and patch your own live machine code byte by byte and bit by bit.
 
 Edit is the bare-metal sibling to **Alter**:
 - **Alter** uses 63-bit tagged values, built-in lists/tuples, and its own `def`/`cell`/`$` syntax.
 - **Edit** uses raw 64-bit words and Elixir-like syntax, keeping a 1-to-1 match between the numbers you write and the bytes sitting in x86-64 memory.
 
-Neither approach is "better" — they make different trade-offs for different kinds of work.
+Neither approach is "better", they make different trade-offs for different kinds of work.
+
+## What Edit_lang is useful for
+
+Because every value is a raw word, a byte Edit reads is exactly that byte.
+There's no translation layer between your program and the data. 
+That makes Edit a good fit for:
+
+- **Reverse engineering and binary formats:** Open a firmware dump, an executable, or an unknown file format, map it into memory with `map_file`, and walk its structures at the prompt with `load_16`, `load_32`, `load_word`, `byte_swap` and `hex_dump`. Once you've worked out a structure, script it in a `.edit` file. [06_elf_header.edit](06_elf_header.edit) reads the ELF header and section table of `/bin/ls` this way and matches `readelf` field for field.
+
+- **Hardware development from a Linux machine:** Linux exposes hardware as device files: serial adapters (`/dev/ttyUSB0`), SPI (`/dev/spidev*`), I2C (`/dev/i2c-*`), GPIO, and UIO devices. Edit can `open` them, `read` and `write` them, send `ioctl` control requests, and `map_file` device memory, so you can poke a register, read it back, and try again instantly, the way machine-code monitors and Forth were used for hardware bring-up. Debug probes are reachable too, through OpenOCD's TCP port and Edit's `tcp_*` builtins.
+
+- **Learning and experimenting with machine code:** See how each line compiles (`inspect_asm`, `inspect_hex`, `inspect_binary`), patch instructions by hand (`patch_hex`, `patch_bit`), and explore self-modifying code, hot-patching and JIT techniques.
+
+- **Looking at code you don't trust yet:** `edit_sandbox` (below) reads Edit code without running it, or runs Edit code or raw x86-64 machine code (for example, bytes cut out of a firmware image) inside a kernel-enforced sandbox and reports everything it tried to do.
+
+Limits to know about:
+- Edit runs on Linux on x86-64 and ARM64. On a Raspberry Pi or an Android phone it runs on the device itself; on a microcontroller, it's still the tool on your PC talking to the device.
+- `edit_lang` itself has no sandbox: code it runs can do anything you can. Run code you don't trust through `edit_sandbox` instead.
+
+Edit_lang's sandbox needs more auditing and testing.
 
 ## Build and run
 
-Needs `gcc` on Linux x86-64, nothing else. The binary is named `edit_lang` because Debian already ships a system `/usr/bin/edit` command.
+Needs `gcc` (or `clang`) on Linux x86-64 or ARM64, nothing else. The binary is named `edit_lang` because Debian already ships a system `/usr/bin/edit` command.
 
 ```sh
-make                         # build ./edit_lang
-make test                    # run the test suite
+make                         # build ./edit_lang and sandbox/edit_sandbox
+make test                    # run both test suites
 ./edit_lang 01_words.edit    # run a file
 ./edit_lang                  # interactive JIT prompt (:help lists all commands)
 ./edit_lang -e 'print(6 * 7)'
 ```
 
+## Running on ARM64 (Raspberry Pi, Android)
+
+The same `make` builds an ARM64 `edit_lang` on an ARM64 machine: the Makefile picks the backend by `uname -m` (`src/codegen.c` for x86-64, `src/arm64.c` for ARM64). The language is the same, and so are the test results; the machine code is ARM's.
+
+- **Raspberry Pi:** needs the 64-bit Raspberry Pi OS (`uname -m` says `aarch64`; the 32-bit one says `armv7l`, and `make` says so). `sudo apt install gcc make`, then `make && make test`.
+- **Android phone, no root:** install Termux, then `pkg install clang make` and `make && make test`. Without root, Edit still runs, rewrites itself and reads its own files; it can't open hardware device files, and Android's app filter refuses some system calls.
+- **Numbers live in a pool:** every ARM64 instruction is 4 bytes, so a 64-bit number doesn't fit inside one. Each function keeps its numbers in 8-byte slots after its code and loads each with one instruction (`ldr x0, =10`). The bytes are still the numbers: `10` is `0a 00 00 00 00 00 00 00` in the code, `@attributes` live in those slots, and `04_mel_patch_arm64.edit` patches one.
+- **Division by zero** stops with the same error as on x86-64 (ARM's divide instruction would quietly answer 0).
+- **System call numbers are the machine's own:** `getpid` is `39` on x86-64 and `172` on ARM64.
+- `edit_sandbox` is x86-64 only for now; `make` skips it on ARM64.
+
 ## Raw 64-bit words only
 
 Every value in a CPU register is one untagged 64-bit word:
 
-- **Numbers:** `10` is literally the byte `0x0a` in machine code (`48 c7 c0 0a 00 00 00`), and every bit belongs to the number itself. Arithmetic wraps around just like the CPU: `9223372036854775807 + 1` wraps to `-9223372036854775808`.
+- **Numbers:** `10` is literally the byte `0x0a` in machine code (`48 c7 c0 0a 00 00 00`), and every bit belongs to the number itself. 
+   Arithmetic wraps around just like the CPU: `9223372036854775807 + 1` wraps to `-9223372036854775808`.
+   
 - **`true`, `false`, and `nil`:** Simply the words `1`, `0`, and `0`.
+
 - **Strings:** A string is just the memory address of its null-terminated bytes.
   - `print(s)` prints the raw address; `print_string(s)` prints the text.
   - `==` compares raw words, so two identical strings at different addresses aren't `==`. Use `string_equal(a, b)` to compare text.
+  
 - **Atoms:** An atom like `:ok` is an interned address (one unique address per name), so `==` works directly on atoms.
 - **String interpolation:** `"#{x}"` formats the word `x` as a decimal integer.
-- **Lists and tuples:** None are built in — you build them yourself out of raw memory blocks. See [02_lists_by_hand.edit](02_lists_by_hand.edit) and [03_tuples_by_hand.edit](03_tuples_by_hand.edit) for working examples.
+- **Lists and tuples:** None are built in, you build them yourself out of raw memory blocks. See [02_lists_by_hand.edit](02_lists_by_hand.edit) and [03_tuples_by_hand.edit](03_tuples_by_hand.edit) for working examples.
 
 Nothing behind the scenes tries to guess what a word represents. If a program mixes types, it tags or tracks them explicitly itself (shown in [03_tuples_by_hand.edit](03_tuples_by_hand.edit)).
 
@@ -56,6 +93,8 @@ cond do
 end
 while i < 10 do ... end
 20 |> fact |> print
+x >> 4                                   # shift right, keeping the sign bit (sar)
+x >>> 4                                  # shift right, filling with zeros (shr)
 
 alter price(x) do x + unquote(fee) end   # live AST rewrite; unquote bakes a runtime value in
 @limit = 10                              # value lives directly inside x86-64 instructions
@@ -75,13 +114,59 @@ once do ... end                          # runs once, then patches its own jump 
 | Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)` |
 | Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close` |
 
-Memory primitives compile inline to single x86-64 instructions — for example, `load_word(addr)` emits `mov rax, [rax]` and `load_32(addr)` emits `mov eax, [rax]`. Smaller loads fill the rest of the word with zeros. `byte_swap` is one `bswap` instruction, for reading big-endian numbers (network packets, many file formats and chips).
+Memory primitives compile inline to single x86-64 instructions, for example, `load_word(addr)` emits `mov rax, [rax]` and `load_32(addr)` emits `mov eax, [rax]`. Smaller loads fill the rest of the word with zeros. `byte_swap` is one `bswap` instruction, for reading big-endian numbers (network packets, many file formats and chips).
 
 File and device builtins return a word like the kernel does: a failure is a negative error code (`-2` is "no such file"), and `error_text(code)` says what it means. `read_file` and `map_file` return an address, so they stop with an error instead. `map_file` maps the bytes straight into memory and shared, so a store changes the file or the device; length `0` means "to the end of the file". `system_call` reaches any Linux system call that takes up to five arguments.
 
 Strings allocated at runtime (by `<>`, `integer_to_string`, `source`, etc.) are owned by your program: free them with `free(s)` when you're done, or let the OS reclaim them on exit.
 
 **The six-letter rule:** Words of 6 letters or fewer are written out in full (`string_length` instead of `str_len`, `print_string` instead of `puts`, `offset` instead of `off`). Old short names raise a clear error telling you the full name.
+
+## Working with binary data, files and devices
+
+Reading the start of `/bin/ls` at the prompt:
+
+```elixir
+file = map_file("/bin/ls", 0, 0)          # the whole file, mapped into memory (read-only here)
+hex_dump(file, 16)                        # 00000000: 7f45 4c46 0201 0100 0000 0000 0000 0000  .ELF............
+print_hex(load_32(file))                  # 0x464c457f: the magic number, read little-endian
+print_hex(byte_swap_32(load_32(file)))    # 0x7f454c46: the same 4 bytes, read big-endian
+print(load_16(file + 18))                 # 62: the machine (0x3e is x86-64)
+print_hex(load_word(file + 24))           # the entry point
+unmap(file, file_size("/bin/ls"))
+```
+
+Errors come back as negative numbers, the way the kernel reports them:
+
+```elixir
+code = open("/no/such/file", :read)
+print(code)                               # -2
+print_string(error_text(code))            # No such file or directory
+```
+
+What each new builtin does:
+
+| Builtin | What it does |
+|---|---|
+| `load_16(address)`, `load_32(address)` | Read 2 or 4 bytes; the rest of the word is zero. One instruction each. |
+| `store_16(address, value)`, `store_32(address, value)` | Write the low 2 or 4 bytes of `value`; the bytes around them are left alone. |
+| `byte_swap(value)` | Reverse all 8 bytes (`bswap`): big-endian ↔ little-endian. |
+| `byte_swap_32(value)`, `byte_swap_16(value)` | Reverse the low 4 or 2 bytes; the rest of the word is zero. |
+| `bits(value, start, count)` | `count` bits of `value` starting at bit `start`, as an unsigned number: `bits(0xabcd, 4, 8)` is `0xbc` (188). |
+| `x >>> n` | Shift right, filling with zeros (`shr`); `>>` keeps the sign bit (`sar`): `-256 >> 4` is `-16`, `-256 >>> 60` is `15`. |
+| `hex_dump(address, length)` | Print bytes like `xxd`: offset, hex, and the printable ones as text. |
+| `open(path, mode)` | Open a file or device; gives a file descriptor. `mode` is `:read`, `:write` (create or empty it), `:append`, `:read_write`, or a raw number of `O_*` flags. |
+| `read(fd, address, length)`, `write(fd, address, length)` | Move bytes between an open file and memory; gives how many bytes moved. |
+| `seek(fd, offset, from)` | Move in an open file; `from` is `:start`, `:current` or `:end`. Gives the new position. |
+| `close(fd)` | Close a file descriptor. |
+| `ioctl(fd, request, argument)` | Send a device a control request (for example, choosing the address of a chip on an I2C bus). |
+| `file_size(path)` | A file's size in bytes. |
+| `read_file(path)` | The whole file in new memory, with one extra `0` byte at the end so text works with `print_string`. `free` it when done. |
+| `write_file(path, address, length)` | Create or replace a file with `length` bytes from memory. |
+| `map_file(path, offset, length)` | Map a file or device into memory, shared: a store changes the file or device. Read-only if you can't write the file. `length` `0` means "to the end of the file". |
+| `unmap(address, length)` | Let go of a mapping. |
+| `error_text(code)` | What a negative result means, as new text. |
+| `system_call(number, a, b, c, d, e)` | Any Linux system call with up to five arguments, by number: `system_call(39, 0, 0, 0, 0, 0)` is `getpid` on x86-64 (`172` on ARM64). Gives the kernel's answer (negative on failure). |
 
 ## edit_sandbox: run code you don't trust yet
 
@@ -126,6 +211,7 @@ If a raw hex or bit patch breaks an instruction, the signal handler catches it, 
 | `02_lists_by_hand.edit` | Linked lists built from two-word memory cells (`cons`, `head`, `tail`, `reverse`, `free`) |
 | `03_tuples_by_hand.edit` | Counted-block tuples and manual value tagging in memory |
 | `04_mel_patch.edit` | Scanning `x + 10` for literal `0x0a`, hex-patching, flipping bit 0, and reverting |
+| `04_mel_patch_arm64.edit` | The same on ARM64, where the `0a` sits in the function's number pool |
 | `05_self_rewrite.edit` | High-level `alter`/`unquote`, `@attributes` inside code, `once`, and `revert` |
 | `06_elf_header.edit` | Maps `/bin/ls` and reads its ELF header and section table by hand (`map_file`, `load_16`/`load_32`, `hex_dump`); compare with `readelf -h -S -W /bin/ls` |
 
@@ -137,10 +223,10 @@ If a raw hex or bit patch breaks an instruction, the signal handler catches it, 
 | `src/syntax_elixir.c` | Lexer, parser, and pretty-printer for Edit's Elixir-like syntax |
 | `src/ast.c` | AST helpers (cloning, freeing, `unquote`, `rename`) |
 | `src/codegen.c` | Direct x86-64 emitter, inline memory ops, raw hex/bit patching |
+| `src/arm64.c`, `src/arm64.h` | The ARM64 emitter (the same functions as `codegen.c`) and its instruction encoders |
+| `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/main.c` | CLI and interactive JIT REPL |
 | `tests/run_tests.sh` | Test suite (`make test` runs it and the sandbox's) |
 | `sandbox/` | `edit_sandbox`: `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `NOTES.md` | Design notes, benchmarks, and open questions |
-
-Currently targets Linux x86-64.

@@ -16,6 +16,15 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#if defined(__ANDROID__)
+/* Android's C library (bionic) only declares memfd_create from Android 11 (API 30), but
+ * the kernel has had it since Android 8: ask the kernel directly. (Termux builds for API 24.) */
+#include <linux/memfd.h>
+#include <sys/syscall.h>
+static int android_memfd_create(const char *name, unsigned int flags) { return (int)syscall(__NR_memfd_create, name, flags); }
+#define memfd_create android_memfd_create
+#endif
+
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
@@ -44,7 +53,11 @@ static const char *signal_reason(int signal_number) {
     switch (signal_number) {
         case SIGINT:  return "interrupted (Ctrl+C)";
         case SIGILL:  return "illegal instruction (the CPU hit bytes that are not an instruction)";
+#if defined(__aarch64__)
+        case SIGTRAP: return "breakpoint trap (brk)";
+#else
         case SIGTRAP: return "breakpoint trap (int3 / 0xcc)";
+#endif
         case SIGBUS:  return "bus error";
         case SIGFPE:  return "arithmetic fault (division by zero, or the smallest integer divided by -1)";
         case SIGSEGV: return "segmentation fault (a word was used as an address that is not readable or writable)";
@@ -61,9 +74,15 @@ static void edit_signal_handler(int signal_number, siginfo_t *info, void *contex
     }
     ucontext_t *user_context = (ucontext_t *)context;
     g_crash_signal = signal_number;
+#if defined(__aarch64__)
+    g_crash_rip = (uintptr_t)user_context->uc_mcontext.pc;        /* ARM64: pc, sp, and the frame pointer x29 */
+    g_crash_rsp = (uintptr_t)user_context->uc_mcontext.sp;
+    g_crash_rbp = (uintptr_t)user_context->uc_mcontext.regs[29];
+#else
     g_crash_rip = (uintptr_t)user_context->uc_mcontext.gregs[REG_RIP];
     g_crash_rsp = (uintptr_t)user_context->uc_mcontext.gregs[REG_RSP];
     g_crash_rbp = (uintptr_t)user_context->uc_mcontext.gregs[REG_RBP];
+#endif
     /* This handler runs on the alternate stack, so the crashed stack is still intact: copy it.
      * Not for a stack overflow (over 1 MB deep): rsp may point into the guard page there. */
     g_crash_stack_base = g_crash_rsp & ~(uintptr_t)7;
@@ -193,8 +212,14 @@ static bool describe_from_stack_scan(Runtime *rt, char *buffer, size_t size) {
         uintptr_t value = 0;
         memcpy(&value, g_crash_stack + offset, 8);
         if (value < 3 || !describe_code_address(rt, value - 1, buffer, size)) continue;
+#if defined(__aarch64__)
+        uint32_t call;   /* ARM64: edit calls with blr x16 (d63f0200) */
+        memcpy(&call, (const void *)(value - 4), sizeof(call));
+        if (call == 0xd63f0200u) return true;
+#else
         const uint8_t *call = (const uint8_t *)(value - 3);
         if (call[0] == 0x41 && call[1] == 0xff && call[2] == 0xd2) return true;
+#endif
     }
     return false;
 }
@@ -820,6 +845,21 @@ int64_t rt_builtin_free(int64_t address) {
 /* system_call(number, a, b, c, d, e): the raw Linux system call. The kernel takes its
  * arguments in rdi, rsi, rdx, r10, r8 (and r9), and returns -errno on failure. */
 int64_t rt_builtin_system_call(int64_t number, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) {
+#if defined(__aarch64__)
+    /* ARM64: the number goes in x8, the arguments in x0..x4, and svc #0 calls the kernel.
+     * The numbers differ from x86-64's (getpid is 172 here, 39 there). */
+    register int64_t call_number __asm__("x8") = number;
+    register int64_t first __asm__("x0") = a;
+    register int64_t second __asm__("x1") = b;
+    register int64_t third __asm__("x2") = c;
+    register int64_t fourth __asm__("x3") = d;
+    register int64_t fifth __asm__("x4") = e;
+    __asm__ volatile ("svc #0"
+                      : "+r"(first)
+                      : "r"(call_number), "r"(second), "r"(third), "r"(fourth), "r"(fifth)
+                      : "memory");
+    return first;
+#else
     register int64_t fourth __asm__("r10") = d;
     register int64_t fifth __asm__("r8") = e;
     int64_t result;
@@ -828,6 +868,7 @@ int64_t rt_builtin_system_call(int64_t number, int64_t a, int64_t b, int64_t c, 
                       : "a"(number), "D"(a), "S"(b), "d"(c), "r"(fourth), "r"(fifth)
                       : "rcx", "r11", "memory");
     return result;
+#endif
 }
 
 static bool word_is_atom(Runtime *rt, int64_t word, const char *name) {
@@ -1107,7 +1148,7 @@ int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
 int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
     CodeCell *cell = need_cell(rt, name, true);
     if (!cell) return 0;
-    printf("--- x86-64 [%s/%d v%llu, %zu bytes @ %p, trampoline @ %p%s] ---\n",
+    printf("--- " EDIT_MACHINE_NAME " [%s/%d v%llu, %zu bytes @ %p, trampoline @ %p%s] ---\n",
            cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length,
            (void *)cell->code, (void *)cell->trampoline,
            cell->raw_patched ? ", raw-patched" : "");
@@ -1299,7 +1340,7 @@ int64_t rt_builtin_snapshot(Runtime *rt, const char *path) {
     if (!file) { perror("edit: snapshot"); return 0; }
     fprintf(file, "# edit snapshot: the program as it is right now\n\n");
     if (rt->attr_count > 0) {
-        fprintf(file, "# @attributes (each value lives inside x86-64 instructions):\n");
+        fprintf(file, "# @attributes (each value lives inside " EDIT_MACHINE_NAME " instructions):\n");
         for (int i = 0; i < rt->attr_count; i++) {
             fprintf(file, "@%s = %lld\n", rt->attrs[i]->name, (long long)rt->attrs[i]->table[1]);
         }
@@ -1308,7 +1349,7 @@ int64_t rt_builtin_snapshot(Runtime *rt, const char *path) {
     for (int i = 0; i < rt->cell_count; i++) {
         CodeCell *cell = rt->cells[i];
         if (!cell->ast) continue;
-        fprintf(file, "# %s/%d (version %llu, %zu bytes of x86-64)\n",
+        fprintf(file, "# %s/%d (version %llu, %zu bytes of " EDIT_MACHINE_NAME ")\n",
                 cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length);
         rt->syntax->print_fndef(file, cell->ast);
         fputc('\n', file);

@@ -30,7 +30,7 @@ static bool eval_source_chunk(Runtime *rt, const char *source, int64_t *value_ou
 }
 
 static void print_help(void) {
-    printf("edit: raw 64-bit words, Elixir-like syntax, x86-64 machine code you can rewrite\n"
+    printf("edit: raw 64-bit words, Elixir-like syntax, " EDIT_MACHINE_NAME " machine code you can rewrite\n"
            "  def add(x, y), do: x + y                every value is one 64-bit word\n"
            "  alter add(x, y) do x - y end            replace a function while it runs\n"
            "  alter scale(x) do x * unquote(factor) end   bake a value into the new code\n"
@@ -124,7 +124,7 @@ static bool handle_prompt_command(Runtime *rt, const char *line, bool *should_qu
 static int run_prompt(Runtime *rt) {
     bool interactive = isatty(STDIN_FILENO) != 0;
     if (interactive) {
-        printf("edit_lang (raw 64-bit words, x86-64, %s) - :help or :quit\n",
+        printf("edit_lang (raw 64-bit words, " EDIT_MACHINE_NAME ", %s) - :help or :quit\n",
                rt->dual_mapped ? "dual-mapped W^X" : "mprotect W^X");
     }
     size_t buffer_capacity = 1024;

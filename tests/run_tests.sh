@@ -2,7 +2,9 @@
 # edit test suite: raw 64-bit words, Elixir-like syntax.
 set -u
 cd "$(dirname "$0")/.."
-BIN=./edit_lang
+BIN=${EDIT_BIN:-./edit_lang}
+# Which machine code edit_lang makes: x86_64 or aarch64 (EDIT_MACHINE=aarch64 when testing an ARM64 build under qemu).
+MACHINE=${EDIT_MACHINE:-$(uname -m)}
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 pass=0; fail=0
@@ -18,8 +20,12 @@ code() { "$BIN" -e "$1" 2>&1; }
 assert_eq "words" $'-9223372036854775808\n0xff\n2\n6 * 7 = 42' \
   "$(code $'print(9223372036854775807 + 1)\nprint_hex(255)\nprint(true + true)\nprint_string("6 * 7 = #{6 * 7}")')"
 
-# 2: 10 is the byte 0a in the machine code
-assert_eq "10 is 0x0a" "1" "$("$BIN" -e $'def f(x), do: x + 10\ninspect_asm(:f)' | grep -c 'c7 c0 0a 00 00 00')"
+# 2: 10 is the byte 0a in the machine code (x86-64: inside the mov; ARM64: its 8-byte literal slot)
+if [ "$MACHINE" = aarch64 ]; then
+  assert_eq "10 is 0x0a" "1" "$("$BIN" -e $'def f(x), do: x + 10\ninspect_asm(:f)' | grep -c '0a 00 00 00 00 00 00 00 .*\.quad 0xa')"
+else
+  assert_eq "10 is 0x0a" "1" "$("$BIN" -e $'def f(x), do: x + 10\ninspect_asm(:f)' | grep -c 'c7 c0 0a 00 00 00')"
+fi
 
 # 3: strings are addresses: == compares addresses, string_equal compares bytes
 assert_eq "strings are addresses" $'0\n1\n104' \
@@ -28,14 +34,22 @@ assert_eq "strings are addresses" $'0\n1\n104' \
 # 4: memory words compile inline
 assert_eq "memory" $'16\n65\n1' \
   "$(code $'cell = allocate(16)\nstore_word(cell, 7)\nstore_word(cell + 8, 9)\nprint(load_word(cell) + load_word(cell + 8))\nstore_byte(cell, 0x41)\nprint(load_byte(cell))\nfree(cell)\nprint(1)')"
-assert_eq "load_word is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_word(a)\ninspect_asm(:get)' | grep -c '48 8b 00 .*load_word')"
+if [ "$MACHINE" = aarch64 ]; then
+  assert_eq "load_word is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_word(a)\ninspect_asm(:get)' | grep -c '00 00 40 f9 .*load_word')"
+else
+  assert_eq "load_word is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_word(a)\ninspect_asm(:get)' | grep -c '48 8b 00 .*load_word')"
+fi
 
 # 5-9: the examples
 assert_eq "example 01" $'10\n0xa\n-9223372036854775808\n2\nhello\n104\n0\n1\n1\n6 * 7 = 42\n2432902008176640000\n-4249290049419214848' \
   "$(run 01_words.edit | sed '5d')"
 assert_eq "example 02 (lists by hand)" $'[1, 2, 3]\n3\n6\n[3, 2, 1]\n[2, 4, 6]\n1\n2\ngrace' "$(run 02_lists_by_hand.edit)"
 assert_eq "example 03 (tuples by hand)" $'(3, 2)\n2\nindex out of range\n0\n(10, 20, 30)\n3\n42\nforty-two' "$(run 03_tuples_by_hand.edit)"
-assert_eq "example 04 (Mel patch)" $'15\nthe 10 is byte 35\n47\n48\n15' "$(run 04_mel_patch.edit | grep -v '^  +0x\|^---')"
+if [ "$MACHINE" = aarch64 ]; then
+  assert_eq "example 04 (Mel patch, ARM64)" $'15\nthe 10 is byte 56\n47\n48\n15' "$(run 04_mel_patch_arm64.edit | grep -v '^  +0x\|^---')"
+else
+  assert_eq "example 04 (Mel patch)" $'15\nthe 10 is byte 35\n47\n48\n15' "$(run 04_mel_patch.edit | grep -v '^  +0x\|^---')"
+fi
 assert_eq "example 05 (self-rewrite)" $'100\n105\ndef price(x) do\n  (x + 5)\nend\n2\n10\n99\nhello (only on the first call)\n100' "$(run 05_self_rewrite.edit)"
 
 # 10: functions are keyed by name and arity
@@ -99,11 +113,30 @@ EOF
 assert_eq "600 functions" "12000" "$(run "$TMP/functions.edit")"
 
 # 15: patches: prologue warning, crash hint, revert
-assert_eq "patching setup code warns; crash gives a hint" \
-  $'edit: warning: raw patch at +0x0 changes the setup code of f/1 (push rbp)\nedit: breakpoint trap (int3 / 0xcc) in f/1, line 1 (raw-patched code) (hint: revert(:f) or :revert f goes back to the previous version)' \
-  "$(code $'def f(x), do: x + 1\npatch_hex(:f, 0, 0xcc)\nf(1)')"
+if [ "$MACHINE" = aarch64 ]; then
+  # brk #0 is 00 00 20 d4: four bytes over the first instruction, so four warnings
+  assert_eq "patching setup code warns; crash gives a hint" \
+    "$(for b in 0 1 2 3; do echo "edit: warning: raw patch at +0x$b changes the setup code of f/1 (stp x29, x30, [sp, #-16]!)"; done)
+edit: breakpoint trap (brk) in f/1, line 1 (raw-patched code) (hint: revert(:f) or :revert f goes back to the previous version)" \
+    "$(code $'def f(x), do: x + 1\npatch_hex(:f, 0, 0x00, 0x00, 0x20, 0xd4)\nf(1)')"
+  TEN_AT=56
+else
+  assert_eq "patching setup code warns; crash gives a hint" \
+    $'edit: warning: raw patch at +0x0 changes the setup code of f/1 (push rbp)\nedit: breakpoint trap (int3 / 0xcc) in f/1, line 1 (raw-patched code) (hint: revert(:f) or :revert f goes back to the previous version)' \
+    "$(code $'def f(x), do: x + 1\npatch_hex(:f, 0, 0xcc)\nf(1)')"
+  TEN_AT=35
+fi
 assert_eq "revert after patch and after alter" $'15\n47\n15\n1005\n15' \
-  "$(code $'def add_ten(x), do: x + 10\nprint(add_ten(5))\npatch_hex(:add_ten, 35, 0x2a)\nprint(add_ten(5))\nrevert(:add_ten)\nprint(add_ten(5))\nalter add_ten(x) do x + 1000 end\nprint(add_ten(5))\nrevert(:add_ten)\nprint(add_ten(5))')"
+  "$(code "def add_ten(x), do: x + 10
+print(add_ten(5))
+patch_hex(:add_ten, $TEN_AT, 0x2a)
+print(add_ten(5))
+revert(:add_ten)
+print(add_ten(5))
+alter add_ten(x) do x + 1000 end
+print(add_ten(5))
+revert(:add_ten)
+print(add_ten(5))")"
 
 # 16: control flow
 assert_eq "guards, case, cond, once" $'600\n60\n99\nonce\n7' \
@@ -152,7 +185,9 @@ assert_eq "failures are negative error codes" $'-2\nNo such file or directory\n-
   "$(code $'code = open("/no/such/file", :read)\nprint(code)\nprint_string(error_text(code))\nprint(close(9999))')"
 assert_eq "read_file names the file when it fails" "edit: read_file(\"/no/such/file\"): No such file or directory" \
   "$(code 'read_file("/no/such/file")' | head -1)"
-assert_eq "system_call: getpid is the process id" "1" "$(code 'print(system_call(39, 0, 0, 0, 0, 0) > 1)')"
+# system call numbers are the machine's own: getpid is 39 on x86-64, 172 on ARM64
+GETPID=39; [ "$MACHINE" = aarch64 ] && GETPID=172
+assert_eq "system_call: getpid is the process id" "1" "$(code "print(system_call($GETPID, 0, 0, 0, 0, 0) > 1)")"
 assert_eq "ioctl on a file that isn't a terminal" "-25" "$(code "fd = open(\"$TMP/a.bin\", :read)
 print(ioctl(fd, 0x5401, allocate(64)))")"
 printf 'ABCDEFGH' > "$TMP/m.bin"
@@ -165,7 +200,11 @@ unmap(m, 8)")$(printf '\n'; cat "$TMP/m.bin")"
 # sized loads and stores, byte order, shifts, bits
 assert_eq "load_16, load_32, store_16, store_32" $'0x7788\n0x55667788\n0xcafebabe5566beef' \
   "$(code $'m = allocate(8)\nstore_word(m, 0x1122334455667788)\nprint_hex(load_16(m))\nprint_hex(load_32(m))\nstore_16(m, 0xbeef)\nstore_32(m + 4, 0xcafebabe)\nprint_hex(load_word(m))')"
-assert_eq "load_32 is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_32(a)\ninspect_asm(:get)' | grep -c '8b 00 .*load_32')"
+if [ "$MACHINE" = aarch64 ]; then
+  assert_eq "load_32 is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_32(a)\ninspect_asm(:get)' | grep -c '00 00 40 b9 .*load_32')"
+else
+  assert_eq "load_32 is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_32(a)\ninspect_asm(:get)' | grep -c '8b 00 .*load_32')"
+fi
 assert_eq "byte_swap, byte_swap_32, byte_swap_16" $'0x807060504030201\n0x78563412\n0x3412' \
   "$(code $'print_hex(byte_swap(0x0102030405060708))\nprint_hex(byte_swap_32(0x12345678))\nprint_hex(byte_swap_16(0x1234))')"
 assert_eq ">> keeps the sign, >>> shifts in zeros" $'-16\n15\n0xff' \
@@ -174,8 +213,25 @@ assert_eq "source shows >>>" $'def top(x) do\n  (x >>> 60)\nend' "$(code $'def t
 assert_eq "bits(value, start, count)" $'188\n0xf\n0' "$(code $'print(bits(0xabcd, 4, 8))\nprint_hex(bits(-1, 60, 4))\nprint(bits(5, 64, 1))')"
 assert_eq "hex_dump" $'00000000: 6865 6c6c 6f2c 0a01 ff11 2233 4455 6677  hello,....\"3DUfw\n00000010: 2121                                     !!' \
   "$(code $'m = allocate(18)\nstore_word(m, 0x010a2c6f6c6c6568)\nstore_word(m + 8, 0x77665544332211ff)\nstore_16(m + 16, 0x2121)\nhex_dump(m, 18)')"
-assert_eq "example 06 (ELF header) agrees with readelf" $'0x6760\n30\n[14 ] .text' \
-  "$(run 06_elf_header.edit | grep -o 'entry point *0x[0-9a-f]*\|section header count *[0-9]*\|\[14 \] \.text' | sed 's/.* \(0x\)/\1/; s/section header count *//')"
+# example 06 reads /bin/ls, or edit_lang itself where apps can't read /bin/ls (Android): compare with readelf
+LS=
+if command -v readelf >/dev/null 2>&1; then
+  if readelf -h /bin/ls >/dev/null 2>&1; then LS=/bin/ls
+  elif readelf -h "$BIN" >/dev/null 2>&1; then LS=$BIN
+  fi
+fi
+want_entry=; want_count=
+if [ -n "$LS" ]; then
+  want_entry=$(readelf -h "$LS" 2>/dev/null | sed -n 's/.*Entry point address: *//p')
+  want_count=$(readelf -h "$LS" 2>/dev/null | sed -n 's/.*Number of section headers: *//p')
+fi
+if [ -n "$want_entry" ] && [ -n "$want_count" ]; then
+  got=$(run 06_elf_header.edit)
+  assert_eq "example 06 (ELF header) agrees with readelf" "$want_entry $want_count" \
+    "$(sed -n 's/^entry point *//p' <<< "$got") $(sed -n 's/^section header count *//p' <<< "$got")"
+else
+  echo "SKIP example 06 (no readelf, or nothing it can read to compare with)"
+fi
 
 echo
 echo "edit: $pass passed, $fail failed"

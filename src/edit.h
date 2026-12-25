@@ -42,6 +42,13 @@
 #define EDIT_TRAMPOLINE_CHUNK_SIZE (64 * 1024)
 #define EDIT_TRAMPOLINE_SIZE     16
 
+/* The machine code edit makes on this machine (the Makefile picks the backend to match). */
+#if defined(__aarch64__)
+#define EDIT_MACHINE_NAME        "ARM64"
+#else
+#define EDIT_MACHINE_NAME        "x86-64"
+#endif
+
 /* ---------- Operators ---------- */
 
 typedef enum {
