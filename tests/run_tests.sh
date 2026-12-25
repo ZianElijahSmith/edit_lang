@@ -113,6 +113,70 @@ assert_eq "guards, case, cond, once" $'600\n60\n99\nonce\n7' \
 assert_eq "prompt" $'=> 81\n  sq/1\nerror: unknown command :bin (try :help)' \
   "$(printf 'def sq(x) do\n  x * x\nend\nsq(9)\n:functions\n:bin sq\n:quit\n' | "$BIN" 2>&1 | sed 's/ *v1 .*//')"
 
+# top-level variables keep their values between prompt inputs
+assert_eq "prompt keeps variables" $'=> 5\n=> 6\n=> 10\n=> 100\n=> 110' \
+  "$(printf 'x = 5\nx + 1\ny = x * 2\nx = 100\nx + y\n' | "$BIN" 2>&1)"
+assert_eq "a failed input leaves no variable" $'error: line 1: undefined variable \'nosuch\'\nerror: line 1: undefined variable \'z\'' \
+  "$(printf 'z = nosuch + 1\nz\n' | "$BIN" 2>&1)"
+assert_eq "functions don't see top-level variables" "error: line 1: undefined variable 'x'" \
+  "$(printf 'x = 1\ndef f(), do: x\n' | "$BIN" 2>&1 | grep error)"
+assert_eq "a case clause variable shadows a top-level one" $'=> 7\n=> 30\n=> 7' \
+  "$(printf 'x = 7\ncase 3 do\n  x -> x * 10\nend\nx\n' | "$BIN" 2>&1)"
+printf 'number = 41\n' > "$TMP/vars.edit"
+assert_eq "-i hands a file's variables to the prompt" "=> 42" "$(printf 'number + 1\n' | "$BIN" -i "$TMP/vars.edit" 2>&1)"
+
+# files, devices and system calls
+assert_eq "write_file, file_size, read_file" $'5\n5\nbytes' \
+  "$(code "print(write_file(\"$TMP/a.bin\", \"bytes\", 5))
+print(file_size(\"$TMP/a.bin\"))
+text = read_file(\"$TMP/a.bin\")
+print_string(text)
+free(text)")"
+assert_eq "open, seek, read, write, close" $'3\n6\n3\n2\nabc\n0' \
+  "$(code "fd = open(\"$TMP/b.bin\", :write)
+print(write(fd, \"abcdef\", 3))
+close(fd)
+fd = open(\"$TMP/b.bin\", :append)
+write(fd, \"xyz\", 3)
+close(fd)
+print(file_size(\"$TMP/b.bin\"))
+fd = open(\"$TMP/b.bin\", :read)
+buffer = allocate(8)
+print(read(fd, buffer, 3))
+print(seek(fd, -4, :end))
+seek(fd, 0, :start)
+read(fd, buffer, 3)
+print_string(buffer)
+print(close(fd))")"
+assert_eq "failures are negative error codes" $'-2\nNo such file or directory\n-9' \
+  "$(code $'code = open("/no/such/file", :read)\nprint(code)\nprint_string(error_text(code))\nprint(close(9999))')"
+assert_eq "read_file names the file when it fails" "edit: read_file(\"/no/such/file\"): No such file or directory" \
+  "$(code 'read_file("/no/such/file")' | head -1)"
+assert_eq "system_call: getpid is the process id" "1" "$(code 'print(system_call(39, 0, 0, 0, 0, 0) > 1)')"
+assert_eq "ioctl on a file that isn't a terminal" "-25" "$(code "fd = open(\"$TMP/a.bin\", :read)
+print(ioctl(fd, 0x5401, allocate(64)))")"
+printf 'ABCDEFGH' > "$TMP/m.bin"
+assert_eq "map_file: stores change the file" $'0x44434241\nABzzEFGH' \
+  "$(code "m = map_file(\"$TMP/m.bin\", 0, 0)
+print_hex(load_32(m))
+store_16(m + 2, 0x7a7a)
+unmap(m, 8)")$(printf '\n'; cat "$TMP/m.bin")"
+
+# sized loads and stores, byte order, shifts, bits
+assert_eq "load_16, load_32, store_16, store_32" $'0x7788\n0x55667788\n0xcafebabe5566beef' \
+  "$(code $'m = allocate(8)\nstore_word(m, 0x1122334455667788)\nprint_hex(load_16(m))\nprint_hex(load_32(m))\nstore_16(m, 0xbeef)\nstore_32(m + 4, 0xcafebabe)\nprint_hex(load_word(m))')"
+assert_eq "load_32 is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_32(a)\ninspect_asm(:get)' | grep -c '8b 00 .*load_32')"
+assert_eq "byte_swap, byte_swap_32, byte_swap_16" $'0x807060504030201\n0x78563412\n0x3412' \
+  "$(code $'print_hex(byte_swap(0x0102030405060708))\nprint_hex(byte_swap_32(0x12345678))\nprint_hex(byte_swap_16(0x1234))')"
+assert_eq ">> keeps the sign, >>> shifts in zeros" $'-16\n15\n0xff' \
+  "$(code $'print(-256 >> 4)\nprint(-256 >>> 60)\nprint_hex(0xff00000000000000 >>> 56)')"
+assert_eq "source shows >>>" $'def top(x) do\n  (x >>> 60)\nend' "$(code $'def top(x), do: x >>> 60\nprint_string(source(:top))')"
+assert_eq "bits(value, start, count)" $'188\n0xf\n0' "$(code $'print(bits(0xabcd, 4, 8))\nprint_hex(bits(-1, 60, 4))\nprint(bits(5, 64, 1))')"
+assert_eq "hex_dump" $'00000000: 6865 6c6c 6f2c 0a01 ff11 2233 4455 6677  hello,....\"3DUfw\n00000010: 2121                                     !!' \
+  "$(code $'m = allocate(18)\nstore_word(m, 0x010a2c6f6c6c6568)\nstore_word(m + 8, 0x77665544332211ff)\nstore_16(m + 16, 0x2121)\nhex_dump(m, 18)')"
+assert_eq "example 06 (ELF header) agrees with readelf" $'0x6760\n30\n[14 ] .text' \
+  "$(run 06_elf_header.edit | grep -o 'entry point *0x[0-9a-f]*\|section header count *[0-9]*\|\[14 \] \.text' | sed 's/.* \(0x\)/\1/; s/section header count *//')"
+
 echo
 echo "edit: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

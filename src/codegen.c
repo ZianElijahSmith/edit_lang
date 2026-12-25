@@ -62,6 +62,7 @@ typedef struct {
     LocalVar   locals[EDIT_MAX_LOCALS];
     int        local_count;
     int        frame_bytes;
+    bool       top_level;    /* top-level code: variables outside any def live in rt->variables */
 
     AttrFixup *attr_fixups;
     size_t     attr_fixup_count;
@@ -290,6 +291,21 @@ static const Builtin BUILTINS[] = {
     BUILTIN("string_to_integer", 1, false, rt_builtin_string_to_integer),
     BUILTIN("allocate",          1, false, rt_builtin_allocate),
     BUILTIN("free",              1, false, rt_builtin_free),
+    BUILTIN("system_call",       6, false, rt_builtin_system_call),
+    BUILTIN("open",              2, true,  rt_builtin_open),
+    BUILTIN("read",              3, false, rt_builtin_read),
+    BUILTIN("write",             3, false, rt_builtin_write),
+    BUILTIN("close",             1, false, rt_builtin_close),
+    BUILTIN("seek",              3, true,  rt_builtin_seek),
+    BUILTIN("ioctl",             3, false, rt_builtin_ioctl),
+    BUILTIN("file_size",         1, false, rt_builtin_file_size),
+    BUILTIN("read_file",         1, false, rt_builtin_read_file),
+    BUILTIN("write_file",        3, false, rt_builtin_write_file),
+    BUILTIN("map_file",          3, false, rt_builtin_map_file),
+    BUILTIN("unmap",             2, false, rt_builtin_unmap),
+    BUILTIN("error_text",        1, false, rt_builtin_error_text),
+    BUILTIN("bits",              3, false, rt_builtin_bits),
+    BUILTIN("hex_dump",          2, false, rt_builtin_hex_dump),
     BUILTIN("tcp_listen",        2, false, rt_builtin_tcp_listen),
     BUILTIN("tcp_accept",        1, false, rt_builtin_tcp_accept),
     BUILTIN("tcp_connect",       2, false, rt_builtin_tcp_connect),
@@ -352,22 +368,42 @@ static bool is_patch_name(const char *name) {
     return strcmp(name, "patch_byte") == 0 || strcmp(name, "patch_hex") == 0 || strcmp(name, "poke") == 0;
 }
 
+/* Loads and stores that compile to one instruction. size is in bytes. */
+typedef struct { const char *name; bool is_load; int size; } MemoryAccess;
+static const MemoryAccess MEMORY_ACCESS[] = {
+    { "load_byte",  true,  1 }, { "store_byte",  false, 1 },
+    { "load_16",    true,  2 }, { "store_16",    false, 2 },
+    { "load_32",    true,  4 }, { "store_32",    false, 4 },
+    { "load_word",  true,  8 }, { "store_word",  false, 8 },
+};
+
+static const MemoryAccess *find_memory_access(const char *name) {
+    for (size_t i = 0; i < sizeof(MEMORY_ACCESS) / sizeof(MEMORY_ACCESS[0]); i++) {
+        if (strcmp(name, MEMORY_ACCESS[i].name) == 0) return &MEMORY_ACCESS[i];
+    }
+    return NULL;
+}
+
 static bool is_memory_name(const char *name) {
-    return strcmp(name, "load_word") == 0 || strcmp(name, "store_word") == 0 ||
-           strcmp(name, "load_byte") == 0 || strcmp(name, "store_byte") == 0;
+    return find_memory_access(name) != NULL;
+}
+
+/* byte_swap* turn big-endian numbers into the CPU's little-endian order (and back). */
+static bool is_byte_swap_name(const char *name) {
+    return strcmp(name, "byte_swap") == 0 || strcmp(name, "byte_swap_32") == 0 || strcmp(name, "byte_swap_16") == 0;
 }
 
 static bool is_builtin_name(const char *name) {
-    return find_builtin(name) || is_patch_name(name) || is_memory_name(name);
+    return find_builtin(name) || is_patch_name(name) || is_memory_name(name) || is_byte_swap_name(name);
 }
 
-/* load_word / store_word / load_byte / store_byte compile to single instructions:
- * the word is used as an address, exactly as written. */
+/* load_* / store_* compile to single instructions: the word is used as an address,
+ * exactly as written. Smaller loads fill the rest of the word with zeros (unsigned). */
 static void emit_memory_builtin(Emitter *e, const Expr *expr) {
     const char *name = expr->as.call.callee;
     size_t argc = expr->as.call.args.count;
-    bool is_load = strncmp(name, "load_", 5) == 0;
-    bool is_byte = strstr(name, "_byte") != NULL;
+    const MemoryAccess *access = find_memory_access(name);
+    bool is_load = access->is_load;
     if (argc != (is_load ? 1u : 2u)) {
         emit_error(e, "line %d: %s expects %s", expr->line, name, is_load ? "(address)" : "(address, value)");
         return;
@@ -375,8 +411,12 @@ static void emit_memory_builtin(Emitter *e, const Expr *expr) {
     emit_expr(e, expr->as.call.args.items[0], false);
     if (e->failed) return;
     if (is_load) {
-        if (is_byte) { uint8_t b[4] = { 0x48, 0x0f, 0xb6, 0x00 }; emit_insn(e, b, 4, "movzx rax, byte [rax]  ; load_byte"); }
-        else         { uint8_t b[3] = { 0x48, 0x8b, 0x00 };       emit_insn(e, b, 3, "mov rax, [rax]  ; load_word"); }
+        switch (access->size) {
+            case 1: { uint8_t b[4] = { 0x48, 0x0f, 0xb6, 0x00 }; emit_insn(e, b, 4, "movzx rax, byte [rax]  ; load_byte"); break; }
+            case 2: { uint8_t b[3] = { 0x0f, 0xb7, 0x00 };       emit_insn(e, b, 3, "movzx eax, word [rax]  ; load_16"); break; }
+            case 4: { uint8_t b[2] = { 0x8b, 0x00 };             emit_insn(e, b, 2, "mov eax, [rax]  ; load_32 (clears the top half)"); break; }
+            default: { uint8_t b[3] = { 0x48, 0x8b, 0x00 };      emit_insn(e, b, 3, "mov rax, [rax]  ; load_word"); break; }
+        }
         return;
     }
     int address_slot = alloc_slot(e);
@@ -386,8 +426,12 @@ static void emit_memory_builtin(Emitter *e, const Expr *expr) {
     uint8_t mov_rcx_rax[3] = { 0x48, 0x89, 0xc1 };
     emit_insn(e, mov_rcx_rax, 3, "mov rcx, rax");
     x64_mov_reg_from_rbp(e, REG_RAX, address_slot);
-    if (is_byte) { uint8_t b[2] = { 0x88, 0x08 };       emit_insn(e, b, 2, "mov [rax], cl  ; store_byte"); }
-    else         { uint8_t b[3] = { 0x48, 0x89, 0x08 }; emit_insn(e, b, 3, "mov [rax], rcx  ; store_word"); }
+    switch (access->size) {
+        case 1: { uint8_t b[2] = { 0x88, 0x08 };       emit_insn(e, b, 2, "mov [rax], cl  ; store_byte"); break; }
+        case 2: { uint8_t b[3] = { 0x66, 0x89, 0x08 }; emit_insn(e, b, 3, "mov [rax], cx  ; store_16"); break; }
+        case 4: { uint8_t b[2] = { 0x89, 0x08 };       emit_insn(e, b, 2, "mov [rax], ecx  ; store_32"); break; }
+        default: { uint8_t b[3] = { 0x48, 0x89, 0x08 }; emit_insn(e, b, 3, "mov [rax], rcx  ; store_word"); break; }
+    }
     uint8_t mov_rax_rcx[3] = { 0x48, 0x89, 0xc8 };
     emit_insn(e, mov_rax_rcx, 3, "mov rax, rcx  ; the stored value");
 }
@@ -416,6 +460,20 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
     size_t argc = expr->as.call.args.count;
 
     if (is_memory_name(name)) { emit_memory_builtin(e, expr); return; }
+    if (is_byte_swap_name(name)) {
+        if (argc != 1) { emit_error(e, "line %d: %s expects (value)", expr->line, name); return; }
+        emit_expr(e, expr->as.call.args.items[0], false);
+        if (e->failed) return;
+        if (strcmp(name, "byte_swap") == 0) {
+            uint8_t b[3] = { 0x48, 0x0f, 0xc8 }; emit_insn(e, b, 3, "bswap rax  ; byte_swap");
+        } else if (strcmp(name, "byte_swap_32") == 0) {
+            uint8_t b[2] = { 0x0f, 0xc8 }; emit_insn(e, b, 2, "bswap eax  ; byte_swap_32 (clears the top half)");
+        } else {
+            uint8_t rotate[4] = { 0x66, 0xc1, 0xc0, 0x08 }; emit_insn(e, rotate, 4, "rol ax, 8  ; byte_swap_16");
+            uint8_t extend[3] = { 0x0f, 0xb7, 0xc0 };      emit_insn(e, extend, 3, "movzx eax, ax");
+        }
+        return;
+    }
 
     if (strcmp(name, "patch_byte") == 0 || strcmp(name, "patch_hex") == 0 || strcmp(name, "poke") == 0) {
         if (argc < 3) { emit_error(e, "%s expects (:target, offset, byte0, ...)", name); return; }
@@ -536,11 +594,19 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
 
         case EXPR_VAR: {
             int offset = find_local(e, expr->as.var.name);
-            if (offset < 0) {
+            if (offset >= 0) {
+                x64_mov_reg_from_rbp(e, REG_RAX, offset);
+                break;
+            }
+            TopVariable *variable = e->top_level ? rt_find_variable(e->rt, expr->as.var.name) : NULL;
+            if (!variable) {
                 emit_error(e, "line %d: undefined variable '%s'", expr->line, expr->as.var.name);
                 return;
             }
-            x64_mov_reg_from_rbp(e, REG_RAX, offset);
+            /* a top-level variable: load it from its fixed address */
+            x64_mov_reg_imm64(e, REG_RAX, (uint64_t)(uintptr_t)&variable->value, expr->as.var.name);
+            uint8_t load[3] = { 0x48, 0x8b, 0x00 };
+            emit_insn(e, load, 3, "mov rax, [rax]  ; %s", expr->as.var.name);
             break;
         }
 
@@ -627,6 +693,14 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         case EXPR_ASSIGN: {
             emit_expr(e, expr->as.assign.value, false);
             if (e->failed) return;
+            if (e->top_level && find_local(e, expr->as.assign.name) < 0) {
+                /* a top-level variable: store it at its fixed address, where the next input finds it */
+                TopVariable *variable = rt_get_or_create_variable(e->rt, expr->as.assign.name);
+                x64_mov_reg_imm64(e, REG_RCX, (uint64_t)(uintptr_t)&variable->value, expr->as.assign.name);
+                uint8_t store[3] = { 0x48, 0x89, 0x01 };
+                emit_insn(e, store, 3, "mov [rcx], rax  ; %s", expr->as.assign.name);
+                break;
+            }
             int offset = get_or_alloc_local(e, expr->as.assign.name);
             x64_mov_rbp_from_reg(e, offset, REG_RAX);
             break;
@@ -715,6 +789,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 case OP_CARET:   { uint8_t b[3] = { 0x48, 0x31, 0xc8 }; emit_insn(e, b, 3, "xor rax, rcx"); break; }
                 case OP_SHL:     { uint8_t b[3] = { 0x48, 0xd3, 0xe0 }; emit_insn(e, b, 3, "shl rax, cl"); break; }
                 case OP_SHR:     { uint8_t b[3] = { 0x48, 0xd3, 0xf8 }; emit_insn(e, b, 3, "sar rax, cl"); break; }
+                case OP_USHR:    { uint8_t b[3] = { 0x48, 0xd3, 0xe8 }; emit_insn(e, b, 3, "shr rax, cl"); break; }
                 case OP_EQ: case OP_NEQ: case OP_LT: case OP_LE: case OP_GT: case OP_GE: {
                     uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
                     emit_insn(e, cmp, 3, "cmp rax, rcx");
@@ -1180,6 +1255,8 @@ bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *
     e.rt = rt;
     e.error = error;
     e.error_size = error_size;
+    e.top_level = true;
+    size_t variables_before = rt->variable_count;
 
     size_t sub_index = 0;
     emit_prologue(&e, &sub_index);
@@ -1191,6 +1268,8 @@ bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *
         ok = finalize_to_arena(rt, &e, sub_index, code_out, length_out, insns_out, insn_count_out, error, error_size);
     }
     free_emitter(&e);
+    /* code that never runs must not leave new variables behind */
+    if (!ok) rt_drop_variables_after(rt, variables_before);
     return ok;
 }
 

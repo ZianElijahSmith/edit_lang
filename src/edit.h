@@ -11,6 +11,27 @@
 #include <stdint.h>
 #include <stdio.h>
 
+/* 
+ * Why are EDIT_MAX_PARAMS & EDIT_MAX_ARGS 6?
+ * Six is the number of argument registers in the x86-64 calling convention Linux uses (System V AMD64).
+ * It isn't a hardware limit.
+ *
+ * Under this convention, the first six integer or pointer arguments go in registers, 
+ * in this order: "rdi", "rsi", "rdx", "rcx", "r8", "r9". 
+ * 
+ * The 7th argument and beyond go on the stack. 
+ * 
+ * edit_lang's "ARG_REGS" table ("src/codegen.c") is exactly those six registers, and "EDIT_MAX_PARAMS" is sized to match it.
+ *
+ * edit_lang uses this convention for its own functions so they can work directly with C, with no conversion code in between:
+ * - Compiled code calls the C builtins ("print", "allocate", "string_equal"…) like any C function.
+ * - The runtime calls compiled edit functions through a plain C function pointer.
+ * - A function call is just: load the registers, then "call" through the 16-byte trampoline.
+ * 
+ * The cap keeps the compiler simple, because every argument lives in a register at the call.
+ *
+ * Changing this from 6 and increasing it could be done, but would change core aspects of the language.
+ */
 #define EDIT_MAX_PARAMS          6
 #define EDIT_MAX_ARGS            6
 #define EDIT_MAX_LOCALS          128
@@ -35,7 +56,8 @@ typedef enum {
     OP_BAR,       /* | */
     OP_CARET,     /* ^ */
     OP_SHL,       /* << */
-    OP_SHR,       /* >> */
+    OP_SHR,       /* >> (arithmetic: keeps the sign bit) */
+    OP_USHR,      /* >>> (logical: shifts in zeros) */
     OP_EQ,        /* == */
     OP_NEQ,       /* != */
     OP_LT,        /* < */
@@ -276,7 +298,7 @@ typedef struct {
 
 /* An @attribute: table[0] = site count, table[1] = current value,
  * table[2..] = writable addresses of every imm64 that holds the value.
- * Machine code holds the address of `table` (this struct field), never the
+ * Machine code holds the address of "table" (this struct field), never the
  * table itself, so the table can grow. */
 typedef struct {
     char     name[EDIT_MAX_NAME];
@@ -303,6 +325,14 @@ typedef struct {
 
 /* ---------- Runtime ---------- */
 
+/* A variable set at the top level (outside any def). It lives here, not in a stack frame,
+ * so it keeps its value from one prompt input to the next. Compiled code reads and writes
+ * "value" at a fixed address, so a TopVariable never moves once made. */
+typedef struct {
+    char    name[EDIT_MAX_NAME];
+    int64_t value;
+} TopVariable;
+
 typedef struct {
     const SyntaxFrontend *syntax;
 
@@ -326,6 +356,10 @@ typedef struct {
     size_t    literal_count;
     size_t    literal_capacity;
 
+    TopVariable **variables;   /* top-level variables, kept between prompt inputs */
+    size_t        variable_count;
+    size_t        variable_capacity;
+
     /* the most recent top-level code, so errors there can name a line */
     uint8_t  *top_code;
     size_t    top_code_length;
@@ -343,6 +377,9 @@ void      arena_write_begin(Runtime *rt, Arena *arena, const uint8_t *executable
 void      arena_write_end(Runtime *rt, Arena *arena, const uint8_t *executable, size_t size);
 
 CodeCell *rt_find_cell(Runtime *rt, const char *name, int arity);
+TopVariable *rt_find_variable(Runtime *rt, const char *name);
+TopVariable *rt_get_or_create_variable(Runtime *rt, const char *name);
+void      rt_drop_variables_after(Runtime *rt, size_t count);   /* undo variables made by code that failed to compile */
 CodeCell *rt_find_cell_by_name(Runtime *rt, const char *name);
 CodeCell *rt_get_or_create_cell(Runtime *rt, const char *name, int arity);
 AttrEntry *rt_get_or_create_attr(Runtime *rt, const char *name);
@@ -384,6 +421,21 @@ int64_t   rt_builtin_hex_to_string(int64_t number);
 int64_t   rt_builtin_string_to_integer(const char *source);
 int64_t   rt_builtin_allocate(int64_t bytes);
 int64_t   rt_builtin_free(int64_t address);
+int64_t   rt_builtin_system_call(int64_t number, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e);
+int64_t   rt_builtin_open(Runtime *rt, const char *path, int64_t mode);
+int64_t   rt_builtin_read(int64_t fd, int64_t buffer, int64_t length);
+int64_t   rt_builtin_write(int64_t fd, int64_t buffer, int64_t length);
+int64_t   rt_builtin_close(int64_t fd);
+int64_t   rt_builtin_seek(Runtime *rt, int64_t fd, int64_t offset, int64_t from);
+int64_t   rt_builtin_ioctl(int64_t fd, int64_t request, int64_t argument);
+int64_t   rt_builtin_file_size(const char *path);
+int64_t   rt_builtin_read_file(const char *path);
+int64_t   rt_builtin_write_file(const char *path, int64_t buffer, int64_t length);
+int64_t   rt_builtin_map_file(const char *path, int64_t offset, int64_t length);
+int64_t   rt_builtin_unmap(int64_t address, int64_t length);
+int64_t   rt_builtin_error_text(int64_t code);
+int64_t   rt_builtin_bits(int64_t value, int64_t start, int64_t count);
+int64_t   rt_builtin_hex_dump(int64_t address, int64_t length);
 int64_t   rt_builtin_tcp_listen(const char *host, int64_t port);
 int64_t   rt_builtin_tcp_accept(int64_t server_fd);
 int64_t   rt_builtin_tcp_connect(const char *host, int64_t port);

@@ -66,18 +66,44 @@ once do ... end                          # runs once, then patches its own jump 
 
 | Category | Functions |
 |---|---|
-| Memory | `allocate(bytes)`, `free(address)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte` |
-| Output | `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline) |
+| Memory | `allocate(bytes)`, `free(address)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
+| Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `>>>` (shifts in zeros; `>>` keeps the sign) |
+| Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, address, length)`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
+| Output | `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline), `hex_dump(address, length)` |
 | Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
 | Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)` |
 | Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)` |
 | Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close` |
 
-Memory primitives compile inline to single x86-64 instructions — for example, `load_word(addr)` emits `mov rax, [rax]`.
+Memory primitives compile inline to single x86-64 instructions — for example, `load_word(addr)` emits `mov rax, [rax]` and `load_32(addr)` emits `mov eax, [rax]`. Smaller loads fill the rest of the word with zeros. `byte_swap` is one `bswap` instruction, for reading big-endian numbers (network packets, many file formats and chips).
+
+File and device builtins return a word like the kernel does: a failure is a negative error code (`-2` is "no such file"), and `error_text(code)` says what it means. `read_file` and `map_file` return an address, so they stop with an error instead. `map_file` maps the bytes straight into memory and shared, so a store changes the file or the device; length `0` means "to the end of the file". `system_call` reaches any Linux system call that takes up to five arguments.
 
 Strings allocated at runtime (by `<>`, `integer_to_string`, `source`, etc.) are owned by your program: free them with `free(s)` when you're done, or let the OS reclaim them on exit.
 
 **The six-letter rule:** Words of 6 letters or fewer are written out in full (`string_length` instead of `str_len`, `print_string` instead of `puts`, `offset` instead of `off`). Old short names raise a clear error telling you the full name.
+
+## edit_sandbox: run code you don't trust yet
+
+`sandbox/edit_sandbox` ships with Edit (built by `make`), the way pip ships with Python:
+
+```
+edit_sandbox check FILE.edit            # read it without running it: every call that reaches outside, by line
+edit_sandbox run [options] FILE.edit    # run it locked down, then report what it tried
+edit_sandbox bytes [options] FILE       # the same for raw x86-64 machine code (--offset / --length cut it from a bigger file)
+```
+
+By default the code may read only itself, `edit_lang` and the system libraries, may write only a scratch folder, has no network, and gets 10 seconds and 1 GB. `--read PATH`, `--write PATH` (a file, a folder, or a device such as `/dev/ttyUSB0`), `--network`, `--time`, `--memory` widen that; `--trace-all` reports every system call. The kernel enforces it (Landlock for files, TCP and signals; seccomp for system calls); the report lists what was refused:
+
+```
+files:
+  open read: /home/me/.ssh/id_ed25519  (outside what it may touch: refused by the kernel)
+processes and signals:
+  run the program /bin/sh  (refused)
+verdict:  tried to reach outside the sandbox (2 refused or blocked)
+```
+
+Exit status: 0 stayed inside and finished, 1 tried to reach outside, 2 crashed / failed / ran out of time, 3 couldn't set up the sandbox. Needs Linux 5.13+ with Landlock enabled.
 
 ## Errors and crash recovery
 
@@ -101,6 +127,7 @@ If a raw hex or bit patch breaks an instruction, the signal handler catches it, 
 | `03_tuples_by_hand.edit` | Counted-block tuples and manual value tagging in memory |
 | `04_mel_patch.edit` | Scanning `x + 10` for literal `0x0a`, hex-patching, flipping bit 0, and reverting |
 | `05_self_rewrite.edit` | High-level `alter`/`unquote`, `@attributes` inside code, `once`, and `revert` |
+| `06_elf_header.edit` | Maps `/bin/ls` and reads its ELF header and section table by hand (`map_file`, `load_16`/`load_32`, `hex_dump`); compare with `readelf -h -S -W /bin/ls` |
 
 ## Project layout
 
@@ -112,7 +139,8 @@ If a raw hex or bit patch breaks an instruction, the signal handler catches it, 
 | `src/codegen.c` | Direct x86-64 emitter, inline memory ops, raw hex/bit patching |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/main.c` | CLI and interactive JIT REPL |
-| `tests/run_tests.sh` | Test suite (`make test`) |
+| `tests/run_tests.sh` | Test suite (`make test` runs it and the sandbox's) |
+| `sandbox/` | `edit_sandbox`: `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `NOTES.md` | Design notes, benchmarks, and open questions |
 
 Currently targets Linux x86-64.

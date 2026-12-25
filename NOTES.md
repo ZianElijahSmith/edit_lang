@@ -29,6 +29,30 @@ Edit keeps the bare-metal raw-word design while bringing in full production engi
 - **Inline memory primitives:** `allocate`, `free`, `load_word`, `store_word`, `load_byte`, `store_byte` (each load/store compiles inline to a single x86-64 instruction), plus `print_hex`.
 - **Live self-modification:** Dual-mapped `W^X`, `once` (self-patching `jmp`), `@attributes` stored inside `mov rax, imm64`, and all four live inspection layers (`ast`, `asm`, `hex`, `binary`).
 
+## 2026-12-24: Prompt Variables and Crash Reports
+
+- **Top-level variables keep their values.** Every prompt input compiles into its own little function, so a variable that lived in that function's stack frame was gone by the next input (`x = 5`, then `x` was undefined). Now a variable assigned outside any `def` lives at a fixed address in the runtime: `x = 5` compiles to `mov rcx, <address>; mov [rcx], rax`, and reading `x` to `mov rax, <address>; mov rax, [rax]`. Variables inside functions still live in the stack frame, and functions still can't see top-level variables (like Elixir). An input that fails to compile leaves no new variables behind. `-i FILE` now hands the file's variables to the prompt.
+- **"Called from" after a crash in a builtin is reliable now.** The frame walk and the `call r10` stack scan used to run after `siglongjmp`, reading a stack region the error-reporting code was already reusing, so they found the caller only when the frame sizes happened to line up. The signal handler (on its own alternate stack) now copies the crashed stack first (up to 64 KB, skipped for stack overflows), and both searches read that copy.
+- Test suite: 31 tests.
+
+## 2026-12-24: Files, Devices, and edit_sandbox
+
+I think Edit's best use is reverse engineering and hardware work: reading binary formats, firmware and device registers, where a byte you read is exactly that byte. So Edit can now open files and devices.
+
+- **Files and devices:** `open`, `read`, `write`, `seek`, `close`, `ioctl`, `file_size`, `read_file`, `write_file`, `map_file`, `unmap`, `error_text`. They answer the way the kernel does: a failure is a negative error code (`-2` is "no such file"), and `error_text(code)` says what it means. `read_file` and `map_file` give back an address, so they stop with an error instead. `map_file` maps shared, so a store changes the file or the device.
+- **`system_call(number, a, b, c, d, e)`:** Linux passes system call arguments in six registers too, so one builtin with six parameters reaches every system call that takes up to five arguments. Nothing about the six-argument limit had to change.
+- **Sizes and byte order:** `load_16`, `load_32`, `store_16`, `store_32` compile to one instruction each, like `load_word`. `byte_swap`, `byte_swap_32`, `byte_swap_16` are one `bswap` (or `rol`) for big-endian data. `>>>` shifts in zeros (`shr`) where `>>` keeps the sign (`sar`), and `bits(value, start, count)` pulls out a bit field.
+- **`hex_dump(address, length)`:** like `xxd`.
+- **`06_elf_header.edit`:** reads the ELF header and section table of `/bin/ls` by hand; it matches `readelf` field for field.
+- **A fix found on the way:** with `-fsanitize=address`, a crash inside a C function lost its "called from" line, because the address of a local variable can be on ASan's separate "fake stack". The entry point is now `__builtin_frame_address(0)`, which is always the real stack.
+
+**edit_sandbox** (`sandbox/`) is a separate program that ships with Edit, the way pip ships with Python. It's for code I don't trust yet:
+- `edit_sandbox check FILE.edit` reads code without running it (with Edit's own parser) and lists every call that reaches outside, by line.
+- `edit_sandbox run FILE.edit` runs it in a child process the kernel locks down and reports what it tried. Landlock fences in files (read: the code, edit_lang and the system libraries; write: a scratch folder; more with `--read` / `--write`), TCP, signals, and abstract sockets. seccomp stops the interesting system calls so the supervisor can write them down and refuse the dangerous ones (other programs, new processes or threads, ptrace, mounts, kernel modules, io_uring, x32 calls). It also limits CPU time, memory, file size and wall-clock time. Output passes through with control bytes shown as `\xNN`, so code can't send escape sequences to my terminal.
+- `edit_sandbox bytes FILE` runs raw x86-64 machine code (with `--offset` / `--length` to cut it out of a firmware image) the same way, and says where it crashed or what it returned.
+- Who enforces what: the kernel enforces everything (Landlock and seccomp). The supervisor can only refuse more, never allow more. If it dies, every watched call fails. It can trust what it reads from the child's memory only because the child can't start threads or processes, so nothing can change those bytes while the child waits.
+- What `check` can't see: code compiled from text at runtime (`rewrite`), and what raw stores or raw system calls do. `run` is the real test.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

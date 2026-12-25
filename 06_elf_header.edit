@@ -1,0 +1,121 @@
+# Reading an ELF file by hand: the header and the section table of /bin/ls.
+# Every Linux program starts with the same 64-byte header; edit maps the file
+# into memory and reads it with load_16 / load_32 / load_word at fixed offsets,
+# the same way you'd read a firmware image or a device's registers.
+# Check the result against: readelf -h -S -W /bin/ls
+# Run: ./edit_lang 06_elf_header.edit
+
+path = "/bin/ls"
+
+# write_string, then spaces up to width, so the table lines up.
+def pad(text, width) do
+  write_string(text)
+  count = string_length(text)
+  while count < width do
+    write_string(" ")
+    count = count + 1
+  end
+  0
+end
+
+def show_hex(label, value) do
+  pad(label, 26)
+  text = hex_to_string(value)
+  print_string(text)
+  free(text)
+end
+
+def show(label, value) do
+  pad(label, 26)
+  print(value)
+end
+
+def type_name(1), do: "relocatable (.o)"
+def type_name(2), do: "executable"
+def type_name(3), do: "shared object / position-independent executable"
+def type_name(4), do: "core dump"
+def type_name(_), do: "unknown"
+
+def machine_name(0x3e), do: "x86-64"
+def machine_name(0xb7), do: "AArch64 (ARM 64-bit)"
+def machine_name(0x28), do: "ARM 32-bit"
+def machine_name(0xf3), do: "RISC-V"
+def machine_name(0x08), do: "MIPS"
+def machine_name(_), do: "other"
+
+def section_type_name(0), do: "NULL"
+def section_type_name(1), do: "PROGBITS"
+def section_type_name(2), do: "SYMTAB"
+def section_type_name(3), do: "STRTAB"
+def section_type_name(4), do: "RELA"
+def section_type_name(5), do: "HASH"
+def section_type_name(6), do: "DYNAMIC"
+def section_type_name(7), do: "NOTE"
+def section_type_name(8), do: "NOBITS"
+def section_type_name(11), do: "DYNSYM"
+def section_type_name(14), do: "INIT_ARRAY"
+def section_type_name(15), do: "FINI_ARRAY"
+def section_type_name(0x6ffffff6), do: "GNU_HASH"
+def section_type_name(0x6ffffffe), do: "VERNEED"
+def section_type_name(0x6fffffff), do: "VERSYM"
+def section_type_name(_), do: "other"
+
+# One section header is 64 bytes:
+#   +0 name (where it starts in the name table, 32 bits)   +4 type (32 bits)
+#   +24 offset in the file   +32 size
+def list_sections(file, table, count, size, names) do
+  index = 0
+  while index < count do
+    entry = file + table + index * size
+    number = integer_to_string(index)
+    write_string("  [")
+    pad(number, 3)
+    write_string("] ")
+    free(number)
+    pad(names + load_32(entry), 20)      # the name is text inside the file itself
+    pad(section_type_name(load_32(entry + 4)), 12)
+    offset = hex_to_string(load_word(entry + 24))
+    pad(offset, 10)
+    free(offset)
+    length = hex_to_string(load_word(entry + 32))
+    print_string(length)
+    free(length)
+    index = index + 1
+  end
+  count
+end
+
+length = file_size(path)
+file = map_file(path, 0, 0)          # read-only here: /bin/ls isn't ours to write
+
+# The magic number: 7f 'E' 'L' 'F'. Read as one 32-bit number it's 0x464c457f,
+# because x86-64 is little-endian: the first byte is the lowest.
+hex_dump(file, 16)
+if load_32(file) != 0x464c457f do
+  print_string("not an ELF file")
+else
+  show("size in bytes", length)
+  show("class (2 = 64-bit)", load_byte(file + 4))
+  show("byte order (1 = little)", load_byte(file + 5))
+  pad("type", 26)
+  print_string(type_name(load_16(file + 16)))
+  pad("machine", 26)
+  print_string(machine_name(load_16(file + 18)))
+  show_hex("entry point", load_word(file + 24))
+  show("program headers at", load_word(file + 32))
+  show("section headers at", load_word(file + 40))
+  show("program header count", load_16(file + 56))
+  show("section header count", load_16(file + 60))
+
+  # The section names live in a section of their own; the header says which.
+  table = load_word(file + 40)
+  size = load_16(file + 58)
+  count = load_16(file + 60)
+  names_entry = file + table + load_16(file + 62) * size
+  names = file + load_word(names_entry + 24)
+  print_string("")
+  print_string("  [Nr] Name                Type        Offset    Size")
+  list_sections(file, table, count, size, names)
+end
+
+unmap(file, length)

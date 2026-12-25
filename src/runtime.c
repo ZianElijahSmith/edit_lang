@@ -2,6 +2,7 @@
 
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <setjmp.h>
@@ -9,7 +10,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -29,6 +32,13 @@ static uintptr_t               g_entry_rsp = 0;
 static char                    g_runtime_error[1024];
 static bool                    g_signals_installed = false;
 static uint8_t                 g_altstack_buffer[65536];
+
+/* A copy of the crashed stack, taken inside the signal handler. After siglongjmp the
+ * error-reporting code reuses that stack memory, so the return addresses that say
+ * "called from show/0" must be read from this copy, not from the live stack. */
+static uint8_t                 g_crash_stack[65536];
+static uintptr_t               g_crash_stack_base = 0;     /* the address g_crash_stack[0] came from */
+static size_t                  g_crash_stack_length = 0;
 
 static const char *signal_reason(int signal_number) {
     switch (signal_number) {
@@ -54,6 +64,16 @@ static void edit_signal_handler(int signal_number, siginfo_t *info, void *contex
     g_crash_rip = (uintptr_t)user_context->uc_mcontext.gregs[REG_RIP];
     g_crash_rsp = (uintptr_t)user_context->uc_mcontext.gregs[REG_RSP];
     g_crash_rbp = (uintptr_t)user_context->uc_mcontext.gregs[REG_RBP];
+    /* This handler runs on the alternate stack, so the crashed stack is still intact: copy it.
+     * Not for a stack overflow (over 1 MB deep): rsp may point into the guard page there. */
+    g_crash_stack_base = g_crash_rsp & ~(uintptr_t)7;
+    g_crash_stack_length = 0;
+    if (g_entry_rsp > g_crash_stack_base && g_entry_rsp - g_crash_stack_base <= 1024u * 1024u) {
+        size_t length = g_entry_rsp - g_crash_stack_base;
+        if (length > sizeof(g_crash_stack)) length = sizeof(g_crash_stack);
+        memcpy(g_crash_stack, (const void *)g_crash_stack_base, length);
+        g_crash_stack_length = length;
+    }
     g_in_native = 0;
     siglongjmp(g_edit_jump, 1);
 }
@@ -145,24 +165,33 @@ void rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size_t si
     }
 }
 
+/* Reads one word of the crashed stack from the copy the signal handler made. */
+static bool read_crash_stack(uintptr_t address, uintptr_t *value_out) {
+    if (address < g_crash_stack_base || (address & 7) != 0) return false;
+    size_t offset = address - g_crash_stack_base;
+    if (offset + 8 > g_crash_stack_length) return false;
+    memcpy(value_out, g_crash_stack + offset, 8);
+    return true;
+}
+
 /* A crash inside a builtin or libc: walk the frame-pointer chain back to edit code. */
-static bool describe_from_frames(Runtime *rt, uintptr_t frame, uintptr_t low, char *buffer, size_t size) {
+static bool describe_from_frames(Runtime *rt, uintptr_t frame, char *buffer, size_t size) {
     for (int depth = 0; depth < 64; depth++) {
-        if (frame < low || frame >= g_entry_rsp || (frame & 7) != 0) return false;
-        const uintptr_t *pointer = (const uintptr_t *)frame;
-        uintptr_t return_address = pointer[1];
+        uintptr_t saved_frame = 0, return_address = 0;
+        if (!read_crash_stack(frame, &saved_frame) || !read_crash_stack(frame + 8, &return_address)) return false;
         if (describe_code_address(rt, return_address - 1, buffer, size)) return true;
-        if (pointer[0] <= frame) return false;
-        frame = pointer[0];
+        if (saved_frame <= frame) return false;
+        frame = saved_frame;
     }
     return false;
 }
 
 /* libc code may reuse rbp, breaking the frame chain. Fallback: scan the stack
  * for a return address just after one of edit's `call r10` (41 ff d2). */
-static bool describe_from_stack_scan(Runtime *rt, uintptr_t low, char *buffer, size_t size) {
-    for (uintptr_t slot = low & ~(uintptr_t)7; slot + 8 <= g_entry_rsp; slot += 8) {
-        uintptr_t value = *(const uintptr_t *)slot;
+static bool describe_from_stack_scan(Runtime *rt, char *buffer, size_t size) {
+    for (size_t offset = 0; offset + 8 <= g_crash_stack_length; offset += 8) {
+        uintptr_t value = 0;
+        memcpy(&value, g_crash_stack + offset, 8);
         if (value < 3 || !describe_code_address(rt, value - 1, buffer, size)) continue;
         const uint8_t *call = (const uint8_t *)(value - 3);
         if (call[0] == 0x41 && call[1] == 0xff && call[2] == 0xd2) return true;
@@ -189,8 +218,9 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
 
     int jumped = sigsetjmp(g_edit_jump, 1);
     if (jumped == 0) {
-        volatile char stack_anchor = 0;
-        g_entry_rsp = (uintptr_t)&stack_anchor;
+        /* The real stack, not a local's address: with -fsanitize=address a local
+         * can live on a separate "fake stack" in the heap. */
+        g_entry_rsp = (uintptr_t)__builtin_frame_address(0);
         g_in_native = 1;
         int64_t value = function();
         g_in_native = 0;
@@ -208,8 +238,8 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
     CodeCell *fault_cell = cell_at_address(rt, g_crash_rip);
     if (!describe_code_address(rt, g_crash_rip, where, sizeof(where))) {
         char caller[160];
-        if (describe_from_frames(rt, g_crash_rbp, g_crash_rsp, caller, sizeof(caller)) ||
-            describe_from_stack_scan(rt, g_crash_rsp, caller, sizeof(caller))) {
+        if (describe_from_frames(rt, g_crash_rbp, caller, sizeof(caller)) ||
+            describe_from_stack_scan(rt, caller, sizeof(caller))) {
             snprintf(where, sizeof(where), "a builtin called from %s", caller);
         } else {
             snprintf(where, sizeof(where), "0x%llx", (unsigned long long)g_crash_rip);
@@ -351,6 +381,36 @@ bool rt_init(Runtime *rt, char *error, size_t error_size) {
     return true;
 }
 
+/* ---------- Top-level variables ---------- */
+
+TopVariable *rt_find_variable(Runtime *rt, const char *name) {
+    for (size_t i = 0; i < rt->variable_count; i++) {
+        if (strcmp(rt->variables[i]->name, name) == 0) return rt->variables[i];
+    }
+    return NULL;
+}
+
+TopVariable *rt_get_or_create_variable(Runtime *rt, const char *name) {
+    TopVariable *variable = rt_find_variable(rt, name);
+    if (variable) return variable;
+    if (rt->variable_count == rt->variable_capacity) {
+        size_t next = rt->variable_capacity ? rt->variable_capacity * 2 : 16;
+        TopVariable **grown = realloc(rt->variables, next * sizeof(TopVariable *));
+        if (!grown) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+        rt->variables = grown;
+        rt->variable_capacity = next;
+    }
+    variable = calloc(1, sizeof(TopVariable));   /* its own allocation, so its address never changes */
+    if (!variable) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    snprintf(variable->name, sizeof(variable->name), "%s", name);
+    rt->variables[rt->variable_count++] = variable;
+    return variable;
+}
+
+void rt_drop_variables_after(Runtime *rt, size_t count) {
+    while (rt->variable_count > count) free(rt->variables[--rt->variable_count]);
+}
+
 void rt_destroy(Runtime *rt) {
     for (int i = 0; i < rt->cell_count; i++) {
         CodeCell *cell = rt->cells[i];
@@ -374,6 +434,8 @@ void rt_destroy(Runtime *rt) {
     free(rt->templates);
     for (size_t i = 0; i < rt->literal_count; i++) free(rt->literals[i]);
     free(rt->literals);
+    rt_drop_variables_after(rt, 0);
+    free(rt->variables);
     free(rt->top_insns);
 
     Arena *arenas[2] = { &rt->code, &rt->trampolines };
@@ -748,6 +810,197 @@ int64_t rt_builtin_allocate(int64_t bytes) {
 int64_t rt_builtin_free(int64_t address) {
     free((void *)(uintptr_t)address);
     return 0;
+}
+
+/* ---------- Files, devices and system calls ----------
+ * Words only, like the kernel: these return a number, and a failure is a negative
+ * error code (-2 is "no such file"); error_text(code) says what it means.
+ * read_file and map_file give back an address, so they stop with an error instead. */
+
+/* system_call(number, a, b, c, d, e): the raw Linux system call. The kernel takes its
+ * arguments in rdi, rsi, rdx, r10, r8 (and r9), and returns -errno on failure. */
+int64_t rt_builtin_system_call(int64_t number, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e) {
+    register int64_t fourth __asm__("r10") = d;
+    register int64_t fifth __asm__("r8") = e;
+    int64_t result;
+    __asm__ volatile ("syscall"
+                      : "=a"(result)
+                      : "a"(number), "D"(a), "S"(b), "d"(c), "r"(fourth), "r"(fifth)
+                      : "rcx", "r11", "memory");
+    return result;
+}
+
+static bool word_is_atom(Runtime *rt, int64_t word, const char *name) {
+    return word == rt_intern_string(rt, name);
+}
+
+static int64_t failure(void) { return -(int64_t)errno; }
+
+/* open(path, mode): mode is :read, :write (create or empty it), :append, :read_write,
+ * or a raw number of O_* flags. Gives the file descriptor. */
+int64_t rt_builtin_open(Runtime *rt, const char *path, int64_t mode) {
+    if (!path) return -EFAULT;
+    int flags;
+    if      (word_is_atom(rt, mode, "read"))       flags = O_RDONLY;
+    else if (word_is_atom(rt, mode, "write"))      flags = O_WRONLY | O_CREAT | O_TRUNC;
+    else if (word_is_atom(rt, mode, "append"))     flags = O_WRONLY | O_CREAT | O_APPEND;
+    else if (word_is_atom(rt, mode, "read_write")) flags = O_RDWR | O_NOCTTY;
+    else                                           flags = (int)mode;
+    int fd = open(path, flags | O_CLOEXEC, 0644);
+    return fd < 0 ? failure() : fd;
+}
+
+int64_t rt_builtin_read(int64_t fd, int64_t buffer, int64_t length) {
+    if (length < 0) return -EINVAL;
+    ssize_t count = read((int)fd, (void *)(uintptr_t)buffer, (size_t)length);
+    return count < 0 ? failure() : count;
+}
+
+int64_t rt_builtin_write(int64_t fd, int64_t buffer, int64_t length) {
+    if (length < 0) return -EINVAL;
+    ssize_t count = write((int)fd, (const void *)(uintptr_t)buffer, (size_t)length);
+    return count < 0 ? failure() : count;
+}
+
+int64_t rt_builtin_close(int64_t fd) {
+    return close((int)fd) < 0 ? failure() : 0;
+}
+
+/* seek(fd, offset, from): from is :start, :current or :end. Gives the new position. */
+int64_t rt_builtin_seek(Runtime *rt, int64_t fd, int64_t offset, int64_t from) {
+    int whence;
+    if      (word_is_atom(rt, from, "start"))   whence = SEEK_SET;
+    else if (word_is_atom(rt, from, "current")) whence = SEEK_CUR;
+    else if (word_is_atom(rt, from, "end"))     whence = SEEK_END;
+    else                                        whence = (int)from;
+    off_t position = lseek((int)fd, (off_t)offset, whence);
+    return position < 0 ? failure() : (int64_t)position;
+}
+
+int64_t rt_builtin_ioctl(int64_t fd, int64_t request, int64_t argument) {
+    int result = ioctl((int)fd, (unsigned long)request, (void *)(uintptr_t)argument);
+    return result < 0 ? failure() : result;
+}
+
+int64_t rt_builtin_file_size(const char *path) {
+    struct stat information;
+    if (!path) return -EFAULT;
+    if (stat(path, &information) < 0) return failure();
+    return (int64_t)information.st_size;
+}
+
+static void io_error(const char *what, const char *path) {
+    snprintf(g_runtime_error, sizeof(g_runtime_error), "%s(\"%s\"): %s", what, path ? path : "", strerror(errno));
+    raise_runtime_error();
+}
+
+/* read_file(path): the whole file in new memory (one extra 0 byte at the end, so text
+ * works with print_string). free(address) gives it back; file_size(path) is its length. */
+int64_t rt_builtin_read_file(const char *path) {
+    int fd = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
+    if (fd < 0) { io_error("read_file", path); return 0; }
+    struct stat information;
+    if (fstat(fd, &information) < 0) { int saved = errno; close(fd); errno = saved; io_error("read_file", path); return 0; }
+    size_t capacity = information.st_size > 0 ? (size_t)information.st_size : 4096;
+    size_t length = 0;
+    uint8_t *buffer = malloc(capacity + 1);
+    if (!buffer) { fprintf(stderr, "edit: out of memory (read_file)\n"); exit(1); }
+    for (;;) {   /* files in /proc and /sys report size 0, so read until the end */
+        if (length == capacity) {
+            capacity *= 2;
+            uint8_t *grown = realloc(buffer, capacity + 1);
+            if (!grown) { fprintf(stderr, "edit: out of memory (read_file)\n"); exit(1); }
+            buffer = grown;
+        }
+        ssize_t count = read(fd, buffer + length, capacity - length);
+        if (count < 0) { int saved = errno; free(buffer); close(fd); errno = saved; io_error("read_file", path); return 0; }
+        if (count == 0) break;
+        length += (size_t)count;
+    }
+    close(fd);
+    buffer[length] = 0;
+    return (int64_t)(uintptr_t)buffer;
+}
+
+/* write_file(path, address, length): creates or replaces the file. Gives the bytes written. */
+int64_t rt_builtin_write_file(const char *path, int64_t buffer, int64_t length) {
+    if (!path) return -EFAULT;
+    if (length < 0) return -EINVAL;
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return failure();
+    size_t done = 0;
+    while (done < (size_t)length) {
+        ssize_t count = write(fd, (const uint8_t *)(uintptr_t)buffer + done, (size_t)length - done);
+        if (count < 0) { int64_t code = failure(); close(fd); return code; }
+        done += (size_t)count;
+    }
+    close(fd);
+    return (int64_t)done;
+}
+
+/* map_file(path, offset, length): the file's bytes mapped straight into memory, shared,
+ * so a store changes the file (or the device). Read-only if the file can't be written.
+ * length 0 means "to the end of the file". unmap(address, length) lets go. */
+int64_t rt_builtin_map_file(const char *path, int64_t offset, int64_t length) {
+    if (!path) { errno = EFAULT; io_error("map_file", path); return 0; }
+    int protection = PROT_READ | PROT_WRITE;
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+    if (fd < 0) { protection = PROT_READ; fd = open(path, O_RDONLY | O_CLOEXEC); }
+    if (fd < 0) { io_error("map_file", path); return 0; }
+    if (length == 0) {
+        struct stat information;
+        if (fstat(fd, &information) < 0 || information.st_size <= offset) {
+            close(fd);
+            snprintf(g_runtime_error, sizeof(g_runtime_error),
+                     "map_file(\"%s\"): give a length (the file is empty past offset %lld, or is a device)", path, (long long)offset);
+            raise_runtime_error();
+            return 0;
+        }
+        length = information.st_size - offset;
+    }
+    void *address = mmap(NULL, (size_t)length, protection, MAP_SHARED, fd, (off_t)offset);
+    int saved = errno;
+    close(fd);
+    if (address == MAP_FAILED) { errno = saved; io_error("map_file", path); return 0; }
+    return (int64_t)(uintptr_t)address;
+}
+
+int64_t rt_builtin_unmap(int64_t address, int64_t length) {
+    return munmap((void *)(uintptr_t)address, (size_t)length) < 0 ? failure() : 0;
+}
+
+/* error_text(code): what a negative result means, as new text ("No such file or directory"). */
+int64_t rt_builtin_error_text(int64_t code) {
+    return (int64_t)(uintptr_t)copy_string(strerror((int)(code < 0 ? -code : code)));
+}
+
+/* bits(value, start, count): count bits of value starting at bit start, as an unsigned number. */
+int64_t rt_builtin_bits(int64_t value, int64_t start, int64_t count) {
+    if (start < 0 || start > 63 || count <= 0) return 0;
+    uint64_t shifted = (uint64_t)value >> start;
+    if (count >= 64) return (int64_t)shifted;
+    return (int64_t)(shifted & ((1ULL << count) - 1));
+}
+
+/* hex_dump(address, length): like xxd: offset, 16 bytes in hex, and the printable ones as text. */
+int64_t rt_builtin_hex_dump(int64_t address, int64_t length) {
+    const uint8_t *bytes = (const uint8_t *)(uintptr_t)address;
+    for (int64_t line = 0; line < length; line += 16) {
+        printf("%08llx: ", (unsigned long long)line);
+        for (int64_t i = 0; i < 16; i++) {
+            if (line + i < length) printf("%02x", bytes[line + i]);
+            else                   printf("  ");
+            if (i % 2 == 1) putchar(' ');
+        }
+        putchar(' ');
+        for (int64_t i = 0; i < 16 && line + i < length; i++) {
+            uint8_t byte = bytes[line + i];
+            putchar(byte >= 0x20 && byte < 0x7f ? byte : '.');
+        }
+        putchar('\n');
+    }
+    fflush(stdout);
+    return length;
 }
 
 int64_t rt_builtin_tcp_listen(const char *host, int64_t port) {

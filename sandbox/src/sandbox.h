@@ -1,0 +1,45 @@
+/* edit_sandbox: load edit code (or raw x86-64 machine code) and find out what it does
+ * before you trust it. A separate program that ships with edit_lang, the way pip
+ * ships with Python.
+ *
+ *   check  reads the code without running it (edit's own parser) and lists every call
+ *          that reaches outside: files, devices, system calls, network, raw memory
+ *          stores, code patching.
+ *   run    runs it in a child process the kernel locks down (Landlock for files and
+ *          the network, seccomp for system calls, resource limits, a time limit), and
+ *          reports what it tried to do.
+ *   bytes  the same for raw machine code: bytes cut from a firmware image or a binary. */
+#ifndef EDIT_SANDBOX_H
+#define EDIT_SANDBOX_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define SANDBOX_MAX_PATHS 32
+
+typedef struct {
+    const char *read_paths[SANDBOX_MAX_PATHS];   /* --read PATH: may read (and run) */
+    size_t      read_count;
+    const char *write_paths[SANDBOX_MAX_PATHS];  /* --write PATH: may read, write, create */
+    size_t      write_count;
+    bool        network;        /* --network: TCP and other sockets allowed */
+    bool        trace_all;      /* --trace-all: report every system call */
+    bool        keep_scratch;   /* --keep: don't delete the scratch folder */
+    int         time_limit;     /* --time SECONDS (wall clock; CPU time is limited too) */
+    int         memory_limit;   /* --memory MEGABYTES (address space) */
+} SandboxPolicy;
+
+/* system_call_names.c */
+const char *system_call_name(long number);
+long        system_call_number(const char *name);
+
+/* check.c: 0 = nothing reaches outside, 1 = something does, 2 = can't read or parse */
+int check_file(const char *path);
+
+/* run.c: 0 = stayed inside and finished, 1 = tried to reach outside,
+ * 2 = crashed / failed / ran out of time, 3 = couldn't set up the sandbox */
+int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const char *code_path);
+int run_machine_code(const SandboxPolicy *policy, const char *code_path, long offset, long length);
+
+#endif

@@ -594,6 +594,7 @@ const char *op_symbol(OpKind op) {
         case OP_CARET:   return "^";
         case OP_SHL:     return "<<";
         case OP_SHR:     return ">>";
+        case OP_USHR:    return ">>>";
         case OP_EQ:      return "==";
         case OP_NEQ:     return "!=";
         case OP_LT:      return "<";

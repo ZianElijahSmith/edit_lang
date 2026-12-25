@@ -58,6 +58,7 @@ typedef enum {
     ETOKEN_CARET,
     ETOKEN_SHL,
     ETOKEN_SHR,
+    ETOKEN_USHR,
     ETOKEN_EQ,
     ETOKEN_NEQ,
     ETOKEN_LT,
@@ -275,6 +276,7 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
         if (ch == '<' && next == '=') { etoken_push(out, (ExToken){ .kind = ETOKEN_LE,     .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '>' && next == '=') { etoken_push(out, (ExToken){ .kind = ETOKEN_GE,     .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '<' && next == '<') { etoken_push(out, (ExToken){ .kind = ETOKEN_SHL,    .line = line, .column = start_column }); index += 2; column += 2; continue; }
+        if (ch == '>' && next == '>' && source[index + 2] == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_USHR, .line = line, .column = start_column }); index += 3; column += 3; continue; }
         if (ch == '>' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_SHR,    .line = line, .column = start_column }); index += 2; column += 2; continue; }
 
         ExTokenKind single = ETOKEN_EOF;
@@ -742,7 +744,7 @@ static OpKind etoken_to_op(ExTokenKind kind) {
         case ETOKEN_PLUS: return OP_PLUS; case ETOKEN_MINUS: return OP_MINUS; case ETOKEN_CONCAT: return OP_CONCAT;
         case ETOKEN_STAR: return OP_STAR; case ETOKEN_SLASH: return OP_SLASH; case ETOKEN_PERCENT: return OP_PERCENT;
         case ETOKEN_AMP:  return OP_AMP;  case ETOKEN_BAR:   return OP_BAR;   case ETOKEN_CARET: return OP_CARET;
-        case ETOKEN_SHL:  return OP_SHL;  case ETOKEN_SHR:   return OP_SHR;
+        case ETOKEN_SHL:  return OP_SHL;  case ETOKEN_SHR:   return OP_SHR;  case ETOKEN_USHR: return OP_USHR;
         case ETOKEN_EQ:   return OP_EQ;   case ETOKEN_NEQ:   return OP_NEQ;
         case ETOKEN_LT:   return OP_LT;   case ETOKEN_LE:    return OP_LE;
         case ETOKEN_GT:   return OP_GT;   case ETOKEN_GE:    return OP_GE;
@@ -786,7 +788,7 @@ static Expr *eparse_add(ExParser *p) {
 }
 static Expr *eparse_shift(ExParser *p) {
     Expr *l = eparse_add(p);
-    while (!p->failed && (epeek(p)->kind == ETOKEN_SHL || epeek(p)->kind == ETOKEN_SHR)) {
+    while (!p->failed && (epeek(p)->kind == ETOKEN_SHL || epeek(p)->kind == ETOKEN_SHR || epeek(p)->kind == ETOKEN_USHR)) {
         const ExToken *op = eadvance(p);
         Expr *r = eparse_add(p);
         if (p->failed) { expr_free(l); return NULL; }

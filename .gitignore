@@ -1,3 +1,4 @@
 /edit_lang
 src/*.o
 *.edit.tmp
+/sandbox/edit_sandbox
