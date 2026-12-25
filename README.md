@@ -2,7 +2,7 @@
 ## In Experimental phase
 ## Currently works on Linux x86-64 and ARM64 (tested on an Android phone in Termux)
 
-Inspired by Mel Kaye, who wrote self-rewriting programs in raw hexadecimal on the LGP-30, **Edit** is a self-rewriting programming language built around raw 64-bit machine words.
+Inspired by Mel Kaye, who wrote self-rewriting programs in raw hexadecimal on the LGP-30, **Edit_lang** is a self-rewriting programming language built around raw 64-bit machine words.
 
 Edit uses Elixir like syntax and compiles straight to native machine code (x86-64, or ARM64 on a Raspberry Pi or an Android phone), no bytecode interpreter, no hidden type tags, and no guessing what a word means. You can rewrite functions at the language level while they run, or read and patch your own live machine code byte by byte and bit by bit.
 
