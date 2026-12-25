@@ -20,6 +20,7 @@ Contents
   edit_lang -i FILE.edit [ARGUMENT...]  run a file, then the prompt
   edit_lang -e 'CODE' [ARGUMENT...]     run code from the command line
   edit_lang                             the prompt
+  edit_lang --version                   which version this is
 
 A file's functions are defined first, then its top-level code runs from top to
 bottom. A file with functions and no top-level code runs main(), if it has one.
@@ -96,7 +97,10 @@ From the tightest to the loosest. Those that share a row go left to right.
     print(x)                            # 6
 
 A name is letters, digits and _, and can end in ? or !. It starts with a letter
-or _. An assignment gives its value.
+or _. An assignment gives its value. These words are taken:
+
+  def defmodule do end if unless else cond case when while break return once
+  alter unquote bake and or not true false nil
 
 A variable belongs to the function it's in. Functions don't see the variables of
 the top-level code. Use a parameter or an @attribute.
@@ -153,6 +157,15 @@ Everything gives a value: a block gives its last one.
 "if" without an else, and "cond" or "case" where nothing fits, give 0. So does
 "while". "unless" is "if not".
 
+"break" leaves the innermost while:
+
+    n = 0
+    while true do
+      n = n + 1
+      if n * n > 50, do: break
+    end
+    print(n)                            # 8
+
 Patterns, for case and for a function's parameters:
 
   5  -5  true  nil  :name    that word
@@ -182,6 +195,19 @@ always fits.
 
     print_string(describe(-3))          # negative
     print(20 |> add(1) |> add(2))       # 23
+
+A function gives its last value. "return x" leaves it earlier with x, from
+inside loops too, and "return" alone gives 0:
+
+    def find(text, byte) do
+      i = 0
+      while i < string_length(text) do
+        if string_byte(text, i) == byte, do: return i
+        i = i + 1
+      end
+      -1
+    end
+    print(find("a=b", 61))              # 1
 
 - The clauses of a function are tried in order, top to bottom. If none fits,
   the program stops with an error.
@@ -215,7 +241,8 @@ rewrite(text)
     compiles text with one or more "def"s in it, the same way.
 
 once do ... end
-    runs one time, then patches itself out of the machine code.
+    runs one time, then patches itself out of the machine code. Leaving it with
+    break or return counts as that one time.
 
 :f names a function for the builtins that take one. When functions share a name,
 say which one: :f/2.
@@ -236,6 +263,20 @@ patch_bit change them in place:
 
 A patch is a new version, so revert(:f) takes it back. The bytes are the
 machine's own: see 04_mel_patch.edit (x86-64) and 04_mel_patch_arm64.edit.
+
+address.(arguments) calls the machine code at an address, so a function can be
+given to another one:
+
+    def double(x), do: x * 2
+    def both(g, a, b), do: g.(a) + g.(b)
+    print(both(code_address(:double), 3, 4))      # 14
+
+- The dot is what makes it an address: g(x) calls a function named g.
+- An address stays with the version it was taken from. code_address(:f).(x)
+  looks it up again, so it always runs the newest one.
+- Nothing checks the number of arguments, or that the code there is a function.
+  It's called the way C calls one: up to 6 words in, one word out. A place that
+  holds no code at all is an error.
 
 
 9. BUILTIN FUNCTIONS

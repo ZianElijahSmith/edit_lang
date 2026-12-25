@@ -16,6 +16,7 @@ typedef enum {
     KIND_NETWORK,
     KIND_MEMORY_STORES,
     KIND_CODE_CHANGES,
+    KIND_ADDRESS_CALLS,
     KIND_COUNT
 } Kind;
 
@@ -26,6 +27,7 @@ static const char *const KIND_TITLES[KIND_COUNT] = {
     "network",
     "raw memory stores",
     "code changes while running",
+    "calls to an address",
 };
 
 typedef struct { const char *name; Kind kind; const char *meaning; } Rule;
@@ -116,6 +118,10 @@ static void walk(Checker *checker, const Expr *expr, Visit visit) {
         case EXPR_CALL:
             for (size_t i = 0; i < expr->as.call.args.count; i++) walk(checker, expr->as.call.args.items[i], visit);
             break;
+        case EXPR_CALL_ADDRESS:
+            walk(checker, expr->as.call_address.target, visit);
+            for (size_t i = 0; i < expr->as.call_address.args.count; i++) walk(checker, expr->as.call_address.args.items[i], visit);
+            break;
         case EXPR_RETURN: walk(checker, expr->as.return_expr.value, visit); break;
         case EXPR_IF:
             walk(checker, expr->as.if_expr.cond, visit);
@@ -187,6 +193,10 @@ static bool is_device_path(const char *text) {
 static void describe_call(Checker *checker, const Expr *expr) {
     if (expr->kind == EXPR_ALTER) {
         add_line(checker, KIND_CODE_CHANGES, expr->line, "alter %s: replaces a function while it runs", expr->as.alter_expr.target_name);
+        return;
+    }
+    if (expr->kind == EXPR_CALL_ADDRESS) {
+        add_line(checker, KIND_ADDRESS_CALLS, expr->line, "%-38s runs whatever machine code is there (this check can't see it)", "address.(...)");
         return;
     }
     if (expr->kind != EXPR_CALL) return;
@@ -273,8 +283,8 @@ int check_file(const char *path) {
         }
         printf("\n");
         if (checker.touches_device_path) printf("note: it names a path in /dev, /sys or /proc (hardware or the kernel)\n");
-        if (checker.counts[KIND_MEMORY_STORES] || checker.counts[KIND_SYSTEM_CALLS] || checker.counts[KIND_CODE_CHANGES]) {
-            printf("note: raw stores, raw system calls and code changes can do things a reading can't predict;\n"
+        if (checker.counts[KIND_MEMORY_STORES] || checker.counts[KIND_SYSTEM_CALLS] || checker.counts[KIND_CODE_CHANGES] || checker.counts[KIND_ADDRESS_CALLS]) {
+            printf("note: raw stores, raw system calls, code changes and calls to an address can do things a reading can't predict;\n"
                    "      `%s run %s` shows what it really does, inside the sandbox\n", program_name, path);
         }
     }

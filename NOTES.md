@@ -141,6 +141,16 @@ What a script needs before it's a tool:
 - **A function can't take a builtin's name.** Calls always went to the builtin, so `def exit(x)` was ignored without a word. New builtins would have made that happen more often.
 - **melbox:** `melbox run FILE.edit -- ARGUMENT...` passes arguments on. The `--` keeps them apart from melbox's own options, so nothing meant for the code can loosen the sandbox. A loaded file needs `--read`, and `check` lists `load_file`.
 
+## 2026-12-25: break, return, calls to an address, and --version
+
+- **`break` and `return`** are jumps. `return f(x)` is a tail call, so it takes no stack. Both can sit anywhere a value can (`if n == 0, do: return 5`, `x = y or return`).
+- **Leaving `once` early** still marks it as done. The block rewrites its own jump at the end, so a `return` in the middle would have skipped that and run the block again. Now every way out does the rewrite first.
+- **`address.(arguments)`** is Elixir's syntax for calling a function value. The dot is needed because `g(x)` already means "the function named g". It's called like a C function, with nothing checked: any address with code works.
+- **An address stays with its version.** `code_address(:f)` is where that version's bytes are, and `alter` puts the new version somewhere else. `code_address(:f).(x)` looks it up each time and always runs the newest.
+- **A call to a place without code** says so, with the line that called it: the crash is at the address itself, so the return address says where it came from.
+- **`source` lost parentheses** around an assignment inside an operator: `(x = 5) + 1` came out as `x = 5 + 1`, which gives `x` another value. `return` would have had the same problem.
+- **melbox `check`** lists calls to an address, since it can't see what they run.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

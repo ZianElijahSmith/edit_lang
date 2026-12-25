@@ -1,6 +1,8 @@
 #ifndef EDIT_H
 #define EDIT_H
 
+#define EDIT_VERSION "0.9.0"
+
 /* edit: a self-rewriting language of raw 64-bit words (Elixir-like syntax, x86-64 JIT).
  * Every value is one machine word. There are no type tags: 10 is 0x0a in the
  * machine code, a string is the address of its bytes, and the program decides
@@ -87,7 +89,9 @@ typedef enum {
     EXPR_UNARY,
     EXPR_BINARY,
     EXPR_CALL,
-    EXPR_RETURN,
+    EXPR_CALL_ADDRESS,   /* address.(arguments): calls the machine code at an address */
+    EXPR_RETURN,         /* return, return value: leaves the function */
+    EXPR_BREAK,          /* leaves the innermost while */
     EXPR_IF,
     EXPR_COND,
     EXPR_CASE,
@@ -145,7 +149,11 @@ struct Expr {
             ExprList args;
         } call;
         struct {
-            Expr *value;
+            Expr    *target;
+            ExprList args;
+        } call_address;
+        struct {
+            Expr *value;        /* NULL for a plain "return", which gives 0 */
         } return_expr;
         struct {
             Expr *cond;

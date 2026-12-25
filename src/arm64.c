@@ -46,6 +46,16 @@ typedef struct {
     char        note[EDIT_MAX_NAME + 32];
 } Literal;
 
+/* The while and once blocks around the code being compiled. break and return jump out of them. */
+typedef struct Scope {
+    bool          is_loop;
+    size_t       *sites;         /* while: the jumps of its breaks. once: every place that marks it as done */
+    size_t        site_count;
+    size_t        site_capacity;
+    size_t        jump_offset;   /* once: the jump that gets rewritten */
+    struct Scope *outer;
+} Scope;
+
 typedef struct {
     Runtime   *rt;
     uint8_t   *buffer;
@@ -64,6 +74,8 @@ typedef struct {
     int        frame_bytes;
     bool       top_level;
     const char *file;        /* the loaded file this code is from, or NULL */
+
+    Scope     *scope;        /* the innermost while or once block */
 
     Literal   *literals;
     size_t     literal_count;
@@ -533,6 +545,53 @@ static void start_at_zero(void *context, const char *name) {
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
 
 /* Every instruction remembers the source line it came from (for error messages). */
+static void add_site(Scope *scope, size_t site) {
+    if (scope->site_count == scope->site_capacity) {
+        scope->site_capacity = scope->site_capacity ? scope->site_capacity * 2 : 4;
+        scope->sites = realloc(scope->sites, scope->site_capacity * sizeof(size_t));
+        if (!scope->sites) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    }
+    scope->sites[scope->site_count++] = site;
+}
+
+static bool inside_once(const Emitter *e) {
+    for (const Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) return true;
+    return false;
+}
+
+/* Rewrites the jump in front of a once block, so the block never runs again. Keeps the value in x0. */
+static void emit_once_done(Emitter *e, Scope *once) {
+    int value_slot = alloc_slot(e);
+    store_slot(e, value_slot, ARM64_X0);
+    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+    size_t address_index = emit_word(e, arm64_ldr_literal(ARM64_X1, 0), "ldr x1, =<the once branch>");
+    add_literal(e, e->insns[address_index].offset, LITERAL_CODE_ADDRESS, once->jump_offset, "the once branch");
+    load_constant(e, ARM64_X2, 0, "the branch past the block");
+    add_site(once, e->literal_count - 1);   /* an index: the array can move */
+    call_address(e, (void *)(uintptr_t)arm64_patch_word, "arm64_patch_word  ; rewrite the once branch!");
+    load_slot(e, ARM64_X0, value_slot);
+}
+
+static void emit_break(Emitter *e, const Expr *expr) {
+    Scope *loop = e->scope;
+    while (loop && !loop->is_loop) loop = loop->outer;
+    if (!loop) { emit_error(e, "line %d: break only works inside a while", expr->line); return; }
+    for (Scope *scope = e->scope; scope != loop; scope = scope->outer) emit_once_done(e, scope);
+    add_site(loop, emit_jump(e));
+}
+
+static void emit_return(Emitter *e, const Expr *expr) {
+    if (e->top_level) {
+        emit_error(e, "line %d: return only works inside a function (exit(code) ends the program)", expr->line);
+        return;
+    }
+    if (expr->as.return_expr.value) emit_expr(e, expr->as.return_expr.value, !inside_once(e));
+    else load_zero(e, ARM64_X0);
+    if (e->failed) return;
+    for (Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) emit_once_done(e, scope);
+    emit_epilogue(e);
+}
+
 static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
     if (!expr || e->failed) return;
     int saved_line = e->current_line;
@@ -566,10 +625,40 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
-        case EXPR_RETURN:
-            emit_expr(e, expr->as.return_expr.value, true);
-            if (!e->failed) emit_epilogue(e);
+        case EXPR_RETURN: emit_return(e, expr); break;
+        case EXPR_BREAK:  emit_break(e, expr);  break;
+
+        case EXPR_CALL_ADDRESS: {
+            const Expr *target = expr->as.call_address.target;
+            if (target->kind == EXPR_ATOM) {
+                emit_error(e, "line %d: :%s is a name, not an address: use %s(...) or code_address(:%s).(...)",
+                           expr->line, target->as.string_value, target->as.string_value, target->as.string_value);
+                return;
+            }
+            size_t argc = expr->as.call_address.args.count;
+            if (argc > EDIT_MAX_ARGS) { emit_error(e, "line %d: too many arguments (max %d)", expr->line, EDIT_MAX_ARGS); return; }
+            emit_expr(e, target, false);
+            if (e->failed) return;
+            int target_slot = alloc_slot(e);
+            store_slot(e, target_slot, ARM64_X0);
+            int arg_slots[EDIT_MAX_ARGS];
+            for (size_t i = 0; i < argc; i++) {
+                emit_expr(e, expr->as.call_address.args.items[i], false);
+                if (e->failed) return;
+                arg_slots[i] = alloc_slot(e);
+                store_slot(e, arg_slots[i], ARM64_X0);
+            }
+            for (size_t i = 0; i < argc; i++) load_slot(e, ARG_REGS[i], arg_slots[i]);
+            load_slot(e, ARM64_X16, target_slot);
+            if (tail) {
+                emit_word_tagged(e, ARM64_DROP_FRAME, false, true, "mov sp, x29");
+                emit_word_tagged(e, ARM64_POP_FRAME, false, true, "ldp x29, x30, [sp], #16");
+                emit_word_tagged(e, arm64_br(ARM64_X16), false, true, "br x16  ; tail call to an address");
+            } else {
+                emit_word(e, ARM64_BLR_X16, "blr x16  ; an address");
+            }
             break;
+        }
 
         case EXPR_ATTR: {
             AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.string_value);
@@ -597,20 +686,16 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             /* b +4 falls into the block; after the first run it becomes a branch past it */
             size_t branch_index = emit_word(e, arm64_b(4), "b +4  ; once (self-patching)");
             size_t branch_offset = e->insns[branch_index].offset;
+            Scope scope = { .jump_offset = branch_offset, .outer = e->scope };
+            e->scope = &scope;
             emit_expr(e, expr->as.once_expr.body, false);
-            if (e->failed) return;
-            int value_slot = alloc_slot(e);
-            store_slot(e, value_slot, ARM64_X0);
-            load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
-            size_t address_index = emit_word(e, arm64_ldr_literal(ARM64_X1, 0), "ldr x1, =<the once branch>");
-            add_literal(e, e->insns[address_index].offset, LITERAL_CODE_ADDRESS, branch_offset, "the once branch");
-            load_constant(e, ARM64_X2, 0, "the branch past the block");
-            size_t new_word = e->literal_count - 1;   /* an index: the array can move */
-            call_address(e, (void *)(uintptr_t)arm64_patch_word, "arm64_patch_word  ; rewrite the once branch!");
-            load_slot(e, ARM64_X0, value_slot);
+            e->scope = scope.outer;
+            if (e->failed) { free(scope.sites); return; }
+            emit_once_done(e, &scope);
             size_t jump_done = emit_jump(e);
             size_t skip_offset = e->length;
-            e->literals[new_word].value = arm64_b((int32_t)(skip_offset - branch_offset));
+            for (size_t i = 0; i < scope.site_count; i++) e->literals[scope.sites[i]].value = arm64_b((int32_t)(skip_offset - branch_offset));
+            free(scope.sites);
             load_zero(e, ARM64_X0);
             aim_branch(e, jump_done, e->length);
             break;
@@ -818,11 +903,16 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             emit_expr(e, expr->as.while_expr.cond, false);
             if (e->failed) return;
             size_t to_done = emit_cbz(e, ARM64_X0);
+            Scope scope = { .is_loop = true, .outer = e->scope };
+            e->scope = &scope;
             emit_expr(e, expr->as.while_expr.body, false);
-            if (e->failed) return;
+            e->scope = scope.outer;
+            if (e->failed) { free(scope.sites); return; }
             size_t back = emit_jump(e);
             aim_branch(e, back, loop_start);
             aim_branch(e, to_done, e->length);
+            for (size_t i = 0; i < scope.site_count; i++) aim_branch(e, scope.sites[i], e->length);
+            free(scope.sites);
             load_zero(e, ARM64_X0);
             break;
         }

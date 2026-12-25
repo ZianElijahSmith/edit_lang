@@ -39,6 +39,10 @@ static volatile int            g_crash_signal = 0;
 static volatile uintptr_t      g_crash_rip = 0;
 static volatile uintptr_t      g_crash_rsp = 0;
 static volatile uintptr_t      g_crash_rbp = 0;
+static uintptr_t               g_crash_address;   /* the address it was about */
+#if defined(__aarch64__)
+static uintptr_t               g_crash_return;    /* x30: where the last call would go back to */
+#endif
 static uintptr_t               g_entry_rsp = 0;
 static char                    g_runtime_error[1024];
 static bool                    g_signals_installed = false;
@@ -68,7 +72,6 @@ static const char *signal_reason(int signal_number) {
 }
 
 static void edit_signal_handler(int signal_number, siginfo_t *info, void *context) {
-    (void)info;
     if (!g_in_native) {
         signal(signal_number, SIG_DFL);
         raise(signal_number);
@@ -76,10 +79,12 @@ static void edit_signal_handler(int signal_number, siginfo_t *info, void *contex
     }
     ucontext_t *user_context = (ucontext_t *)context;
     g_crash_signal = signal_number;
+    g_crash_address = (uintptr_t)info->si_addr;
 #if defined(__aarch64__)
     g_crash_rip = (uintptr_t)user_context->uc_mcontext.pc;        /* ARM64: pc, sp, and the frame pointer x29 */
     g_crash_rsp = (uintptr_t)user_context->uc_mcontext.sp;
     g_crash_rbp = (uintptr_t)user_context->uc_mcontext.regs[29];
+    g_crash_return = (uintptr_t)user_context->uc_mcontext.regs[30];
 #else
     g_crash_rip = (uintptr_t)user_context->uc_mcontext.gregs[REG_RIP];
     g_crash_rsp = (uintptr_t)user_context->uc_mcontext.gregs[REG_RSP];
@@ -302,6 +307,19 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
             snprintf(where, sizeof(where), "0x%llx", (unsigned long long)g_crash_rip);
         }
     }
+    char reason[160];
+    snprintf(reason, sizeof(reason), "%s", signal_reason(g_crash_signal));
+    if ((g_crash_signal == SIGSEGV || g_crash_signal == SIGBUS) && g_crash_address == g_crash_rip && !fault_cell) {
+        /* address.(...) went to a place without code: the return address says who called it */
+        uintptr_t return_address = 0;
+#if defined(__aarch64__)
+        return_address = g_crash_return;
+#else
+        read_crash_stack(g_crash_rsp, &return_address);
+#endif
+        describe_code_address(rt, return_address - 1, where, sizeof(where));
+        snprintf(reason, sizeof(reason), "segmentation fault (0x%llx was called, but there is no code there)", (unsigned long long)g_crash_rip);
+    }
     char hint[320] = "";
     if (fault_cell && fault_cell->history_count > 0) {
         char who[EDIT_MAX_NAME + 16];
@@ -315,7 +333,7 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
         snprintf(error, error_size, "stack overflow (about %zu MB deep) in %s%s",
                  (size_t)((g_entry_rsp - g_crash_rsp) >> 20), where, hint);
     } else {
-        snprintf(error, error_size, "%s in %s%s", signal_reason(g_crash_signal), where, hint);
+        snprintf(error, error_size, "%s in %s%s", reason, where, hint);
     }
     pop_top_code(rt, top);
     return false;

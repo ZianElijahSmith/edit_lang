@@ -117,7 +117,7 @@ cond do
   x < 0 -> -1
   true -> 1
 end
-while i < 10 do ... end
+while i < 10 do ... end                  # break leaves it; return x leaves the function
 20 |> fact |> print
 x >> 4                                   # shift right, keeping the sign bit (sar)
 x >>> 4                                  # shift right, filling with zeros (shr)
@@ -125,6 +125,7 @@ x >>> 4                                  # shift right, filling with zeros (shr)
 alter price(x) do x + unquote(fee) end   # live AST rewrite; unquote bakes a runtime value in
 @limit = 10                              # value lives directly inside x86-64 instructions
 once do ... end                          # runs once, then patches its own jump away
+address.(x, y)                           # call the machine code at an address: code_address(:f).(x, y)
 ```
 
 ## Builtins

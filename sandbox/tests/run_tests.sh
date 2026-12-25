@@ -346,6 +346,16 @@ else
   fail=$((fail + 1)); echo "FAIL melbox is missing next to $BIN (make builds it)"
 fi
 
+# calls to an address
+f=$(edit_file address 'def f(x), do: x + 1
+g = code_address(:f)
+while true do
+  if g.(1) == 2, do: break
+end')
+has "check lists a call to an address, inside a loop too" "line 4    address.(...)" "$("$BIN" check "$f")"
+has "a call to an address runs in the sandbox" "stayed inside the sandbox" "$(run "$f")"
+assert_eq "--version: the same as edit_lang's" "$("$(dirname "$BIN")/../edit_lang" --version | cut -d' ' -f2)" "$("$BIN" --version | cut -d' ' -f2)"
+
 # usage
 assert_eq "usage: unknown command exits 64" "64" "$("$BIN" frobnicate x >/dev/null 2>&1; echo $?)"
 assert_eq "usage: bad option exits 64" "64" "$("$BIN" run --nope x >/dev/null 2>&1; echo $?)"

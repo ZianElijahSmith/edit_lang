@@ -50,6 +50,16 @@ typedef struct {
     size_t target_disp_offset;
 } OnceFixup;
 
+/* The while and once blocks around the code being compiled. break and return jump out of them. */
+typedef struct Scope {
+    bool          is_loop;
+    size_t       *sites;         /* while: the jumps of its breaks. once: every place that marks it as done */
+    size_t        site_count;
+    size_t        site_capacity;
+    size_t        jump_offset;   /* once: the jump that gets rewritten */
+    struct Scope *outer;
+} Scope;
+
 typedef struct {
     Runtime   *rt;
     uint8_t   *buffer;
@@ -68,6 +78,8 @@ typedef struct {
     int        frame_bytes;
     bool       top_level;    /* top-level code: variables outside any def live in rt->variables */
     const char *file;        /* the loaded file this code is from, or NULL */
+
+    Scope     *scope;        /* the innermost while or once block */
 
     AttrFixup *attr_fixups;
     size_t     attr_fixup_count;
@@ -471,6 +483,57 @@ static void start_at_zero(void *context, const char *name) {
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
 
 /* Every instruction remembers the source line it came from (for error messages). */
+static void add_site(Scope *scope, size_t site) {
+    if (scope->site_count == scope->site_capacity) {
+        scope->site_capacity = scope->site_capacity ? scope->site_capacity * 2 : 4;
+        scope->sites = realloc(scope->sites, scope->site_capacity * sizeof(size_t));
+        if (!scope->sites) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    }
+    scope->sites[scope->site_count++] = site;
+}
+
+static bool inside_once(const Emitter *e) {
+    for (const Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) return true;
+    return false;
+}
+
+/* Rewrites the jump in front of a once block, so the block never runs again. Keeps the value in rax. */
+static void emit_once_done(Emitter *e, Scope *once) {
+    size_t mov_index = x64_mov_reg_imm64(e, REG_R11, 0, "once rw patch site");
+    if (e->once_fixup_count == e->once_fixup_capacity) {
+        size_t next = e->once_fixup_capacity ? e->once_fixup_capacity * 2 : 4;
+        e->once_fixups = realloc(e->once_fixups, next * sizeof(OnceFixup));
+        e->once_fixup_capacity = next;
+    }
+    e->once_fixups[e->once_fixup_count++] = (OnceFixup){
+        .imm64_offset = e->insns[mov_index].offset + 2,
+        .target_disp_offset = once->jump_offset
+    };
+
+    uint8_t patch_imm[7] = { 0x41, 0xc7, 0x03, 0, 0, 0, 0 };
+    add_site(once, emit_insn(e, patch_imm, 7, "mov dword [r11], <skip>"));
+}
+
+static void emit_break(Emitter *e, const Expr *expr) {
+    Scope *loop = e->scope;
+    while (loop && !loop->is_loop) loop = loop->outer;
+    if (!loop) { emit_error(e, "line %d: break only works inside a while", expr->line); return; }
+    for (Scope *scope = e->scope; scope != loop; scope = scope->outer) emit_once_done(e, scope);
+    add_site(loop, x64_emit_jump_placeholder(e));
+}
+
+static void emit_return(Emitter *e, const Expr *expr) {
+    if (e->top_level) {
+        emit_error(e, "line %d: return only works inside a function (exit(code) ends the program)", expr->line);
+        return;
+    }
+    if (expr->as.return_expr.value) emit_expr(e, expr->as.return_expr.value, !inside_once(e));
+    else x64_mov_rax_imm(e, 0);
+    if (e->failed) return;
+    for (Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) emit_once_done(e, scope);
+    x64_epilogue(e);
+}
+
 static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
     if (!expr || e->failed) return;
     int saved_line = e->current_line;
@@ -510,9 +573,42 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
-        case EXPR_RETURN: {
-            emit_expr(e, expr->as.return_expr.value, true);
-            if (!e->failed) x64_epilogue(e);
+        case EXPR_RETURN: emit_return(e, expr); break;
+        case EXPR_BREAK:  emit_break(e, expr);  break;
+
+        case EXPR_CALL_ADDRESS: {
+            const Expr *target = expr->as.call_address.target;
+            if (target->kind == EXPR_ATOM) {
+                emit_error(e, "line %d: :%s is a name, not an address: use %s(...) or code_address(:%s).(...)",
+                           expr->line, target->as.string_value, target->as.string_value, target->as.string_value);
+                return;
+            }
+            size_t argc = expr->as.call_address.args.count;
+            if (argc > EDIT_MAX_ARGS) { emit_error(e, "line %d: too many arguments (max %d)", expr->line, EDIT_MAX_ARGS); return; }
+            emit_expr(e, target, false);
+            if (e->failed) return;
+            int target_slot = alloc_slot(e);
+            x64_mov_rbp_from_reg(e, target_slot, REG_RAX);
+            int arg_slots[EDIT_MAX_ARGS];
+            for (size_t i = 0; i < argc; i++) {
+                emit_expr(e, expr->as.call_address.args.items[i], false);
+                if (e->failed) return;
+                arg_slots[i] = alloc_slot(e);
+                x64_mov_rbp_from_reg(e, arg_slots[i], REG_RAX);
+            }
+            for (size_t i = 0; i < argc; i++) x64_mov_reg_from_rbp(e, ARG_REGS[i], arg_slots[i]);
+            x64_mov_reg_from_rbp(e, REG_R10, target_slot);
+            if (tail) {
+                uint8_t mov_sp_bp[3] = { 0x48, 0x89, 0xec };
+                uint8_t pop_rbp[1]   = { 0x5d };
+                uint8_t jump_r10[3]  = { 0x41, 0xff, 0xe2 };
+                emit_insn_tagged(e, mov_sp_bp, 3, false, true, "mov rsp, rbp");
+                emit_insn_tagged(e, pop_rbp,   1, false, true, "pop rbp");
+                emit_insn_tagged(e, jump_r10,  3, false, true, "jmp r10  ; tail call to an address");
+            } else {
+                uint8_t call_r10[3] = { 0x41, 0xff, 0xd2 };
+                emit_insn(e, call_r10, 3, "call r10  ; an address");
+            }
             break;
         }
 
@@ -559,32 +655,25 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             expr_visit_assigns(expr->as.once_expr.body, start_at_zero, e);
             uint8_t jump_bytes[5] = { 0xe9, 0, 0, 0, 0 };
             size_t jump_index = emit_insn(e, jump_bytes, 5, "jmp +0  ; once (self-patching)");
-            size_t disp_offset = e->insns[jump_index].offset + 1;
             size_t body_offset = e->length;
 
+            Scope scope = { .jump_offset = e->insns[jump_index].offset + 1, .outer = e->scope };
+            e->scope = &scope;
             emit_expr(e, expr->as.once_expr.body, false);
-            if (e->failed) return;
+            e->scope = scope.outer;
+            if (e->failed) { free(scope.sites); return; }
 
-            size_t mov_index = x64_mov_reg_imm64(e, REG_R11, 0, "once rw patch site");
-            if (e->once_fixup_count == e->once_fixup_capacity) {
-                size_t next = e->once_fixup_capacity ? e->once_fixup_capacity * 2 : 4;
-                e->once_fixups = realloc(e->once_fixups, next * sizeof(OnceFixup));
-                e->once_fixup_capacity = next;
-            }
-            e->once_fixups[e->once_fixup_count++] = (OnceFixup){
-                .imm64_offset = e->insns[mov_index].offset + 2,
-                .target_disp_offset = disp_offset
-            };
-
-            uint8_t patch_imm[7] = { 0x41, 0xc7, 0x03, 0, 0, 0, 0 };
-            size_t patch_index = emit_insn(e, patch_imm, 7, "mov dword [r11], <skip>");
+            emit_once_done(e, &scope);
             size_t jump_done = x64_emit_jump_placeholder(e);
 
             size_t skip_offset = e->length;
             int32_t skip_disp = (int32_t)((int64_t)skip_offset - (int64_t)body_offset);
-            put_u32(e->buffer + e->insns[patch_index].offset + 3, (uint32_t)skip_disp);
-            snprintf(e->insns[patch_index].nasm, sizeof(e->insns[patch_index].nasm),
-                     "mov dword [r11], 0x%x  ; rewrite once jmp!", (unsigned)skip_disp);
+            for (size_t i = 0; i < scope.site_count; i++) {
+                InsnInfo *patch = &e->insns[scope.sites[i]];
+                put_u32(e->buffer + patch->offset + 3, (uint32_t)skip_disp);
+                snprintf(patch->nasm, sizeof(patch->nasm), "mov dword [r11], 0x%x  ; rewrite once jmp!", (unsigned)skip_disp);
+            }
+            free(scope.sites);
 
             x64_mov_rax_imm(e, 0);
             x64_patch_rel32(e, jump_done, e->length, "jmp");
@@ -852,12 +941,17 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             emit_insn(e, test_aa, 3, "test rax, rax");
             size_t jz_done = x64_emit_jz_placeholder(e);
 
+            Scope scope = { .is_loop = true, .outer = e->scope };
+            e->scope = &scope;
             emit_expr(e, expr->as.while_expr.body, false);
-            if (e->failed) return;
+            e->scope = scope.outer;
+            if (e->failed) { free(scope.sites); return; }
             size_t jump_back = x64_emit_jump_placeholder(e);
             x64_patch_rel32(e, jump_back, loop_start, "jmp");
 
             x64_patch_rel32(e, jz_done, e->length, "jz");
+            for (size_t i = 0; i < scope.site_count; i++) x64_patch_rel32(e, scope.sites[i], e->length, "jmp");
+            free(scope.sites);
             x64_mov_rax_imm(e, 0);
             break;
         }

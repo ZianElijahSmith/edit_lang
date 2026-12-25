@@ -1,5 +1,6 @@
 /* edit_sandbox: see sandbox.h. */
 #include "sandbox.h"
+#include "../../src/edit.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -22,6 +23,7 @@ static void usage(FILE *to) {
         "  %1$s run [options] FILE.edit    run it in a locked-down child process and report what it tried\n"
         "      [-- ARGUMENT...]              what follows -- goes to the code: argument(0), argument(1), ...\n"
         "  %1$s bytes [options] FILE       run raw %2$s machine code from FILE the same way\n"
+        "  %1$s --version                  which version this is (the same as edit_lang's)\n"
         "\n"
         "options:\n"
         "  --read PATH        let it read PATH (a file, a folder, or a device such as /dev/ttyUSB0)\n"
@@ -100,6 +102,10 @@ int main(int argc, char **argv) {
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "help") == 0) {
         usage(argc < 2 ? stderr : stdout);
         return argc < 2 ? 64 : 0;
+    }
+    if (strcmp(argv[1], "--version") == 0) {   /* it ships with edit_lang, so it has its version */
+        printf("%s " EDIT_VERSION " (" SANDBOX_MACHINE ")\n", program_name);
+        return 0;
     }
     const char *command = argv[1];
     if (strcmp(command, "check") == 0) {

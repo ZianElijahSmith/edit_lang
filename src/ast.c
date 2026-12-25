@@ -74,6 +74,15 @@ void expr_free(Expr *expr) {
             }
             free(expr->as.call.args.items);
             break;
+        case EXPR_CALL_ADDRESS:
+            expr_free(expr->as.call_address.target);
+            for (size_t index = 0; index < expr->as.call_address.args.count; index++) {
+                expr_free(expr->as.call_address.args.items[index]);
+            }
+            free(expr->as.call_address.args.items);
+            break;
+        case EXPR_BREAK:
+            break;
         case EXPR_RETURN:
             expr_free(expr->as.return_expr.value);
             break;
@@ -166,6 +175,14 @@ Expr *expr_clone(const Expr *expr) {
                 expr_list_push(&copy->as.call.args, expr_clone(expr->as.call.args.items[index]));
             }
             break;
+        case EXPR_CALL_ADDRESS:
+            copy->as.call_address.target = expr_clone(expr->as.call_address.target);
+            for (size_t index = 0; index < expr->as.call_address.args.count; index++) {
+                expr_list_push(&copy->as.call_address.args, expr_clone(expr->as.call_address.args.items[index]));
+            }
+            break;
+        case EXPR_BREAK:
+            break;
         case EXPR_RETURN:
             copy->as.return_expr.value = expr_clone(expr->as.return_expr.value);
             break;
@@ -256,6 +273,12 @@ void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
                 expr_collect_bakes(tmpl->as.call.args.items[index], out, count, max_out);
             }
             break;
+        case EXPR_CALL_ADDRESS:
+            expr_collect_bakes(tmpl->as.call_address.target, out, count, max_out);
+            for (size_t index = 0; index < tmpl->as.call_address.args.count; index++) {
+                expr_collect_bakes(tmpl->as.call_address.args.items[index], out, count, max_out);
+            }
+            break;
         case EXPR_RETURN:
             expr_collect_bakes(tmpl->as.return_expr.value, out, count, max_out);
             break;
@@ -336,6 +359,14 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
                 expr_list_push(&copy->as.call.args,
                     expr_instantiate_bakes(tmpl->as.call.args.items[i], values, count, index));
             }
+            break;
+        case EXPR_CALL_ADDRESS:
+            copy->as.call_address.target = expr_instantiate_bakes(tmpl->as.call_address.target, values, count, index);
+            for (size_t i = 0; i < tmpl->as.call_address.args.count; i++) {
+                expr_list_push(&copy->as.call_address.args, expr_instantiate_bakes(tmpl->as.call_address.args.items[i], values, count, index));
+            }
+            break;
+        case EXPR_BREAK:
             break;
         case EXPR_RETURN:
             copy->as.return_expr.value = expr_instantiate_bakes(tmpl->as.return_expr.value, values, count, index);
@@ -432,6 +463,12 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
                 changes += expr_rename_var(expr->as.call.args.items[index], old_name, new_name);
             }
             break;
+        case EXPR_CALL_ADDRESS:
+            changes += expr_rename_var(expr->as.call_address.target, old_name, new_name);
+            for (size_t index = 0; index < expr->as.call_address.args.count; index++) {
+                changes += expr_rename_var(expr->as.call_address.args.items[index], old_name, new_name);
+            }
+            break;
         case EXPR_RETURN:
             changes += expr_rename_var(expr->as.return_expr.value, old_name, new_name);
             break;
@@ -493,6 +530,10 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
         case EXPR_CALL:
             for (size_t i = 0; i < expr->as.call.args.count; i++) expr_visit_assigns(expr->as.call.args.items[i], visit, context);
             break;
+        case EXPR_CALL_ADDRESS:
+            expr_visit_assigns(expr->as.call_address.target, visit, context);
+            for (size_t i = 0; i < expr->as.call_address.args.count; i++) expr_visit_assigns(expr->as.call_address.args.items[i], visit, context);
+            break;
         case EXPR_RETURN:   expr_visit_assigns(expr->as.return_expr.value, visit, context); break;
         case EXPR_IF:
             expr_visit_assigns(expr->as.if_expr.cond, visit, context);
@@ -524,7 +565,7 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             break;
         }
         case EXPR_BAKE:     expr_visit_assigns(expr->as.bake_expr.inner, visit, context); break;
-        case EXPR_INT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: break;
+        case EXPR_INT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: case EXPR_BREAK: break;
     }
 }
 

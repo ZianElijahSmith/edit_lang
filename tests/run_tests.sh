@@ -316,6 +316,134 @@ print(free(0))")"
 assert_eq "out of memory is an error; the prompt goes on" $'error: out of memory (asked for 4611686018427387904 bytes)\n=> 1' \
   "$(printf 'allocate(1 << 62)\n1\n' | ASAN_OPTIONS="${ASAN_OPTIONS:-}:allocator_may_return_null=1" "$BIN" 2>&1 | grep -v 'WARNING\|^ \|^$\|SUMMARY\|==')"
 
+# break and return
+assert_eq "break leaves the innermost while, which gives 0" $'3\n6\n0' "$(code 'i = 0
+total = 0
+result = while true do
+  i = i + 1
+  j = 0
+  while j < 10 do
+    if j == 2, do: break
+    j = j + 1
+    total = total + 1
+  end
+  cond do
+    i == 3 -> break
+    true -> 0
+  end
+end
+print(i)
+print(total)
+print(result)')"
+assert_eq "return leaves the function from inside loops, case and arguments" $'402\n0\n7\n1' "$(code 'def find(n) do
+  i = 0
+  while true do
+    j = 0
+    while j < 10 do
+      if i * 10 + j == n, do: return i * 100 + j
+      j = j + 1
+    end
+    i = i + 1
+    if i > 9, do: return
+  end
+end
+def early(x) do
+  y = 1 + case x do
+    1 -> return 7
+    _ -> print_string(if x == 2, do: return(1), else: "no")
+  end
+  y
+end
+print(find(42))
+print(find(999))
+print(early(1))
+print(early(2))')"
+assert_eq "return f(x) takes no stack" "5" "$(code 'def down(n) do
+  while true do
+    if n == 0, do: return 5
+    return down(n - 1)
+  end
+end
+print(down(3000000))')"
+assert_eq "break and return out of once: it still runs one time" $'1\n7\n9\n100\n1\n0' "$(code 'def f(x) do
+  once do
+    print(1)
+    while true do
+      if x, do: return 3 + 4
+    end
+  end
+  9
+end
+print(f(1))
+print(f(1))
+i = 0
+while i < 3 do
+  i = i + 1
+  once do
+    print(i * 100)
+    break
+  end
+end
+print(i)
+def g(), do: once do return end
+print(g())')"
+assert_eq "break and return where they have no place" "edit: line 2: break only works inside a while
+edit: line 1: break only works inside a while
+edit: line 1: return only works inside a function (exit(code) ends the program)
+edit: alter f/0 failed: line 3: break only works inside a while" \
+  "$(code $'x = 1\nbreak'; code 'def f() do break end'; code 'return 5'; code $'def f(), do: 1\nwhile f() do\n  alter f() do break end\nend')"
+assert_eq "source keeps break, return, and the parentheses around x = 5" 'def f(x) do
+  while 1 do
+    if ((y = x) > 3) do
+      break
+    end
+    return
+  end
+  return ((1 + (z = (y * 2))) + -(@k = 1))
+end
+
+2
+8 8' "$(code 'def f(x) do
+  while true do
+    if (y = x) > 3, do: break
+    return
+  end
+  return 1 + (z = y * 2) + -(@k = 1)
+end
+print_string(source(:f))
+before = f(4)
+print(rewrite(source(:f)))
+print_string("#{before} #{f(4)}")')"
+
+# calling the machine code at an address
+assert_eq "address.(arguments)" $'42\n10\n14\n61\n8' "$(code 'def twice(x), do: x * 2
+def six(a, b, c, d, e, f), do: a + b * 2 + c * 3 + d * 4 + e * 5 - f
+def both(g, a), do: g.(a) + g.(a + 1)
+def pick(n), do: if n, do: code_address(:twice), else: code_address(:six)
+g = code_address(:twice)
+print(both(g, 10))
+print(5 |> g.())
+print(g.(3) + (g).(4))
+print(pick(0).(1, 2, 3, 4, 7, 4))
+@g = g
+print(@g.(4))')"
+assert_eq "an address stays with its version; a call to it at the end takes no stack" $'2\n3\n0' "$(code 'def f(x), do: x * 2
+old = code_address(:f)
+alter f(x) do x * 3 end
+print(old.(1))
+print(code_address(:f).(1))
+def down(n), do: if n == 0, do: 0, else: code_address(:down).(n - 1)
+print(down(3000000))')"
+assert_eq "a call to an address without code" "edit: segmentation fault (0x10 was called, but there is no code there) in f/1, line 2
+edit: segmentation fault (0x0 was called, but there is no code there) in top level, line 1
+edit: line 1: :f is a name, not an address: use f(...) or code_address(:f).(...)
+edit: line 1: too many arguments (max 6)
+edit: line 1:8: unexpected character '.'" \
+  "$(code $'def f(x) do\n  y = x.(1)\n  y\nend\nf(16)'; code 'code_address(:none).()'; code ':f.(1)'; code '9.(1, 2, 3, 4, 5, 6, 7)'; code 'print(1.5)')"
+assert_eq "a line can start with @name and any operator" $'=> 7\n=> 1\n=> 1\n=> 3\n=> 3' \
+  "$(printf '@x = 7\n@x %% 2\n@x and 1\n@x >> 1\n@x 3\n' | "$BIN" 2>&1)"
+assert_eq "--version" "yes" "$("$BIN" --version | grep -qE '^edit_lang [0-9]+\.[0-9]+\.[0-9]+ \((x86-64|ARM64)\)$' && echo yes)"
+
 # arguments: what follows the file (or -e CODE) on the command line
 cat > "$TMP/arguments.edit" << 'EOF'
 print(argument_count())

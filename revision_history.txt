@@ -308,8 +308,8 @@ tests now
   time, so a busy machine doesn't fail it. Not run on the phone yet.
 
 
-2026-12-25: license and language reference  [not committed yet]
----------------------------------------------------------------
+2026-12-25: license and language reference  [e198c70]
+-----------------------------------------------------
 
 two new files
 - LICENSE: edit_lang and melbox are under the GNU General Public License, version 2.
@@ -317,3 +317,28 @@ two new files
   builtin with what it gives back, the prompt, and the limits.
 
 No code changed.
+
+
+2026-12-25: break, return, calls to an address, and --version  [not committed yet]
+----------------------------------------------------------------------------------
+
+four new features
+- break: leaves the innermost while.
+- return and return x: leave the function, from inside loops too. return f(x) takes no
+  stack.
+- address.(arguments): calls the machine code at an address, such as code_address(:f).
+  A place without code is an error that names the line. melbox check lists these calls.
+- edit_lang --version and melbox --version. This is 0.9.0 (EDIT_VERSION in src/edit.h).
+
+break and return are keywords now, so a variable can't have those names.
+
+fixed 2 bugs
+- source, snapshot: (x = 5) + 1 lost its parentheses and meant something else when read
+  back. 1 + (x = 5) didn't read back at all.
+- A top-level line starting with @x % 2, @x and 1, @x >> 1, ... was a syntax error.
+
+tests now
+- edit: 102 (11 new), also under AddressSanitizer/UBSan, with clang and gcc -O3, and on
+  ARM64 under qemu. melbox: 100 (3 new). Random programs with break, return, once and
+  address calls against a model: 7,200 on x86-64 and 800 on ARM64, 0 wrong. Not run on
+  the phone yet.

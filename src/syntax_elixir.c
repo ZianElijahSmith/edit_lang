@@ -31,6 +31,8 @@ typedef enum {
     ETOKEN_WHEN,
     ETOKEN_WHILE,
     ETOKEN_ONCE,
+    ETOKEN_BREAK,
+    ETOKEN_RETURN,
     ETOKEN_ALTER,
     ETOKEN_UNQUOTE,
     ETOKEN_AND,
@@ -44,6 +46,7 @@ typedef enum {
     ETOKEN_RPAREN,
     ETOKEN_COMMA,
     ETOKEN_AT,
+    ETOKEN_DOT,       /* the . of address.(arguments) */
     ETOKEN_ARROW,
     ETOKEN_PIPE,
     ETOKEN_CONCAT,
@@ -113,6 +116,8 @@ static ExTokenKind ex_keyword(const char *word, size_t length) {
     if (length == 4 && memcmp(word, "when", 4) == 0)      return ETOKEN_WHEN;
     if (length == 5 && memcmp(word, "while", 5) == 0)     return ETOKEN_WHILE;
     if (length == 4 && memcmp(word, "once", 4) == 0)      return ETOKEN_ONCE;
+    if (length == 5 && memcmp(word, "break", 5) == 0)     return ETOKEN_BREAK;
+    if (length == 6 && memcmp(word, "return", 6) == 0)    return ETOKEN_RETURN;
     if (length == 5 && memcmp(word, "alter", 5) == 0)     return ETOKEN_ALTER;
     if (length == 7 && memcmp(word, "unquote", 7) == 0)   return ETOKEN_UNQUOTE;
     if (length == 4 && memcmp(word, "bake", 4) == 0)      return ETOKEN_UNQUOTE;
@@ -311,6 +316,7 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
         }
         int start_column = column;
         char next = source[index + 1];
+        if (ch == '.' && next == '(') { etoken_push(out, (ExToken){ .kind = ETOKEN_DOT,    .line = line, .column = start_column }); index += 1; column += 1; continue; }
         if (ch == '|' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_PIPE,   .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '<' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_CONCAT, .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '-' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_ARROW,  .line = line, .column = start_column }); index += 2; column += 2; continue; }
@@ -574,6 +580,24 @@ static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
     return acc;
 }
 
+/* (argument, argument, ...), added to "arguments". */
+static bool eparse_arguments(ExParser *p, ExprList *arguments) {
+    if (!eexpect(p, ETOKEN_LPAREN, "expected '('")) return false;
+    eskip_nl(p);
+    if (epeek(p)->kind != ETOKEN_RPAREN) {
+        for (;;) {
+            eskip_nl(p);
+            Expr *argument = eparse_expr(p);
+            if (p->failed) return false;
+            expr_list_push(arguments, argument);
+            eskip_nl(p);
+            if (epeek(p)->kind == ETOKEN_COMMA) { eadvance(p); continue; }
+            break;
+        }
+    }
+    return eexpect(p, ETOKEN_RPAREN, "expected ')'");
+}
+
 static Expr *eparse_primary_inner(ExParser *p) {
     const ExToken *t = epeek(p);
     if (t->kind == ETOKEN_INT) {
@@ -734,6 +758,21 @@ static Expr *eparse_primary_inner(ExParser *p) {
         e->as.once_expr.body = body;
         return e;
     }
+    if (t->kind == ETOKEN_BREAK) {
+        eadvance(p);
+        return expr_new(EXPR_BREAK, t->line);
+    }
+    if (t->kind == ETOKEN_RETURN) {
+        eadvance(p);
+        ExTokenKind next = epeek(p)->kind;
+        bool alone = next == ETOKEN_NEWLINE || next == ETOKEN_EOF || next == ETOKEN_END || next == ETOKEN_ELSE ||
+                     next == ETOKEN_RPAREN || next == ETOKEN_COMMA;
+        Expr *value = alone ? NULL : eparse_expr(p);
+        if (p->failed) return NULL;
+        Expr *e = expr_new(EXPR_RETURN, t->line);
+        e->as.return_expr.value = value;
+        return e;
+    }
     if (t->kind == ETOKEN_ALTER) {
         eadvance(p);
         if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected function name after 'alter'"); return NULL; }
@@ -772,22 +811,9 @@ static Expr *eparse_primary_inner(ExParser *p) {
     if (t->kind == ETOKEN_IDENT) {
         char *name = copy_string(eadvance(p)->text);
         if (epeek(p)->kind == ETOKEN_LPAREN) {
-            eadvance(p);
             Expr *call = expr_new(EXPR_CALL, t->line);
             call->as.call.callee = name;
-            eskip_nl(p);
-            if (epeek(p)->kind != ETOKEN_RPAREN) {
-                for (;;) {
-                    eskip_nl(p);
-                    Expr *arg = eparse_expr(p);
-                    if (p->failed) { expr_free(call); return NULL; }
-                    expr_list_push(&call->as.call.args, arg);
-                    eskip_nl(p);
-                    if (epeek(p)->kind == ETOKEN_COMMA) { eadvance(p); continue; }
-                    break;
-                }
-            }
-            if (!eexpect(p, ETOKEN_RPAREN, "expected ')'")) { expr_free(call); return NULL; }
+            if (!eparse_arguments(p, &call->as.call.args)) { expr_free(call); return NULL; }
             return call;
         }
         Expr *var = expr_new(EXPR_VAR, t->line);
@@ -804,7 +830,17 @@ static Expr *eparse_primary(ExParser *p) {
     int outer = p->height;
     p->height = 0;
     Expr *e = eparse_primary_inner(p);
-    p->height = etaller(outer, p->height + (in_parentheses ? 0 : 1));
+    if (!in_parentheses) p->height++;
+    while (!p->failed && epeek(p)->kind == ETOKEN_DOT) {   /* address.(arguments) */
+        if (p->height >= EDIT_MAX_NESTING) { efail_nesting(p); break; }
+        Expr *call = expr_new(EXPR_CALL_ADDRESS, eadvance(p)->line);
+        call->as.call_address.target = e;
+        e = call;
+        eparse_arguments(p, &call->as.call_address.args);
+        p->height++;
+    }
+    p->height = etaller(outer, p->height);
+    if (p->failed) { expr_free(e); return NULL; }
     return e;
 }
 
@@ -883,6 +919,7 @@ static Expr *eparse_pipe(ExParser *p) {
         Expr *r = eparse_primary(p);
         if (p->failed) { expr_free(l); return NULL; }
         if (r->kind == EXPR_CALL) { expr_list_prepend(&r->as.call.args, l); l = r; }
+        else if (r->kind == EXPR_CALL_ADDRESS) { expr_list_prepend(&r->as.call_address.args, l); l = r; }
         else if (r->kind == EXPR_VAR) {
             Expr *c = expr_new(EXPR_CALL, r->line);
             c->as.call.callee = copy_string(r->as.var.name);
@@ -990,9 +1027,7 @@ static bool eparse_toplevel(ExParser *p, Program *out) {
     if (epeek(p)->kind == ETOKEN_AT && epeek_at(p, 1)->kind == ETOKEN_IDENT) {
         ExTokenKind after = epeek_at(p, 2)->kind;
         if (after != ETOKEN_ASSIGN && after != ETOKEN_NEWLINE && after != ETOKEN_EOF &&
-            after != ETOKEN_PLUS && after != ETOKEN_MINUS && after != ETOKEN_STAR && after != ETOKEN_SLASH &&
-            after != ETOKEN_EQ && after != ETOKEN_NEQ && after != ETOKEN_LT && after != ETOKEN_LE &&
-            after != ETOKEN_GT && after != ETOKEN_GE && after != ETOKEN_PIPE && after != ETOKEN_CONCAT) {
+            after != ETOKEN_PIPE && after != ETOKEN_DOT && eprecedence(after) == 0) {   /* @limit 10 */
             const ExToken *at_t = eadvance(p);
             const ExToken *id = eadvance(p);
             Expr *value = eparse_expr(p);
@@ -1032,6 +1067,25 @@ static void eprint_indent(FILE *out, int depth) {
     for (int i = 0; i < depth; i++) fputs("  ", out);
 }
 
+static void eprint_expr(FILE *out, const Expr *e, int indent);
+
+/* One side of an operator. x = 5 and return 5 take in everything after them, so they need parentheses. */
+static void eprint_operand(FILE *out, const Expr *e, int indent) {
+    bool open_ended = e->kind == EXPR_ASSIGN || e->kind == EXPR_ATTR_SET || e->kind == EXPR_RETURN;
+    if (open_ended) fputc('(', out);
+    eprint_expr(out, e, indent);
+    if (open_ended) fputc(')', out);
+}
+
+static void eprint_arguments(FILE *out, const ExprList *arguments, int indent) {
+    fputc('(', out);
+    for (size_t i = 0; i < arguments->count; i++) {
+        if (i > 0) fputs(", ", out);
+        eprint_expr(out, arguments->items[i], indent);
+    }
+    fputc(')', out);
+}
+
 static void eprint_expr(FILE *out, const Expr *e, int indent) {
     if (!e) return;
     switch (e->kind) {
@@ -1056,21 +1110,32 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
         case EXPR_VAR:      fputs(e->as.var.name, out); break;
         case EXPR_ATTR:     fprintf(out, "@%s", e->as.string_value); break;
         case EXPR_ATTR_SET: fprintf(out, "@%s = ", e->as.attr_set.name); eprint_expr(out, e->as.attr_set.value, indent); break;
-        case EXPR_RETURN:   eprint_expr(out, e->as.return_expr.value, indent); break;
-        case EXPR_UNARY:    fputs(e->as.unary.op == OP_NOT ? "not " : "-", out); eprint_expr(out, e->as.unary.operand, indent); break;
+        case EXPR_BREAK:    fputs("break", out); break;
+        case EXPR_RETURN:
+            fputs("return", out);
+            if (e->as.return_expr.value) { fputc(' ', out); eprint_expr(out, e->as.return_expr.value, indent); }
+            break;
+        case EXPR_UNARY:    fputs(e->as.unary.op == OP_NOT ? "not " : "-", out); eprint_operand(out, e->as.unary.operand, indent); break;
         case EXPR_BINARY:
-            fputc('(', out); eprint_expr(out, e->as.binary.left, indent);
+            fputc('(', out); eprint_operand(out, e->as.binary.left, indent);
             fprintf(out, " %s ", op_symbol(e->as.binary.op));
-            eprint_expr(out, e->as.binary.right, indent); fputc(')', out);
+            eprint_operand(out, e->as.binary.right, indent); fputc(')', out);
             break;
         case EXPR_CALL:
-            fprintf(out, "%s(", e->as.call.callee);
-            for (size_t i = 0; i < e->as.call.args.count; i++) {
-                if (i > 0) fputs(", ", out);
-                eprint_expr(out, e->as.call.args.items[i], indent);
-            }
-            fputc(')', out);
+            fputs(e->as.call.callee, out);
+            eprint_arguments(out, &e->as.call.args, indent);
             break;
+        case EXPR_CALL_ADDRESS: {
+            const Expr *target = e->as.call_address.target;
+            bool plain = target->kind == EXPR_VAR || target->kind == EXPR_CALL || target->kind == EXPR_CALL_ADDRESS ||
+                         target->kind == EXPR_ATTR || target->kind == EXPR_BAKE || target->kind == EXPR_BINARY;
+            if (!plain) fputc('(', out);
+            eprint_expr(out, target, indent);
+            if (!plain) fputc(')', out);
+            fputc('.', out);
+            eprint_arguments(out, &e->as.call_address.args, indent);
+            break;
+        }
         case EXPR_ASSIGN: fprintf(out, "%s = ", e->as.assign.name); eprint_expr(out, e->as.assign.value, indent); break;
         case EXPR_IF:
             fputs("if ", out); eprint_expr(out, e->as.if_expr.cond, indent); fputs(" do\n", out);

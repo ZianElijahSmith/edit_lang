@@ -21,6 +21,8 @@ static void print_help(void) {
            "  alter scale(x) do x * unquote(factor) end   bake a value into the new code\n"
            "  @limit = 10 / @limit                    a value stored inside the machine code\n"
            "  once do ... end                         runs one time, then patches itself away\n"
+           "  break / return value                    leave a while loop; leave a function\n"
+           "  address.(x, y)                          call the machine code at an address\n"
            "The program:\n"
            "  argument(0) / argument_count()          the words after the file name (0 past the last)\n"
            "  exit(code)                              end the program, code 0 to 255\n"
@@ -183,6 +185,10 @@ static int run_file(Runtime *rt, const char *path) {
 }
 
 int main(int argc, char **argv) {
+    if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
+        printf("edit_lang " EDIT_VERSION " (" EDIT_MACHINE_NAME ")\n");
+        return 0;
+    }
     Runtime rt;
     char error[512];
     if (!rt_init(&rt, error, sizeof(error))) {
@@ -205,7 +211,8 @@ int main(int argc, char **argv) {
                "  %s                          the prompt\n"
                "  %s FILE.edit [ARGUMENT...]  run a file (argument(0) is the first ARGUMENT)\n"
                "  %s -i FILE.edit             run a file, then the prompt\n"
-               "  %s -e 'CODE'                run code\n", argv[0], argv[0], argv[0], argv[0]);
+               "  %s -e 'CODE'                run code\n"
+               "  %s --version                which edit_lang this is\n", argv[0], argv[0], argv[0], argv[0], argv[0]);
         print_help();
     } else if (strcmp(argv[1], "-e") == 0 && argc >= 3) {
         int64_t value = 0;
