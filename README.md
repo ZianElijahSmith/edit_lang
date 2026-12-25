@@ -241,3 +241,4 @@ If a raw hex or bit patch breaks an instruction, the signal handler catches it, 
 | `tests/run_tests.sh` | Test suite (`make test` runs it and the sandbox's) |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `NOTES.md` | Design notes, benchmarks, and open questions |
+
