@@ -1,36 +1,43 @@
-# Edit_lang
+# Edit_lang 
+## A language that can edit itself!
+## Comes with a sandbox (melbox) for dealing with unverified hardware code!
 ## In Experimental phase
 ## Currently works on Linux x86-64 and ARM64 (tested on an Android phone in Termux)
 
-Inspired by Mel Kaye, who wrote self-rewriting programs in raw hexadecimal on the LGP-30, **Edit_lang** is a self-rewriting programming language built around raw 64-bit machine words.
+Inspired by Mel Kaye, who wrote self-rewriting programs in raw hexadecimal on the LGP-30, **Edit_lang** is a self-rewriting programming language built around raw 64-bit machine words that can edit itself.
 
-Edit uses Elixir like syntax and compiles straight to native machine code (x86-64, or ARM64 on a Raspberry Pi or an Android phone), no bytecode interpreter, no hidden type tags, and no guessing what a word means. You can rewrite functions at the language level while they run, or read and patch your own live machine code byte by byte and bit by bit.
+Edit_lang uses Elixir like syntax and compiles straight to native machine code (x86-64, or ARM64 on a Raspberry Pi or an Android phone), no bytecode interpreter, no hidden type tags, and no guessing what a word means.
 
-Edit is the bare-metal sibling to **Alter**:
+You can rewrite functions at the language level while they run **at runtime**, or read and patch your own live machine code byte by byte and bit by bit **without re-compiling**.
+
+Edit_lang is the bare-metal sibling to **Alter**:
 - **Alter** uses 63-bit tagged values, built-in lists/tuples, and its own `def`/`cell`/`$` syntax.
 - **Edit** uses raw 64-bit words and Elixir-like syntax, keeping a 1-to-1 match between the numbers you write and the bytes sitting in x86-64 memory.
 
-Neither approach is "better", they make different trade-offs for different kinds of work.
+Neither approach is "better", they make different trade offs for different kinds of work.
 
 ## What Edit_lang is useful for
 
-Because every value is a raw word, a byte Edit reads is exactly that byte.
+Because every value is a raw word, a byte Edit_lang reads is exactly that byte.
 There's no translation layer between your program and the data. 
-That makes Edit a good fit for:
+That makes Edit_lang a good fit for:
 
 - **Reverse engineering and binary formats:** Open a firmware dump, an executable, or an unknown file format, map it into memory with `map_file`, and walk its structures at the prompt with `load_16`, `load_32`, `load_word`, `byte_swap` and `hex_dump`. Once you've worked out a structure, script it in a `.edit` file. [06_elf_header.edit](06_elf_header.edit) reads the ELF header and section table of `/bin/ls` this way and matches `readelf` field for field.
 
-- **Hardware development from a Linux machine:** Linux exposes hardware as device files: serial adapters (`/dev/ttyUSB0`), SPI (`/dev/spidev*`), I2C (`/dev/i2c-*`), GPIO, and UIO devices. Edit can `open` them, `read` and `write` them, send `ioctl` control requests, and `map_file` device memory, so you can poke a register, read it back, and try again instantly, the way machine-code monitors and Forth were used for hardware bring-up. Debug probes are reachable too, through OpenOCD's TCP port and Edit's `tcp_*` builtins.
+- **Hardware development from a Linux machine:** Linux exposes hardware as device files: serial adapters (`/dev/ttyUSB0`), SPI (`/dev/spidev*`), I2C (`/dev/i2c-*`), GPIO, and UIO devices. Edit_lang can `open` them, `read` and `write` them, send `ioctl` control requests, and `map_file` device memory, so you can poke a register, read it back, and try again instantly, the way machine-code monitors and Forth were used for hardware bring-up. Debug probes are reachable too, through OpenOCD's TCP port and Edit's `tcp_*` builtins.
 
 - **Learning and experimenting with machine code:** See how each line compiles (`inspect_asm`, `inspect_hex`, `inspect_binary`), patch instructions by hand (`patch_hex`, `patch_bit`), and explore self-modifying code, hot-patching and JIT techniques.
 
-- **Looking at code you don't trust yet:** `edit_sandbox` (below) reads Edit code without running it, or runs Edit code or raw x86-64 machine code (for example, bytes cut out of a firmware image) inside a kernel-enforced sandbox and reports everything it tried to do.
+- **Looking at code you don't trust yet:** `edit_sandbox` (below) reads Edit_lang code without running it, or runs Edit_lang code or raw x86-64 machine code (for example, bytes cut out of a firmware image) inside a kernel-enforced sandbox and reports everything it tried to do.
 
 Limits to know about:
-- Edit runs on Linux on x86-64 and ARM64. On a Raspberry Pi or an Android phone it runs on the device itself; on a microcontroller, it's still the tool on your PC talking to the device.
-- `edit_lang` itself has no sandbox: code it runs can do anything you can. Run code you don't trust through `edit_sandbox` instead.
+- Edit runs on Linux on x86-64 and ARM64. 
+On a Raspberry Pi or an Android phone it runs on the device itself.
+On a microcontroller, it's still the tool on your PC talking to the device.
+- `edit_lang` itself has no sandbox: code it runs can do anything you can. 
+edit_lang let's you run code you don't trust and haven't verified through `edit_sandbox` or `melbox` instead.
 
-Edit_lang's sandbox needs more auditing and testing.
+Edit_lang's sandbox "melbox" needs more auditing and testing.
 
 ## Build and run
 
@@ -49,9 +56,13 @@ make test                    # run both test suites
 The same `make` builds an ARM64 `edit_lang` on an ARM64 machine: the Makefile picks the backend by `uname -m` (`src/codegen.c` for x86-64, `src/arm64.c` for ARM64). The language is the same, and so are the test results; the machine code is ARM's.
 
 - **Raspberry Pi:** needs the 64-bit Raspberry Pi OS (`uname -m` says `aarch64`; the 32-bit one says `armv7l`, and `make` says so). `sudo apt install gcc make`, then `make && make test`.
-- **Android phone, no root:** install Termux, then `pkg install clang make` and `make && make test`. Without root, Edit still runs, rewrites itself and reads its own files; it can't open hardware device files, and Android's app filter refuses some system calls.
+
+- **Android phone, no root:** install Termux, then `pkg install clang make` and `make && make test`. Without root, Edit_lang still runs, rewrites itself and reads its own files; it can't open hardware device files, and Android's app filter refuses some system calls.
+
 - **Numbers live in a pool:** every ARM64 instruction is 4 bytes, so a 64-bit number doesn't fit inside one. Each function keeps its numbers in 8-byte slots after its code and loads each with one instruction (`ldr x0, =10`). The bytes are still the numbers: `10` is `0a 00 00 00 00 00 00 00` in the code, `@attributes` live in those slots, and `04_mel_patch_arm64.edit` patches one.
+
 - **Division by zero** stops with the same error as on x86-64 (ARM's divide instruction would quietly answer 0).
+
 - **System call numbers are the machine's own:** `getpid` is `39` on x86-64 and `172` on ARM64.
 - `edit_sandbox` is x86-64 only for now; `make` skips it on ARM64.
 
