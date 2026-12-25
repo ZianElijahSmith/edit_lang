@@ -1,6 +1,13 @@
 # Edit_lang 
 A language that can edit itself! <br>
 Comes with a sandbox (melbox) for dealing with unverified code from hardware!<br>
+
+
+
+https://github.com/user-attachments/assets/53b1e1d1-398e-4c4d-9955-410dcc10752a
+
+
+
 **In Experimental phase, not stable**<br>
 Currently works on Linux x86-64 and ARM64 (tested on an Android phone in Termux)<br>
 
