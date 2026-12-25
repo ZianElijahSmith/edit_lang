@@ -1,0 +1,386 @@
+EDIT_LANG: A SHORT LANGUAGE REFERENCE
+=====================================
+
+Edit compiles straight to machine code for x86-64 and ARM64 Linux.
+README.md explains why it exists; this file is what to look things up in.
+
+Contents
+   1. Running a program       7. Changing code while it runs
+   2. Values                  8. Machine code
+   3. Operators               9. Builtin functions
+   4. Variables              10. Errors
+   5. Choosing and looping   11. The prompt
+   6. Functions              12. Limits
+
+
+1. RUNNING A PROGRAM
+--------------------
+
+  edit_lang FILE.edit [ARGUMENT...]     run a file
+  edit_lang -i FILE.edit [ARGUMENT...]  run a file, then the prompt
+  edit_lang -e 'CODE' [ARGUMENT...]     run code from the command line
+  edit_lang                             the prompt
+
+A file's functions are defined first, then its top-level code runs from top to
+bottom. A file with functions and no top-level code runs main(), if it has one.
+
+A comment starts with # and goes to the end of the line. A new line ends a
+statement, and so does a semicolon. To carry a statement over to the next line,
+break it after a ( or a comma in a call, or after |>.
+
+
+2. VALUES
+---------
+
+Every value is one 64-bit word. Nothing marks what a word means: that's up to
+the code that uses it.
+
+  42  1_000  0xff  0b101     numbers (whole numbers only)
+  true  false  nil           the words 1, 0 and 0
+  "text"                     the address of the text's bytes, ending in a 0 byte
+  :name                      an atom: one address for each name
+
+    print(9223372036854775807 + 1)      # -9223372036854775808
+    print(0xffffffffffffffff)           # -1
+    print("one and two is #{1 + 2}")    # an address, whatever it is this time
+    print_string("1 + 2 is #{1 + 2}")   # 1 + 2 is 3
+
+In a string, #{...} puts in a value as a decimal number. The escapes are \n \t
+\r \e \" \\ \# and \xNN (a byte in hex, but not 00, which would end the string).
+
+0 is false. Every other word is true.
+
+== compares words. For strings that means addresses, so compare text with
+string_equal(a, b). Atoms can be compared with ==.
+
+
+3. OPERATORS
+------------
+
+From the tightest to the loosest. Those that share a row go left to right.
+
+  - not !              negative; not (gives 1 or 0). Before one value
+  * / %                times, divide, remainder
+  + - <>               plus, minus, join two strings into a new one
+  << >> >>>            shift left; right, keeping the sign; right, with zeros
+  < <= > >=            compare as signed numbers: 1 or 0
+  == !=                the same word or not: 1 or 0
+  &                    and, bit by bit
+  ^                    exclusive or, bit by bit
+  |                    or, bit by bit
+  and &&               the first value if it's 0, or else the second
+  or ||                the first value if it isn't 0, or else the second
+  |>                   x |> f(y) is f(x, y), and x |> f is f(x)
+
+    print(-7 / 2)                       # -3
+    print(-7 % 2)                       # -1
+    print(-256 >> 4)                    # -16
+    print(-256 >>> 60)                  # 15
+    print(0 or 8)                       # 8
+    print(6 & 3 == 3)                   # 0
+    print((6 & 3) == 2)                 # 1
+
+- Division rounds toward 0. Dividing by 0 stops with an error.
+- Numbers wrap around at 64 bits. Shifts use the low 6 bits of the distance, so
+  x << 64 is x.
+- & | and ^ are looser than ==, as in C, so put parentheses around them.
+- "and" and "or" leave out the second value when the first one decides.
+
+
+4. VARIABLES
+------------
+
+    x = 5
+    x = x + 1
+    a = b = 0
+    print(x)                            # 6
+
+A name is letters, digits and _, and can end in ? or !. It starts with a letter
+or _. An assignment gives its value.
+
+A variable belongs to the function it's in. Functions don't see the variables of
+the top-level code. Use a parameter or an @attribute.
+
+One that's set only in a part of the code that didn't run is 0. One that's never
+set anywhere is an error.
+
+An @attribute is shared by the whole program, and its value is kept inside the
+machine code that uses it. Until it's set, it's 0:
+
+    @limit = 10
+    def under(x), do: x < @limit
+    print(under(10))                    # 0
+    @limit = 11
+    print(under(10))                    # 1
+
+
+5. CHOOSING AND LOOPING
+-----------------------
+
+Everything gives a value: a block gives its last one.
+
+    n = 7
+
+    if n > 5 do
+      print(1)                          # 1
+    else
+      print(2)
+    end
+
+    size = if n > 5, do: 100, else: 10
+    print(size)                         # 100
+
+    unless n == 0, do: print(n)         # 7
+
+    print(cond do                       # 3
+      n < 0 -> 1
+      n < 5 -> 2
+      true -> 3
+    end)
+
+    print(case n do                     # 30
+      0 -> 10
+      other when other > 5 -> 30
+      _ -> 20
+    end)
+
+    i = 0
+    while i < 3 do
+      i = i + 1
+    end
+    print(i)                            # 3
+
+"if" without an else, and "cond" or "case" where nothing fits, give 0. So does
+"while". "unless" is "if not".
+
+Patterns, for case and for a function's parameters:
+
+  5  -5  true  nil  :name    that word
+  "text"                     a string with that text (compared as text)
+  _                          anything
+  name                       anything, and name is its value from here on
+
+A name that already has a value in the same function fits only that value, so
+same(x, x) below asks for two equal words. In top-level code, a name in a "case"
+always fits.
+
+    def same(x, x), do: 1
+    def same(_, _), do: 0
+    print(same(4, 4) + same(4, 5))      # 1
+
+
+6. FUNCTIONS
+------------
+
+    def add(x, y), do: x + y
+
+    def describe(0), do: "zero"
+    def describe(n) when n < 0, do: "negative"
+    def describe(n) do
+      "positive"
+    end
+
+    print_string(describe(-3))          # negative
+    print(20 |> add(1) |> add(2))       # 23
+
+- The clauses of a function are tried in order, top to bottom. If none fits,
+  the program stops with an error.
+- f/1 and f/2 (one and two parameters) are two separate functions.
+- A call needs its parentheses, even without arguments: f().
+- A call that's the last thing a function does takes no stack, so a function can
+  call itself that way for as long as it likes.
+- A function can't have a builtin's name.
+- "defmodule Name do ... end" around functions is allowed. The name isn't used.
+
+
+7. CHANGING CODE WHILE IT RUNS
+------------------------------
+
+    def price(x), do: x + 1
+    fee = 5
+    alter price(x) do x + unquote(fee) end
+    print(price(10))                    # 15
+    print(versions(:price))             # 2
+    revert(:price)
+    print(price(10))                    # 11
+
+alter NAME(PARAMETERS) do ... end
+    replaces the function with the same name and number of parameters, all its
+    clauses at once, when the program gets there. It gives the new version's
+    number. The next call runs the new code; a call already running finishes in
+    the old code. unquote(x) puts x's value at that moment into the new code
+    (bake(x) is the same). alter takes no "when".
+
+rewrite(text)
+    compiles text with one or more "def"s in it, the same way.
+
+once do ... end
+    runs one time, then patches itself out of the machine code.
+
+:f names a function for the builtins that take one. When functions share a name,
+say which one: :f/2.
+
+    print_string(source(:price))        # def price(x) do
+    rewrite("def price(x), do: x * 2")
+    print(price(10))                    # 20
+
+
+8. MACHINE CODE
+---------------
+
+inspect_asm(:f) shows each instruction with its offset and bytes. patch_hex and
+patch_bit change them in place:
+
+    def plus_ten(x), do: x + 10
+    inspect_asm(:plus_ten)              # --- (the listing)
+
+A patch is a new version, so revert(:f) takes it back. The bytes are the
+machine's own: see 04_mel_patch.edit (x86-64) and 04_mel_patch_arm64.edit.
+
+
+9. BUILTIN FUNCTIONS
+--------------------
+
+"new text" and "new memory" belong to your program: free them when you're done.
+"or an error code" is a negative number from Linux; error_text says what it is.
+
+The program
+  argument(n)                 the word after the file name (0 is the first) as
+                              text, or 0 past the last one
+  argument_count()            how many there are
+  exit(code)                  ends the program; 0 to 255
+  load_file(path)             runs another file and shares its functions and
+                              @attributes; gives its last value. A relative path
+                              starts from the folder of the file that's running
+
+Printing
+  print(x)                    a decimal number; gives x
+  print_hex(x)                the same in hex
+  print_string(text)          text and a new line; gives its length
+  write_string(text)          text without a new line; gives its length
+  hex_dump(address, length)   bytes in hex and as text
+
+Strings
+  string_length(text)         in bytes
+  string_equal(a, b)          1 if the text is the same, or else 0
+  string_contains(text, part) 1 if part is in it, or else 0
+  string_byte(text, n)        byte n (0 is the first), or -1 outside the text
+  string_slice(text, start, length)
+                              that part, as new text
+  string_concat(a, b)         a <> b: both, as new text
+  integer_to_string(x)        new text, decimal
+  hex_to_string(x)            new text, hex with 0x in front
+  string_to_integer(text)     reads decimal, 0x hex, and octal after a 0; stops
+                              at the first character that doesn't fit ("12ab" is
+                              12, "ab" is 0)
+
+Memory
+  allocate(bytes)             new memory, filled with 0
+  free(address)               gives it back
+  load_byte(address)          reads 1 byte; load_16, load_32 and load_word read
+                              2, 4 and 8. The rest of the word is 0
+  store_byte(address, x)      writes 1 byte; store_16, store_32 and store_word
+                              write 2, 4 and 8
+  byte_swap(x)                turns the 8 bytes around; byte_swap_32 and
+                              byte_swap_16 turn the low 4 or 2
+  bits(x, start, count)       count bits of x from bit start, as a number
+
+Files and devices
+  read_file(path)             the whole file in new memory, with a 0 byte after
+                              it. Stops with an error if it can't
+  write_file(path, address, length)
+                              creates or replaces the file; gives the bytes
+                              written, or an error code
+  file_size(path)             in bytes, or an error code
+  open(path, mode)            a file descriptor (fd) or an error code. mode is
+                              :read, :write (creates or empties it), :append,
+                              :read_write, or a number (Linux's O_ flags)
+  read(fd, address, length)   gives the bytes read (0 at the end) or an error
+                              code
+  write(fd, address, length)  gives the bytes written or an error code
+  seek(fd, offset, from)      from is :start, :current or :end; gives the new
+                              position or an error code
+  close(fd)                   0 or an error code
+  ioctl(fd, request, argument)
+                              a control request to a device
+  map_file(path, offset, length)
+                              the file as memory: storing there changes the
+                              file. Length 0 is up to its end. Stops with an
+                              error if it can't
+  unmap(address, length)      lets go of it
+  error_text(code)            what an error code means, as new text
+  system_call(number, a, b, c, d, e)
+                              any Linux system call, with 5 arguments (0 for
+                              those it doesn't use)
+
+Network (TCP over IPv4)
+  tcp_connect(host, port)     an fd, or -1
+  tcp_listen(address, port)   an fd, or -1; "" is every address
+  tcp_accept(fd)              waits for a connection: its fd, or -1
+  tcp_send(fd, text)          the bytes sent, or -1
+  tcp_recv(fd, most)          what came in, up to "most" bytes (at most 65536),
+                              as new text; "" at the end or on an error
+  tcp_close(fd)               0, or -1
+
+Changing code
+  source(:f)                  its source, as new text
+  rewrite(text)               see section 7; gives the version, or 0 if the text
+                              has a mistake
+  revert(:f)                  back to the version before; gives its number, or 0
+  versions(:f)                how many versions it has
+  rename(:f, :old, :new)      renames a variable inside f; gives the version
+  snapshot(path)              writes the program as it is now to a file; gives
+                              1, or 0 if it can't
+
+Machine code
+  inspect_ast(:f)             shows its source; inspect_asm, inspect_hex and
+                              inspect_binary show its instructions, bytes and
+                              bits, and inspect_all shows everything
+  code_address(:f)            where its code is, or 0
+  code_length(:f)             in bytes, or -1
+  read_byte(:f, offset)       a byte of its code (also called peek)
+  patch_hex(:f, offset, byte, ...)
+                              puts bytes there (also called patch_byte and
+                              poke); gives the version
+  patch_bit(:f, offset, bit, value)
+                              sets one bit to 0 or 1; gives the version
+
+
+10. ERRORS
+----------
+
+An error names the function and the line, and ends the program with exit code 1.
+At the prompt, only that line of input is stopped.
+
+  edit: undefined function f/2, called from top level, line 2 (defined: f/1)
+
+Using a word as an address where there's no memory is an error too. Writing past
+the end of your own memory isn't checked.
+
+
+11. THE PROMPT
+--------------
+
+It shows the value of what you type. Variables and functions stay.
+
+  :functions               every function, with its version and size
+  :source f  :asm f        a function's source or instructions
+  :hex f  :binary f        its bytes or bits
+  :all f                   all four
+  :history f  :revert f    its versions; back to the one before
+  :load FILE               run a file
+  :help  :quit
+
+
+12. LIMITS
+----------
+
+  parameters and arguments of a function     6
+  characters in a name                       63
+  variables in a function                    128
+  older versions kept of a function          256
+  unquotes in one alter                      16
+  levels of nested code                      2000
+
+edit_lang has no fences: a program can do anything you can. To try code you
+don't trust, run it with melbox (sandbox/melbox run FILE.edit).

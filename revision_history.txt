@@ -282,8 +282,8 @@ tests now
   and on ARM64 under qemu. melbox: 89. Not run on the phone yet.
 
 
-2026-12-25: arguments, exit and load_file  [not committed yet]
----------------------------------------------------------------
+2026-12-25: arguments, exit and load_file  [a1a6cb5]
+----------------------------------------------------
 
 four new features
 - argument(index) and argument_count(): the words after the file name on the command
@@ -306,3 +306,14 @@ tests now
 - edit: 91 (15 new), also under AddressSanitizer/UBSan, with clang and gcc -O3, and on
   ARM64 under qemu. melbox: 97 (8 new). The melbox test that makes 10,000 files has more
   time, so a busy machine doesn't fail it. Not run on the phone yet.
+
+
+2026-12-25: license and language reference  [not committed yet]
+---------------------------------------------------------------
+
+two new files
+- LICENSE: edit_lang and melbox are under the GNU General Public License, version 2.
+- LANGUAGE.txt: a short reference for the language: values, operators, patterns, every
+  builtin with what it gives back, the prompt, and the limits.
+
+No code changed.

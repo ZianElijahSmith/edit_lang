@@ -100,6 +100,8 @@ Nothing behind the scenes tries to guess what a word represents. If a program mi
 
 ## Syntax overview
 
+[LANGUAGE.txt](LANGUAGE.txt) is a short reference for the whole language: every operator, pattern and builtin, with what it gives back.
+
 ```elixir
 def add(x, y), do: x + y                 # one-line function
 def fact(0), do: 1                       # multi-clause matching in order
@@ -312,7 +314,9 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/main.c` | CLI and interactive JIT REPL |
 | `tests/run_tests.sh` | Test suite (`make test` runs it and the sandbox's) |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
+| `LANGUAGE.txt` | A short language reference |
 | `NOTES.md` | Design notes, benchmarks, and open questions |
+| `LICENSE` | The GNU General Public License, version 2 |
 
 
 ## Why not Rust?
@@ -327,3 +331,9 @@ Why C genuinely fits edit_lang:
 4. No dependencies, fully auditable. The README's "no dependencies" claim is real, and it's worth something for a security tool in particular. A sandbox you can read end-to-end, with zero third party code, is easier to trust than one sitting on a 150-crate dependency tree.
 
 5. It matches the spirit. The whole language is "the bytes are the numbers," raw 64-bit words, no tags, Mel inspired, minimal distance between source and metal. C is the honest choice there. Rust's abstractions would sit at odds with the thing the language is trying to show people. It also keeps you close to the machine you're learning (NASM, syscalls, ELF).
+
+## License
+
+Copyright (C) 2026 Zian Elijah Smith
+
+Edit_lang and melbox are free software under the GNU General Public License, version 2. The full text is in [LICENSE](LICENSE). They come with no warranty.
