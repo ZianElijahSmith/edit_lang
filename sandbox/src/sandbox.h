@@ -16,6 +16,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* The name this program was started by: "melbox" (edit_lang's other name for the sandbox, after
+ * Mel Kaye) or "edit_sandbox". Every message uses it. */
+extern const char *program_name;
+/* Like perror, with the program's name in front. */
+void system_error(const char *what);
+
 #define SANDBOX_MAX_PATHS 32
 
 typedef struct {

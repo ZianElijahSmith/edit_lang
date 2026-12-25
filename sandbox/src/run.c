@@ -666,17 +666,17 @@ static int supervise(void) {
     add_real_rule(g_plan.write_rules, &g_plan.write_rule_count, g_plan.scratch);
 
     g_shared = mmap(NULL, sizeof(SharedPage), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (g_shared == MAP_FAILED) { perror("edit_sandbox: mmap"); return 3; }
+    if (g_shared == MAP_FAILED) { system_error("mmap"); return 3; }
     memset(g_shared, 0, sizeof(SharedPage));
     g_shared->code_start = (uint64_t)(uintptr_t)g_plan.code;
 
     int output[2], errors[2];
-    if (pipe2(output, O_CLOEXEC) < 0 || pipe2(errors, O_CLOEXEC) < 0) { perror("edit_sandbox: pipe"); return 3; }
+    if (pipe2(output, O_CLOEXEC) < 0 || pipe2(errors, O_CLOEXEC) < 0) { system_error("pipe"); return 3; }
 
     fflush(NULL);
     double started = seconds_now();
     pid_t child = fork();
-    if (child < 0) { perror("edit_sandbox: fork"); return 3; }
+    if (child < 0) { system_error("fork"); return 3; }
     if (child == 0) {
         close(output[0]); close(errors[0]);
         child_main(output[1], errors[1]);
@@ -694,7 +694,7 @@ static int supervise(void) {
     }
     if (reaped || __atomic_load_n(&g_shared->stage, __ATOMIC_ACQUIRE) < 0) {
         if (!reaped) waitpid(child, &status, 0);
-        fprintf(stderr, "edit_sandbox: couldn't set up the sandbox: %s\n",
+        fprintf(stderr, "%s: couldn't set up the sandbox: %s\n", program_name,
                 g_shared->setup_error[0] ? g_shared->setup_error : "the child stopped early");
         return 3;
     }
@@ -702,7 +702,7 @@ static int supervise(void) {
     int pidfd = (int)syscall(SYS_pidfd_open, child, 0);
     int listener = pidfd < 0 ? -1 : (int)syscall(SYS_pidfd_getfd, pidfd, g_shared->listener, 0);
     if (listener < 0) {
-        fprintf(stderr, "edit_sandbox: couldn't take the seccomp listener: %s\n", strerror(errno));
+        fprintf(stderr, "%s: couldn't take the seccomp listener: %s\n", program_name, strerror(errno));
         kill(child, SIGKILL);
         waitpid(child, &status, 0);
         return 3;
@@ -711,10 +711,10 @@ static int supervise(void) {
     __atomic_store_n(&g_shared->stage, 2, __ATOMIC_RELEASE);
 
     struct seccomp_notif_sizes sizes;
-    if (syscall(SYS_seccomp, SECCOMP_GET_NOTIF_SIZES, 0, &sizes) < 0) { perror("edit_sandbox: seccomp sizes"); kill(child, SIGKILL); return 3; }
+    if (syscall(SYS_seccomp, SECCOMP_GET_NOTIF_SIZES, 0, &sizes) < 0) { system_error("seccomp sizes"); kill(child, SIGKILL); return 3; }
     struct seccomp_notif *notice = calloc(1, sizes.seccomp_notif > sizeof(struct seccomp_notif) ? sizes.seccomp_notif : sizeof(struct seccomp_notif));
     struct seccomp_notif_resp *response = calloc(1, sizes.seccomp_notif_resp > sizeof(struct seccomp_notif_resp) ? sizes.seccomp_notif_resp : sizeof(struct seccomp_notif_resp));
-    if (!notice || !response) { fprintf(stderr, "edit_sandbox: out of memory\n"); kill(child, SIGKILL); return 3; }
+    if (!notice || !response) { fprintf(stderr, "%s: out of memory\n", program_name); kill(child, SIGKILL); return 3; }
 
     double deadline = started + policy->time_limit;
     bool timed_out = false;
@@ -761,7 +761,7 @@ static int supervise(void) {
     free(response);
 
     /* ---------- The report ---------- */
-    printf("\n--- edit_sandbox report ---\n");
+    printf("\n--- %s report ---\n", program_name);
     if (g_plan.mode == MODE_EDIT) printf("ran:      edit_lang %s\n", g_plan.code_path);
     else printf("ran:      %zu bytes of x86-64 machine code from %s (offset 0x%lx)\n", g_plan.code_length, g_plan.code_path, g_plan.code_offset);
 
@@ -829,13 +829,13 @@ static int supervise(void) {
 
 static bool make_scratch(void) {
     snprintf(g_plan.scratch, sizeof(g_plan.scratch), "/tmp/edit_sandbox.XXXXXX");
-    if (!mkdtemp(g_plan.scratch)) { perror("edit_sandbox: mkdtemp"); return false; }
+    if (!mkdtemp(g_plan.scratch)) { system_error("mkdtemp"); return false; }
     return true;
 }
 
 static void print_plan(const char *what) {
     const SandboxPolicy *policy = g_plan.policy;
-    fprintf(stderr, "edit_sandbox: running %s\n", what);
+    fprintf(stderr, "%s: running %s\n", program_name, what);
     fprintf(stderr, "  may read:  %s", g_plan.mode == MODE_EDIT ? "the code, edit_lang, system libraries" : "nothing");
     for (size_t i = 0; i < policy->read_count; i++) fprintf(stderr, ", %s", policy->read_paths[i]);
     fprintf(stderr, "\n  may write: its scratch folder");
@@ -848,8 +848,8 @@ int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const
     memset(&g_plan, 0, sizeof(g_plan));
     g_plan.mode = MODE_EDIT;
     g_plan.policy = policy;
-    if (!realpath(edit_lang_path, g_plan.edit_lang)) { fprintf(stderr, "edit_sandbox: %s: %s\n", edit_lang_path, strerror(errno)); return 3; }
-    if (!realpath(code_path, g_plan.code_path)) { fprintf(stderr, "edit_sandbox: %s: %s\n", code_path, strerror(errno)); return 3; }
+    if (!realpath(edit_lang_path, g_plan.edit_lang)) { fprintf(stderr, "%s: %s: %s\n", program_name, edit_lang_path, strerror(errno)); return 3; }
+    if (!realpath(code_path, g_plan.code_path)) { fprintf(stderr, "%s: %s: %s\n", program_name, code_path, strerror(errno)); return 3; }
     if (!make_scratch()) return 3;
     print_plan(g_plan.code_path);
     int result = supervise();
@@ -862,24 +862,24 @@ int run_machine_code(const SandboxPolicy *policy, const char *code_path, long of
     g_plan.mode = MODE_BYTES;
     g_plan.policy = policy;
     g_plan.code_offset = offset;
-    if (!realpath(code_path, g_plan.code_path)) { fprintf(stderr, "edit_sandbox: %s: %s\n", code_path, strerror(errno)); return 3; }
+    if (!realpath(code_path, g_plan.code_path)) { fprintf(stderr, "%s: %s: %s\n", program_name, code_path, strerror(errno)); return 3; }
 
     int fd = open(g_plan.code_path, O_RDONLY | O_CLOEXEC);
     struct stat information;
-    if (fd < 0 || fstat(fd, &information) < 0) { fprintf(stderr, "edit_sandbox: %s: %s\n", code_path, strerror(errno)); return 3; }
-    if (offset < 0 || offset > information.st_size) { fprintf(stderr, "edit_sandbox: offset 0x%lx is past the end of the file\n", offset); close(fd); return 3; }
+    if (fd < 0 || fstat(fd, &information) < 0) { fprintf(stderr, "%s: %s: %s\n", program_name, code_path, strerror(errno)); return 3; }
+    if (offset < 0 || offset > information.st_size) { fprintf(stderr, "%s: offset 0x%lx is past the end of the file\n", program_name, offset); close(fd); return 3; }
     if (length <= 0 || length > information.st_size - offset) length = information.st_size - offset;
-    if (length == 0) { fprintf(stderr, "edit_sandbox: no bytes to run\n"); close(fd); return 3; }
+    if (length == 0) { fprintf(stderr, "%s: no bytes to run\n", program_name); close(fd); return 3; }
 
     size_t mapped = ((size_t)length + 4095) & ~(size_t)4095;
     uint8_t *code = mmap(NULL, mapped, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (code == MAP_FAILED || pread(fd, code, (size_t)length, offset) != length) {
-        fprintf(stderr, "edit_sandbox: can't read %ld bytes from %s\n", length, code_path);
+        fprintf(stderr, "%s: can't read %ld bytes from %s\n", program_name, length, code_path);
         close(fd);
         return 3;
     }
     close(fd);
-    if (mprotect(code, mapped, PROT_READ | PROT_EXEC) < 0) { perror("edit_sandbox: mprotect"); return 3; }
+    if (mprotect(code, mapped, PROT_READ | PROT_EXEC) < 0) { system_error("mprotect"); return 3; }
     g_plan.code = code;
     g_plan.code_length = (size_t)length;
 

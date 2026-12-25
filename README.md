@@ -168,9 +168,9 @@ What each new builtin does:
 | `error_text(code)` | What a negative result means, as new text. |
 | `system_call(number, a, b, c, d, e)` | Any Linux system call with up to five arguments, by number: `system_call(39, 0, 0, 0, 0, 0)` is `getpid` on x86-64 (`172` on ARM64). Gives the kernel's answer (negative on failure). |
 
-## edit_sandbox: run code you don't trust yet
+## edit_sandbox (melbox): run code you don't trust yet
 
-`sandbox/edit_sandbox` ships with Edit (built by `make`), the way pip ships with Python:
+`sandbox/edit_sandbox` ships with Edit (built by `make`), the way pip ships with Python. Its other name is **melbox**, after Mel Kaye: `make` also builds `sandbox/melbox`, the same program, and started by that name it calls itself `melbox` in its messages and reports (`melbox check FILE.edit`, `melbox run FILE.edit`, ...):
 
 ```
 edit_sandbox check FILE.edit            # read it without running it: every call that reaches outside, by line
@@ -228,5 +228,5 @@ If a raw hex or bit patch breaks an instruction, the signal handler catches it, 
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/main.c` | CLI and interactive JIT REPL |
 | `tests/run_tests.sh` | Test suite (`make test` runs it and the sandbox's) |
-| `sandbox/` | `edit_sandbox`: `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
+| `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `NOTES.md` | Design notes, benchmarks, and open questions |

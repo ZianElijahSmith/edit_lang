@@ -68,6 +68,10 @@ I want Edit to run on the device itself, not only on my laptop talking to it. A 
 - **My Raspberry Pi can't run it:** it's a Pi 2 Model B V1.1, a 32-bit Cortex-A7. A Pi 2 V1.2, Pi 3, Zero 2 W, Pi 4 or Pi 5 with the 64-bit OS should work.
 - **Still x86-64 only:** `edit_sandbox` (its seccomp filter and system call list are x86-64's), and the x86 Mel example `04_mel_patch.edit` (the ARM64 one is `04_mel_patch_arm64.edit`).
 
+## 2026-12-24: melbox
+
+The sandbox has a second name: **melbox**, after Mel Kaye. `make` builds `sandbox/melbox` as a link to `edit_sandbox`; started as `melbox`, it uses that name in its messages, its report (`--- melbox report ---`) and its hints. Started as `edit_sandbox`, nothing changes. Sandbox tests: 47.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

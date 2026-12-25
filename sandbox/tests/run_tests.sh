@@ -120,6 +120,17 @@ has "bytes: reading /etc is refused" "open read: /etc/hostname  (outside" "$out"
 has "bytes: --offset and --length cut code out of a bigger file" "the code returned 42" "$("$BIN" bytes --offset 0x64 --length 6 "$TMP/firmware.bin" 2>&1)"
 has "bytes: --trace-all lists every call" "  write" "$("$BIN" bytes --trace-all "$TMP/hello.bin" 2>&1)"
 
+# melbox: edit_lang's other name for the sandbox, the same program
+MEL=$(dirname "$BIN")/melbox
+if [ -e "$MEL" ]; then
+  has "melbox: the same program, by its other name" "--- melbox report ---" "$("$MEL" run "$pure" 2>&1)"
+  has "melbox: check's hint uses the name it was started by" '`melbox run' "$("$MEL" check "$risky")"
+  has "melbox: messages use that name too" "melbox: unknown command 'frobnicate'" "$("$MEL" frobnicate x 2>&1)"
+  has "edit_sandbox: keeps its own name" "--- edit_sandbox report ---" "$(run "$pure")"
+else
+  fail=$((fail + 1)); echo "FAIL melbox is missing next to $BIN (make builds it)"
+fi
+
 # usage
 assert_eq "usage: unknown command exits 64" "64" "$("$BIN" frobnicate x >/dev/null 2>&1; echo $?)"
 assert_eq "usage: bad option exits 64" "64" "$("$BIN" run --nope x >/dev/null 2>&1; echo $?)"

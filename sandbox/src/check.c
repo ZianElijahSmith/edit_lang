@@ -83,7 +83,7 @@ static void note_text(Checker *checker, const char *name, const Expr *value) {
     if (checker->known_count == checker->known_capacity) {
         checker->known_capacity = checker->known_capacity ? checker->known_capacity * 2 : 16;
         checker->known = realloc(checker->known, checker->known_capacity * sizeof(KnownText));
-        if (!checker->known) { fprintf(stderr, "edit_sandbox: out of memory\n"); exit(2); }
+        if (!checker->known) { fprintf(stderr, "%s: out of memory\n", program_name); exit(2); }
     }
     checker->known[checker->known_count++] = (KnownText){
         .name = copy_string(name),
@@ -274,7 +274,7 @@ int check_file(const char *path) {
         if (checker.touches_device_path) printf("note: it names a path in /dev, /sys or /proc (hardware or the kernel)\n");
         if (checker.counts[KIND_MEMORY_STORES] || checker.counts[KIND_SYSTEM_CALLS] || checker.counts[KIND_CODE_CHANGES]) {
             printf("note: raw stores, raw system calls and code changes can do things a reading can't predict;\n"
-                   "      `edit_sandbox run %s` shows what it really does, inside the sandbox\n", path);
+                   "      `%s run %s` shows what it really does, inside the sandbox\n", program_name, path);
         }
     }
 

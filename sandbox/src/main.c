@@ -8,13 +8,19 @@
 #include <string.h>
 #include <unistd.h>
 
+const char *program_name = "edit_sandbox";
+
+void system_error(const char *what) {
+    fprintf(stderr, "%s: %s: %s\n", program_name, what, strerror(errno));
+}
+
 static void usage(FILE *to) {
     fprintf(to,
-        "edit_sandbox: find out what code does before you trust it\n"
+        "%1$s: find out what code does before you trust it (melbox and edit_sandbox are the same program)\n"
         "\n"
-        "  edit_sandbox check FILE.edit            read it without running it; list every call that reaches outside\n"
-        "  edit_sandbox run [options] FILE.edit    run it in a locked-down child process and report what it tried\n"
-        "  edit_sandbox bytes [options] FILE       run raw x86-64 machine code from FILE the same way\n"
+        "  %1$s check FILE.edit            read it without running it; list every call that reaches outside\n"
+        "  %1$s run [options] FILE.edit    run it in a locked-down child process and report what it tried\n"
+        "  %1$s bytes [options] FILE       run raw x86-64 machine code from FILE the same way\n"
         "\n"
         "options:\n"
         "  --read PATH        let it read PATH (a file, a folder, or a device such as /dev/ttyUSB0)\n"
@@ -30,7 +36,8 @@ static void usage(FILE *to) {
         "\n"
         "Exit status: 0 stayed inside and finished, 1 tried to reach outside, 2 crashed or failed,\n"
         "3 couldn't set up the sandbox, 64 wrong usage. For check: 0 nothing reaches outside, 1 something does.\n"
-        "Machine code is called like a C function with no arguments; what it leaves in rax is reported.\n");
+        "Machine code is called like a C function with no arguments; what it leaves in rax is reported.\n",
+        program_name);
 }
 
 static bool parse_number(const char *text, long *out) {
@@ -66,6 +73,10 @@ static bool find_edit_lang(char *out, size_t size) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 0 && argv[0]) {
+        const char *started_as = strrchr(argv[0], '/');
+        if (strcmp(started_as ? started_as + 1 : argv[0], "melbox") == 0) program_name = "melbox";
+    }
     if (argc < 2 || strcmp(argv[1], "-h") == 0 || strcmp(argv[1], "--help") == 0 || strcmp(argv[1], "help") == 0) {
         usage(argc < 2 ? stderr : stdout);
         return argc < 2 ? 64 : 0;
@@ -76,7 +87,7 @@ int main(int argc, char **argv) {
         return check_file(argv[2]);
     }
     if (strcmp(command, "run") != 0 && strcmp(command, "bytes") != 0) {
-        fprintf(stderr, "edit_sandbox: unknown command '%s'\n\n", command);
+        fprintf(stderr, "%s: unknown command '%s'\n\n", program_name, command);
         usage(stderr);
         return 64;
     }
@@ -88,10 +99,10 @@ int main(int argc, char **argv) {
         const char *option = argv[i];
         bool has_value = i + 1 < argc;
         if (strcmp(option, "--read") == 0 && has_value) {
-            if (policy.read_count == SANDBOX_MAX_PATHS) { fprintf(stderr, "edit_sandbox: too many --read paths\n"); return 64; }
+            if (policy.read_count == SANDBOX_MAX_PATHS) { fprintf(stderr, "%s: too many --read paths\n", program_name); return 64; }
             policy.read_paths[policy.read_count++] = argv[++i];
         } else if (strcmp(option, "--write") == 0 && has_value) {
-            if (policy.write_count == SANDBOX_MAX_PATHS) { fprintf(stderr, "edit_sandbox: too many --write paths\n"); return 64; }
+            if (policy.write_count == SANDBOX_MAX_PATHS) { fprintf(stderr, "%s: too many --write paths\n", program_name); return 64; }
             policy.write_paths[policy.write_count++] = argv[++i];
         } else if (strcmp(option, "--network") == 0) {
             policy.network = true;
@@ -110,12 +121,12 @@ int main(int argc, char **argv) {
         } else if (strcmp(option, "--length") == 0 && has_value && parse_number(argv[i + 1], &length) && length > 0) {
             i++;
         } else if (option[0] == '-' && option[1] == '-') {
-            fprintf(stderr, "edit_sandbox: bad option '%s'%s\n", option, has_value ? "" : " (missing its value?)");
+            fprintf(stderr, "%s: bad option '%s'%s\n", program_name, option, has_value ? "" : " (missing its value?)");
             return 64;
         } else if (!file) {
             file = option;
         } else {
-            fprintf(stderr, "edit_sandbox: one file at a time ('%s' and '%s')\n", file, option);
+            fprintf(stderr, "%s: one file at a time ('%s' and '%s')\n", program_name, file, option);
             return 64;
         }
     }
@@ -125,7 +136,7 @@ int main(int argc, char **argv) {
 
     char found[PATH_MAX];
     if (!edit_lang) {
-        if (!find_edit_lang(found, sizeof(found))) { fprintf(stderr, "edit_sandbox: can't find edit_lang (use --edit-lang PATH)\n"); return 3; }
+        if (!find_edit_lang(found, sizeof(found))) { fprintf(stderr, "%s: can't find edit_lang (use --edit-lang PATH)\n", program_name); return 3; }
         edit_lang = found;
     }
     return run_edit_file(&policy, edit_lang, file);
