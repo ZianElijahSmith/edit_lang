@@ -19,16 +19,12 @@ TARGET := edit_lang
 
 .PHONY: all clean test sandbox
 
-# edit_sandbox (sandbox/) ships with edit_lang, the way pip ships with Python.
-# Its seccomp filter and system call list are x86-64's, so it's built there only (for now).
+# edit_sandbox (sandbox/, also called melbox) ships with edit_lang, the way pip ships with Python.
+# It has system call tables for x86-64 and ARM64, the same machines edit_lang runs on.
 all: $(TARGET) sandbox
 
 sandbox:
-ifeq ($(MACHINE),x86_64)
-	$(MAKE) -C sandbox
-else
-	@echo "edit_sandbox: x86-64 only for now, skipped on $(MACHINE)"
-endif
+	$(MAKE) -C sandbox CC=$(CC)
 
 $(TARGET): $(OBJECTS)
 	$(CC) $(CFLAGS) -o $@ $(OBJECTS)
@@ -38,9 +34,7 @@ src/%.o: src/%.c src/edit.h src/builtins.h src/arm64.h
 
 test: $(TARGET) sandbox
 	bash tests/run_tests.sh
-ifeq ($(MACHINE),x86_64)
 	bash sandbox/tests/run_tests.sh
-endif
 
 clean:
 	rm -f src/*.o $(TARGET)

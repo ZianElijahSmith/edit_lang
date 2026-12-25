@@ -1,0 +1,169 @@
+Edit_lang revision history
+==========================
+Newest last. Commit ids are in brackets; "not committed yet" means it's in the folder but not in git.
+
+
+2026-12-23: Edit splits off from Alter  [d743ed6]
+-------------------------------------------------
+
+new language: Edit
+- Raw 64-bit words: every register holds one raw word with no tag bits, so 10 is
+  literally 0a in the machine code. Lists and tuples are built by hand from memory.
+- Elixir-like syntax, the only syntax Edit has.
+- Command name: edit_lang (Debian already has /usr/bin/edit), files end in .edit.
+- Six-letter rule: words of 6 letters or fewer are written out everywhere,
+  builtins, prompt commands and C source (offset, length, string_length, print_string).
+- Six arguments at most: x86-64 passes the first six in registers.
+
+engine
+- Growable dual-mapped W^X memory: code is mapped once read+run and once read+write,
+  and grows in chunks (no 4 MB or 256-function ceiling).
+- Growable @attr patch tables that stay right across thousands of recompiles.
+- name/arity dispatch: f/1 and f/2 are different functions; calling an undefined
+  one says so ("undefined function g/1, called from ..., line N") instead of crashing.
+- Line-accurate errors and crash recovery, even inside C builtins and libc.
+- Version history (last 256 per function) and revert, which recompiles the old code.
+- print prints a number, print_string prints text, no guessing.
+- Warnings when a raw patch touches a function's prologue or epilogue.
+- Inline memory: allocate, free, load_word, store_word, load_byte, store_byte, print_hex.
+- Live self-modification: once, @attributes, and the four inspection layers
+  (ast, asm, hex, binary).
+
+
+2026-12-24: The prompt and crash reports  [2fdb649]
+---------------------------------------------------
+
+fixed 2 bugs
+- Prompt variables: x = 5, then x on the next line was undefined, because each input
+  ran as its own function and the variable died with it. Top-level variables now
+  live at a fixed address; -i FILE hands a file's variables to the prompt.
+- "Called from" after a crash in a builtin: the stack was read after it had already
+  been reused, so the caller was found only by luck. The crash handler now copies
+  the stack first.
+
+
+2026-12-24: Files, devices, and the sandbox  [2fdb649]
+------------------------------------------------------
+
+fixed 1 bug
+- With AddressSanitizer, a crash inside a C function lost its "called from" line
+  (ASan keeps some locals on a separate stack). Fixed.
+
+six new features
+- Files and devices: open, read, write, seek, close, ioctl, file_size, read_file,
+  write_file, map_file, unmap, error_text. Failures are negative error codes like
+  the kernel's (-2 is "no such file").
+- system_call(number, a, b, c, d, e): any Linux system call with up to five arguments.
+- Sizes and byte order: load_16, load_32, store_16, store_32, byte_swap(_32/_16),
+  >>> (shift in zeros), bits(value, start, count).
+- hex_dump(address, length), like xxd.
+- 06_elf_header.edit: reads an ELF header and section table by hand; matches readelf.
+- edit_sandbox, a separate program that ships with Edit the way pip ships with Python:
+  - check: reads code without running it and lists every call that reaches outside.
+  - run: runs it locked down (Landlock for files, TCP and signals; seccomp for
+    system calls; CPU, memory, file size and time limits) and reports what it tried.
+  - bytes: the same for raw machine code, for example cut out of a firmware image.
+  - Output control bytes are shown as \xNN, so code can't send escape sequences
+    to your terminal.
+
+
+2026-12-24: ARM64 (Raspberry Pi with the 64-bit OS, Android)  [a72393a]
+-----------------------------------------------------------------------
+
+fixed 1 bug
+- 06_elf_header.edit's test passed falsely on Android (readelf was denied /bin/ls and
+  empty matched empty). The example now reads edit_lang itself there, and the test
+  says SKIP when readelf can't read the file.
+
+five new features
+- ARM64 backend in its own files: src/arm64.c and src/arm64.h. The builtin table
+  moved to src/builtins.c / builtins.h so both machines share it; every other change
+  sits inside #if defined(__aarch64__) blocks.
+- Numbers in a pool: each function keeps its numbers in 8-byte slots after its code,
+  so 10 is still 0a 00 00 00 00 00 00 00 and patching it changes the number.
+- Division by zero raises SIGFPE like on x86-64 (ARM quietly answers 0).
+- The instruction cache is cleared after every code change.
+- Android: memfd_create fallback; builds and runs in Termux with no root.
+  Tested on a Samsung SM-S166V (Android 16): 46/46 tests, and an instruction rewritten
+  20,000 times with 0 wrong answers.
+
+
+2026-12-24: melbox  [d0d1340]
+-----------------------------
+
+one new feature
+- The sandbox's second name, melbox, after Mel Kaye. make builds sandbox/melbox as a
+  link; started by that name it calls itself melbox in messages and reports.
+
+
+2026-12-25: README  [0b1ace1, c79aeee, 7278881, 441a391]
+--------------------------------------------------------
+- New opening lines, and code in the README marked with backticks
+  (only code and code words).
+
+
+2026-12-25: First melbox audit  [f67b820]
+-----------------------------------------
+
+fixed 5 holes
+- Changing other processes: prlimit64 changed the limits of the supervisor, and would
+  have worked on any of your processes. prlimit64, setpriority, ioprio_set, the sched_*
+  calls, migrate_pages, move_pages and get_robust_list now work on the code itself only.
+- Other ways to send signals: rt_sigqueueinfo, rt_tgsigqueueinfo and pidfd_open are
+  refused and reported on every kernel (Landlock blocked them silently on new ones).
+- Local sockets with --network: a Unix socket reached D-Bus, and through it systemd
+  could start any program outside the sandbox. --network is now IPv4 and IPv6 only.
+- Filling the disk: files were limited in size but not in number.
+- bytes mode could read the sandbox's own environment variables; it's cleared now.
+
+one new feature
+- --disk MB: what the scratch folder may use (default 256 MB, at most 10,000 files and
+  folders).
+
+
+2026-12-25: melbox round 2  [not committed yet]
+-----------------------------------------------
+
+fixed 2 holes
+- File metadata: Landlock doesn't cover a file's mode, owner, times or extended
+  attributes. A probe made a file outside the sandbox rwxrwxrwx and set its date to
+  1970, and the report wrongly said "refused by the kernel". melbox now checks chmod,
+  chown, utime(s), utimensat and setxattr / removexattr itself, including fchmod on the
+  code file (which it may only read) and chattr through ioctl.
+- System V shared memory: shmget and shmat reached the shared memory of your desktop
+  programs. The code now gets its own, or the calls are refused.
+
+hardening
+- melbox checks every path itself, not only Landlock. It walks the path the way the
+  kernel will for the code, following links: a link in the scratch folder that points
+  at one of your files is refused, and the report shows the file's real path.
+  Anything through /proc (/proc/self, /dev/fd) counts as outside.
+- System calls newer than melbox's tables (after Linux 6.12) are refused as unknown.
+
+four new features
+- Namespaces: where the system allows it (Debian does), the code gets its own empty
+  network, its own System V shared memory and hostname, and its scratch folder in
+  memory, capped by the kernel at twice --disk. A "fences:" line in the report says
+  which protections it got.
+- Device log: give it a device (or a /sys file) with --read / --write, and every read,
+  write, memory map and ioctl on it is logged. Writes show their first bytes in hex;
+  ioctls get names for serial, USB, HID, I2C, SPI and GPIO, and unknown ones are taken
+  apart. TIOCSTI, TIOCLINUX and TIOCCONS (typing into or taking over a terminal) are
+  always refused. Totals per device at the end.
+- --ask: before anything outside its scratch folder (your files, devices, each device
+  write, each ioctl, each connection), it asks: [y]es, [n]o, [a]lways, ne[v]er,
+  [s]top. The time limit waits while you decide. Answers can come from a pipe; when
+  they run out, the answer is no.
+- ARM64 melbox: a system call table for ARM64, ARM64 crash reports, and machine-code
+  tests for both machines. It builds for ARM64 Linux and Android, but it hasn't run
+  on a real ARM64 device yet. Without Landlock or namespaces (as on Android) it
+  falls back to its own path checks; MELBOX_PRETEND_NO_LANDLOCK=1 and
+  MELBOX_PRETEND_NO_NAMESPACES=1 test that fallback on a laptop.
+
+still not covered
+- stat can tell whether a file outside exists and how big it is (it can't read it).
+- On a device, melbox sees what the code asked to read or write, not how much the
+  device really took.
+
+tests now
+- edit: 46. melbox: 87 (86 without namespaces), also under AddressSanitizer.

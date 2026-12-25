@@ -72,6 +72,24 @@ I want Edit to run on the device itself, not only on my laptop talking to it. A 
 
 The sandbox has a second name: **melbox**, after Mel Kaye. `make` builds `sandbox/melbox` as a link to `edit_sandbox`; started as `melbox`, it uses that name in its messages, its report (`--- melbox report ---`) and its hints. Started as `edit_sandbox`, nothing changes. Sandbox tests: 47.
 
+## 2026-12-25: melbox gets --ask, a device log, namespaces and ARM64
+
+Two more holes, found while building this round (the report said "refused by the kernel" for the first one, and it wasn't):
+
+- **A file's mode, owner, times and extended attributes:** Landlock doesn't cover them. A probe made a file outside the sandbox `rwxrwxrwx` and set its time to 1970. Now melbox checks `chmod`, `chown`, `utime(s)`, `utimensat`, `setxattr`/`removexattr` (and their `f`/`l` forms) itself: only inside what it may write. `fchmod` on the code file (which it may only read) is refused too, and so is `chattr` through `ioctl`.
+- **System V shared memory:** `shmget` and `shmat` reached my desktop programs' shared memory segments. Now the code gets its own IPC namespace, or the calls are refused.
+
+melbox now checks every path itself, not only Landlock: it walks the path the way the kernel will for the code (through the code's own view of the files, following each link), and anything through `/proc` (`/proc/self`, `/dev/fd`) counts as outside, since those links mean something else to melbox. A link in the scratch folder pointing at one of my files gets the file's real path in the report. System calls newer than its tables (after Linux 6.12) are refused as unknown.
+
+New:
+
+- **Namespaces**, when the system lets a user make them (Debian does): its own empty network (without `--network`), its own IPC and hostname, and its scratch folder as a tmpfs in memory, capped by the kernel at twice `--disk` (melbox stops it at `--disk`). `--keep` keeps the folder on disk instead. No PID namespace: the code would become process 1 there, which changes how signals reach it.
+- **Device log:** given a device (or a `/sys` file) with `--read`/`--write`, every read, write, memory map and `ioctl` on it is logged, writes with their first bytes in hex, `ioctl`s by name (serial, USB, HID, I2C, SPI, GPIO) or taken apart. `TIOCSTI`, `TIOCLINUX` and `TIOCCONS` (typing into or taking over a terminal) are always refused. Reads and writes are watched only when a device was given, so other code runs at full speed.
+- **`--ask`:** y / n / always / never / stop, before anything outside the scratch folder. The time limit pauses while it waits. While testing it, it deadlocked: after a question it read the code's output from an old "there's output" signal, and waited on an empty pipe while the code waited on it. The output pipes don't wait anymore.
+- **ARM64:** a system call table for ARM64 (from the kernel's shared table), the ARM64 crash report, and machine-code tests for both machines. It builds for ARM64 Linux and Android with `-Werror`, but qemu can't run seccomp, so it's only been tested for real on x86-64 so far. On Android there's no Landlock and no user namespaces, so it would rely on melbox's own path checks. `MELBOX_PRETEND_NO_LANDLOCK=1` and `MELBOX_PRETEND_NO_NAMESPACES=1` run that way here, and all the tests pass like that too. Android's own app filter answers some calls with `SIGSYS`; during setup melbox turns that into "not supported" and falls back.
+
+Still not covered: `stat` and friends can tell whether a file outside exists and how big it is (they can't read it); for a device, melbox sees what the code asked to read or write, not how much the device really took. Sandbox tests: 87 (and 86 with no namespaces), also under ASan.
+
 ## 2026-12-25: Auditing melbox
 
 I tried to break out of melbox with harmless probes, and found holes the report missed (it said "stayed inside the sandbox"):

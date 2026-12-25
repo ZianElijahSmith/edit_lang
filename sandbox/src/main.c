@@ -20,7 +20,7 @@ static void usage(FILE *to) {
         "\n"
         "  %1$s check FILE.edit            read it without running it; list every call that reaches outside\n"
         "  %1$s run [options] FILE.edit    run it in a locked-down child process and report what it tried\n"
-        "  %1$s bytes [options] FILE       run raw x86-64 machine code from FILE the same way\n"
+        "  %1$s bytes [options] FILE       run raw %2$s machine code from FILE the same way\n"
         "\n"
         "options:\n"
         "  --read PATH        let it read PATH (a file, a folder, or a device such as /dev/ttyUSB0)\n"
@@ -29,6 +29,8 @@ static void usage(FILE *to) {
         "  --time SECONDS     stop it after this long (default 10)\n"
         "  --memory MB        memory limit (default 1024)\n"
         "  --disk MB          how much its scratch folder may use (default 256; at most 10000 files and folders)\n"
+        "  --ask              ask you (y/n) before anything that reaches outside its scratch folder:\n"
+        "                     opening your files or devices, writing to a device, an ioctl, a connection\n"
         "  --trace-all        report every system call, not only the ones that reach outside\n"
         "  --keep             keep its scratch folder afterwards\n"
         "  --edit-lang PATH   the edit_lang to run (default: the one this program ships with)\n"
@@ -37,8 +39,8 @@ static void usage(FILE *to) {
         "\n"
         "Exit status: 0 stayed inside and finished, 1 tried to reach outside, 2 crashed or failed,\n"
         "3 couldn't set up the sandbox, 64 wrong usage. For check: 0 nothing reaches outside, 1 something does.\n"
-        "Machine code is called like a C function with no arguments; what it leaves in rax is reported.\n",
-        program_name);
+        "Machine code is called like a C function with no arguments; what it leaves in %3$s is reported.\n",
+        program_name, SANDBOX_MACHINE, SANDBOX_RESULT_REGISTER);
 }
 
 static bool parse_number(const char *text, long *out) {
@@ -65,7 +67,8 @@ static bool find_edit_lang(char *out, size_t size) {
     const char *path = getenv("PATH");
     if (!path) return false;
     char *copy = strdup(path);
-    for (char *folder = strtok(copy, ":"); folder; folder = strtok(NULL, ":")) {
+    char *place = NULL;
+    for (char *folder = strtok_r(copy, ":", &place); folder; folder = strtok_r(NULL, ":", &place)) {
         snprintf(out, size, "%s/edit_lang", folder);
         if (access(out, X_OK) == 0) { free(copy); return true; }
     }
@@ -109,6 +112,8 @@ int main(int argc, char **argv) {
             policy.network = true;
         } else if (strcmp(option, "--trace-all") == 0) {
             policy.trace_all = true;
+        } else if (strcmp(option, "--ask") == 0) {
+            policy.ask = true;
         } else if (strcmp(option, "--keep") == 0) {
             policy.keep_scratch = true;
         } else if (strcmp(option, "--time") == 0 && has_value && parse_number(argv[i + 1], &number) && number > 0 && number <= 86400) {

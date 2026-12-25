@@ -2,12 +2,17 @@
  * what it asks the kernel for, and report it.
  *
  * Who enforces what:
+ *   - namespaces (kernel), when this system lets a user make them: its own empty network
+ *     (without --network), its own System V shared memory, and its scratch folder in memory
+ *     (tmpfs), so it can't see or reach those of your other programs.
  *   - Landlock (kernel): which files and folders it may read or write, TCP, signals to
  *     other processes, abstract unix sockets.
  *   - seccomp (kernel): the system calls on the watched list stop and wait for this
  *     supervisor, which writes them down and answers "carry on" or "refused". A refusal
  *     is final. "Carry on" hands the call to the kernel, where Landlock still applies:
  *     the supervisor can only refuse more than Landlock does, never allow more.
+ *     The supervisor checks every path itself too: Landlock doesn't cover changing a file's
+ *     mode, owner, times or extended attributes, and some kernels have no Landlock at all.
  *     If the supervisor dies, every watched call fails (the kernel answers ENOSYS).
  *   - resource limits: CPU time, memory, file size, open files; plus a wall-clock timer and a
  *     budget for the scratch folder (--disk: its size and how many files).
@@ -15,21 +20,30 @@
  * The supervisor reads paths and addresses out of the child's memory to report them
  * and to decide about signals and sockets. That's reliable only because nothing else
  * can change that memory while the child waits: the child can't start threads or
- * processes (clone, fork, vfork, clone3 are refused) and io_uring is blocked. */
+ * processes (clone, fork, vfork, clone3 are refused), io_uring is blocked, and System V
+ * shared memory is its own (a namespace) or refused. */
 #include "sandbox.h"
 
 #include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <limits.h>
 #include <linux/audit.h>
+#include <linux/capability.h>
 #include <linux/filter.h>
+#include <linux/gpio.h>
+#include <linux/hidraw.h>
+#include <linux/i2c-dev.h>
+#include <linux/spi/spidev.h>
+#include <linux/usbdevice_fs.h>
 #include <linux/landlock.h>
 #include <linux/openat2.h>
 #include <linux/seccomp.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -37,10 +51,12 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/mount.h>
 #include <sys/prctl.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/un.h>
@@ -56,14 +72,21 @@ typedef struct {
     int      listener;         /* the listener's descriptor number inside the child */
     char     setup_error[256];
     int      finished;         /* bytes: 1 = the code returned */
-    int64_t  result;           /* bytes: rax when it returned */
+    int64_t  result;           /* bytes: rax (x0 on ARM64) when it returned */
     int      fault_signal;     /* bytes: the signal that stopped it */
     uint64_t fault_address;
     uint64_t fault_instruction;
     uint64_t code_start;
+    int      namespaces;       /* child: the NAMESPACE_ bits it got */
+    char     namespace_error[128];
+    int      landlock_version; /* child: 0 = this kernel has none */
 } SharedPage;
 
+enum { NAMESPACE_USER = 1, NAMESPACE_NETWORK = 2, NAMESPACE_IPC = 4, NAMESPACE_UTS = 8, NAMESPACE_MEMORY_SCRATCH = 16 };
+
 typedef enum { MODE_EDIT, MODE_BYTES } Mode;
+
+#define SCRATCH_MAX_ENTRIES 10000   /* files and folders in the scratch folder */
 
 #define MAX_RULES (SANDBOX_MAX_PATHS + 8)
 
@@ -83,6 +106,8 @@ typedef struct {
     pid_t                child;
     bool                 exec_used;
     bool                 listener_closed;   /* the child's own close of its listener copy */
+    int                  scratch_fd;        /* the scratch folder as the child sees it (O_PATH) */
+    bool                 watch_device_io;   /* it was given a device or /sys: log its reads and writes */
 } Plan;
 
 static Plan        g_plan;
@@ -147,7 +172,7 @@ static const char *const BLOCKED[] = {
     "keyctl", "add_key", "request_key", "swapon", "swapoff", "acct", "quotactl", "syslog",
     "settimeofday", "clock_settime", "clock_adjtime", "adjtimex", "sethostname", "setdomainname",
     "iopl", "ioperm", "personality", "open_by_handle_at", "name_to_handle_at", "fanotify_init",
-    "memfd_secret", "uselib", "vhangup", "lookup_dcookie", "nfsservctl",
+    "memfd_secret", "uselib", "vhangup", "lookup_dcookie", "nfsservctl", "fanotify_mark",
 };
 
 /* Stopped, written down, then allowed or refused by the supervisor. */
@@ -155,6 +180,10 @@ static const char *const WATCHED[] = {
     "open", "openat", "openat2", "creat",
     "unlink", "unlinkat", "rmdir", "mkdir", "mkdirat", "mknod", "mknodat", "truncate",
     "chmod", "fchmodat", "fchmodat2", "chown", "lchown", "fchownat",
+    /* Landlock doesn't cover these: changing a file's mode, owner, times, extended attributes */
+    "fchmod", "fchown", "utime", "utimes", "utimensat", "futimesat",
+    "setxattr", "lsetxattr", "fsetxattr", "removexattr", "lremovexattr", "fremovexattr",
+    "inotify_add_watch",
     "rename", "renameat", "renameat2", "link", "linkat", "symlink", "symlinkat",
     "socket", "connect", "bind", "listen", "accept", "accept4", "sendto",
     "execve", "execveat", "fork", "vfork", "clone", "clone3", "kill", "tkill", "tgkill",
@@ -165,28 +194,58 @@ static const char *const WATCHED[] = {
     "pidfd_open",
 };
 
+/* System V shared memory, semaphores, message queues, and POSIX message queues: shared by every
+ * program of yours (X11 and many desktop programs keep shared memory there). Watched (and refused)
+ * only when the code didn't get its own IPC namespace. */
+static const char *const IPC_CALLS[] = {
+    "shmget", "shmat", "shmctl", "semget", "semop", "semtimedop", "semctl",
+    "msgget", "msgsnd", "msgrcv", "msgctl",
+    "mq_open", "mq_unlink", "mq_timedsend", "mq_timedreceive", "mq_notify", "mq_getsetattr",
+};
+
+/* Reads, writes and memory maps: watched only when it was given a device (or /sys), to log what
+ * goes to and from the device. Everything else (its output, its own files) carries on at once. */
+static const char *const DEVICE_IO_CALLS[] = {
+    "read", "write", "pread64", "pwrite64", "readv", "writev", "preadv", "pwritev", "preadv2", "pwritev2",
+    "sendfile", "splice", "copy_file_range", "mmap",
+};
+
 static bool name_in(const char *name, const char *const *list, size_t count) {
     for (size_t i = 0; i < count; i++) if (strcmp(list[i], name) == 0) return true;
     return false;
 }
 #define IN_LIST(name, list) name_in((name), (list), sizeof(list) / sizeof((list)[0]))
 
-static size_t build_filter(struct sock_filter *filter, bool trace_all) {
+#if defined(__x86_64__)
+#define SANDBOX_AUDIT_ARCH AUDIT_ARCH_X86_64
+#else
+#define SANDBOX_AUDIT_ARCH AUDIT_ARCH_AARCH64
+#endif
+
+static size_t build_filter(struct sock_filter *filter, bool trace_all, bool own_ipc, bool device_io) {
     size_t count = 0;
+    /* System calls for another machine (32-bit ones) are refused: the tables are for this one. */
     filter[count++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
-    filter[count++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 1, 0);
+    filter[count++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SANDBOX_AUDIT_ARCH, 1, 0);
     filter[count++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS);
     filter[count++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+#if defined(__x86_64__)
     /* The x32 system calls (numbers with bit 30 set) are a second door to the same kernel. */
     filter[count++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, 0x40000000, 0, 1);
+    filter[count++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
+#endif
+    /* System calls newer than the table: unknown to the supervisor, so refused (programs then fall back). */
+    filter[count++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JGE | BPF_K, (uint32_t)system_call_count(), 0, 1);
     filter[count++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS);
     if (trace_all) {
         filter[count++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF);
         return count;
     }
-    const char *const *lists[2] = { BLOCKED, WATCHED };
-    size_t sizes[2] = { sizeof(BLOCKED) / sizeof(BLOCKED[0]), sizeof(WATCHED) / sizeof(WATCHED[0]) };
-    for (int list = 0; list < 2; list++) {
+    const char *const *lists[4] = { BLOCKED, WATCHED, IPC_CALLS, DEVICE_IO_CALLS };
+    size_t sizes[4] = { sizeof(BLOCKED) / sizeof(BLOCKED[0]), sizeof(WATCHED) / sizeof(WATCHED[0]),
+                        own_ipc ? 0 : sizeof(IPC_CALLS) / sizeof(IPC_CALLS[0]),
+                        device_io ? sizeof(DEVICE_IO_CALLS) / sizeof(DEVICE_IO_CALLS[0]) : 0 };
+    for (int list = 0; list < 4; list++) {
         for (size_t i = 0; i < sizes[list]; i++) {
             long number = system_call_number(lists[list][i]);
             if (number < 0) continue;
@@ -234,12 +293,44 @@ static bool add_rule(int ruleset, const char *path, uint64_t rights, uint64_t ha
     return true;
 }
 
+#if defined(__ANDROID__)
+/* Android: the C library and its linker live in /apex and /system; Termux's libraries in its prefix;
+ * bionic reads the system properties from /dev/__properties__. */
+static const char *const SYSTEM_READ_PATHS[] = {
+    "/system", "/apex", "/vendor", "/linkerconfig", "/dev/__properties__", "/data/data/com.termux/files/usr/lib",
+};
+#else
 static const char *const SYSTEM_READ_PATHS[] = { "/usr", "/lib", "/lib64", "/etc/ld.so.cache" };
+#endif
+
+/* Android's own seccomp filter for apps answers some system calls with SIGSYS, which would kill
+ * the process. While setting up, that becomes an ordinary "not supported" (ENOSYS), so melbox can
+ * fall back (no Landlock, no namespaces) instead of dying. */
+static void system_call_not_allowed(int signal_number, siginfo_t *information, void *context) {
+    (void)signal_number; (void)information;
+    ucontext_t *state = context;
+#if defined(__x86_64__)
+    state->uc_mcontext.gregs[REG_RAX] = -ENOSYS;
+#else
+    state->uc_mcontext.regs[0] = (uint64_t)-ENOSYS;
+#endif
+}
+
+static void guard_system_calls(bool on) {
+    struct sigaction action;
+    memset(&action, 0, sizeof(action));
+    if (on) { action.sa_sigaction = system_call_not_allowed; action.sa_flags = SA_SIGINFO; }
+    else action.sa_handler = SIG_DFL;
+    sigaction(SIGSYS, &action, NULL);
+}
 
 static bool confine_files(char *error, size_t size) {
     const SandboxPolicy *policy = g_plan.policy;
-    int version = landlock_version();
-    if (version < 1) { snprintf(error, size, "this kernel has no Landlock, so files can't be fenced in; not running"); return false; }
+    /* MELBOX_PRETEND_NO_LANDLOCK and MELBOX_PRETEND_NO_NAMESPACES: for testing the fallbacks (Android
+     * has neither) on a machine that has both. They can only make the sandbox weaker for your own run. */
+    int version = getenv("MELBOX_PRETEND_NO_LANDLOCK") ? 0 : landlock_version();
+    g_shared->landlock_version = version;
+    if (version < 1) return true;   /* no Landlock here: the supervisor's own path checks are all there is */
     uint64_t handled = file_rights_for(version);
     struct landlock_ruleset_attr attributes = { .handled_access_fs = handled };
     if (version >= 4 && !policy->network) {
@@ -288,8 +379,67 @@ static void fault_handler(int signal_number, siginfo_t *information, void *conte
     ucontext_t *state = context;
     g_shared->fault_signal = signal_number;
     g_shared->fault_address = (uint64_t)(uintptr_t)information->si_addr;
+#if defined(__x86_64__)
     g_shared->fault_instruction = (uint64_t)state->uc_mcontext.gregs[REG_RIP];
+#else
+    g_shared->fault_instruction = (uint64_t)state->uc_mcontext.pc;
+#endif
     syscall(SYS_exit_group, 128 + signal_number);
+}
+
+static bool write_text(const char *path, const char *text) {
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool ok = write(fd, text, strlen(text)) == (ssize_t)strlen(text);
+    close(fd);
+    return ok;
+}
+
+/* Its own namespaces, if this system lets a user make them (many do; Android and some
+ * hardened systems don't, and then the rest of the sandbox still holds). */
+static void enter_namespaces(void) {
+    const SandboxPolicy *policy = g_plan.policy;
+    uid_t user = getuid();
+    gid_t group = getgid();
+    bool memory_scratch = !policy->keep_scratch;   /* --keep needs the folder on disk */
+    int flags = CLONE_NEWUSER | CLONE_NEWIPC | CLONE_NEWUTS | (policy->network ? 0 : CLONE_NEWNET) | (memory_scratch ? CLONE_NEWNS : 0);
+    if (getenv("MELBOX_PRETEND_NO_NAMESPACES")) {
+        snprintf(g_shared->namespace_error, sizeof(g_shared->namespace_error), "turned off by MELBOX_PRETEND_NO_NAMESPACES");
+        return;
+    }
+    if (unshare(flags) < 0) {
+        snprintf(g_shared->namespace_error, sizeof(g_shared->namespace_error), "%s", strerror(errno));
+        return;
+    }
+    char map[64];
+    snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)user, (unsigned)user);
+    bool mapped = write_text("/proc/self/setgroups", "deny") && write_text("/proc/self/uid_map", map);
+    snprintf(map, sizeof(map), "%u %u 1\n", (unsigned)group, (unsigned)group);
+    if (!mapped || !write_text("/proc/self/gid_map", map)) setup_failed("namespaces: can't map the user: %s", strerror(errno));
+    if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0) setup_failed("prctl: %s", strerror(errno));
+    int got = NAMESPACE_USER | NAMESPACE_IPC | NAMESPACE_UTS | (policy->network ? 0 : NAMESPACE_NETWORK);
+    if (memory_scratch) {
+        /* The kernel enforces a hard ceiling at twice --disk (the supervisor stops it at --disk),
+         * and twice the file count. */
+        char options[96];
+        snprintf(options, sizeof(options), "size=%dm,nr_inodes=%d,mode=700", policy->disk_limit * 2, SCRATCH_MAX_ENTRIES * 2);
+        if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) == 0 &&
+            mount("melbox", g_plan.scratch, "tmpfs", MS_NOSUID | MS_NODEV | MS_NOEXEC, options) == 0) {
+            got |= NAMESPACE_MEMORY_SCRATCH;
+        } else {
+            snprintf(g_shared->namespace_error, sizeof(g_shared->namespace_error), "scratch folder in memory: %s", strerror(errno));
+        }
+    }
+    g_shared->namespaces = got;
+}
+
+/* Inside its own user namespace the child starts with every capability there; edit_lang loses
+ * them when it starts (it isn't root), and machine code must not have them at all. */
+static void drop_capabilities(void) {
+    struct __user_cap_header_struct header = { _LINUX_CAPABILITY_VERSION_3, 0 };
+    struct __user_cap_data_struct data[2];
+    memset(data, 0, sizeof(data));
+    if (syscall(SYS_capset, &header, data) < 0) setup_failed("capset: %s", strerror(errno));
 }
 
 static void set_limit(int resource, rlim_t value) {
@@ -302,6 +452,9 @@ static void child_main(int output_pipe, int error_pipe) {
     const SandboxPolicy *policy = g_plan.policy;
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() == 1) _exit(125);
     setsid();   /* no controlling terminal: it can't type into yours (TIOCSTI) */
+    guard_system_calls(true);
+    enter_namespaces();
+    drop_capabilities();
 
     int nothing = open("/dev/null", O_RDONLY);
     if (nothing < 0 || dup2(nothing, 0) < 0 || dup2(output_pipe, 1) < 0 || dup2(error_pipe, 2) < 0) {
@@ -334,7 +487,8 @@ static void child_main(int output_pipe, int error_pipe) {
     if (!confine_files(error, sizeof(error))) setup_failed("%s", error);
 
     static struct sock_filter filter[512];
-    struct sock_fprog program = { .len = (unsigned short)build_filter(filter, policy->trace_all), .filter = filter };
+    bool own_ipc = g_shared->namespaces & NAMESPACE_IPC;
+    struct sock_fprog program = { .len = (unsigned short)build_filter(filter, policy->trace_all, own_ipc, g_plan.watch_device_io), .filter = filter };
     int listener = (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_NEW_LISTENER, &program);
     if (listener < 0) setup_failed("seccomp: %s", strerror(errno));
 
@@ -343,8 +497,15 @@ static void child_main(int output_pipe, int error_pipe) {
      * taken its own copy with pidfd_getfd. */
     g_shared->listener = listener;
     __atomic_store_n(&g_shared->stage, 1, __ATOMIC_RELEASE);
-    while (__atomic_load_n(&g_shared->stage, __ATOMIC_ACQUIRE) != 2) __builtin_ia32_pause();
+    while (__atomic_load_n(&g_shared->stage, __ATOMIC_ACQUIRE) != 2) {
+#if defined(__x86_64__)
+        __builtin_ia32_pause();
+#else
+        __asm__ volatile("yield");
+#endif
+    }
     close(listener);
+    guard_system_calls(false);
 
     if (g_plan.mode == MODE_EDIT) {
         char home[PATH_MAX + 8];
@@ -385,30 +546,76 @@ static bool read_child_string(pid_t pid, uint64_t address, char *out, size_t siz
     return done > 0;
 }
 
-/* Where a path the child named really is: relative paths start at its folder or at
- * the folder an open descriptor points to. */
-static void resolve_child_path(pid_t pid, int directory, const char *path, char *out, size_t size) {
-    char joined[PATH_MAX * 2];
+/* Where a path the child named really leads, walked the way the kernel will walk it for the
+ * child: through the child's own view of the filesystem (/proc/PID/root: its scratch folder may be
+ * its own tmpfs), following each link. Relative paths start at its folder or at the folder an
+ * open descriptor points to; an empty path means that descriptor itself.
+ * Returns false for anything that goes through /proc: links there (/proc/self, /dev/fd, ...)
+ * mean something else to the child than to this supervisor, so they're treated as outside. */
+static bool resolve_child_path(pid_t pid, int directory, const char *path, bool follow_last, char *out, size_t size) {
+    char pending[PATH_MAX * 2], done[PATH_MAX] = "", view[PATH_MAX + 64];
     if (path[0] == '/') {
-        snprintf(joined, sizeof(joined), "%s", path);
+        snprintf(pending, sizeof(pending), "%s", path);
     } else {
         char link[64], base[PATH_MAX];
         if (directory == AT_FDCWD) snprintf(link, sizeof(link), "/proc/%d/cwd", pid);
         else                       snprintf(link, sizeof(link), "/proc/%d/fd/%d", pid, directory);
         ssize_t length = readlink(link, base, sizeof(base) - 1);
-        if (length < 0) snprintf(base, sizeof(base), "?");
-        else base[length] = '\0';
-        snprintf(joined, sizeof(joined), "%s/%s", base, path);
+        if (length <= 0 || base[0] != '/') { snprintf(out, size, "%s (from a descriptor that isn't a folder)", path); return false; }
+        base[length] = '\0';
+        snprintf(pending, sizeof(pending), "%s/%s", base, path);
     }
-    char real[PATH_MAX];
-    if (realpath(joined, real)) { snprintf(out, size, "%s", real); return; }
-    char *slash = strrchr(joined, '/');
-    if (slash && slash != joined) {
-        *slash = '\0';
-        if (realpath(joined, real)) { snprintf(out, size, "%s/%s", real, slash + 1); return; }
-        *slash = '/';
+    int links = 0;
+    bool through_proc = false;
+    char *next = pending;
+    while (*next) {
+        while (*next == '/') next++;
+        if (!*next) break;
+        char *end = strchr(next, '/');
+        size_t length = end ? (size_t)(end - next) : strlen(next);
+        char part[NAME_MAX + 1];
+        if (length > NAME_MAX) length = NAME_MAX;
+        memcpy(part, next, length);
+        part[length] = '\0';
+        next = end ? end : next + strlen(next);
+        const char *rest = next;
+        while (*rest == '/') rest++;
+        bool last = *rest == '\0';
+        if (strcmp(part, ".") == 0) continue;
+        if (strcmp(part, "..") == 0) { char *slash = strrchr(done, '/'); if (slash) *slash = '\0'; continue; }
+        char candidate[PATH_MAX];
+        if ((size_t)snprintf(candidate, sizeof(candidate), "%s/%s", done, part) >= sizeof(candidate)) { snprintf(out, size, "%s", path); return false; }
+        if (strcmp(candidate, "/proc") == 0) through_proc = true;
+        snprintf(view, sizeof(view), "/proc/%d/root%s", pid, candidate);
+        struct stat information;
+        if ((!last || follow_last) && lstat(view, &information) == 0 && S_ISLNK(information.st_mode)) {
+            char target[PATH_MAX];
+            ssize_t count = readlink(view, target, sizeof(target) - 1);
+            if (count <= 0 || ++links > 40) { snprintf(out, size, "%s (too many links)", path); return false; }
+            target[count] = '\0';
+            char joined[PATH_MAX * 2];
+            snprintf(joined, sizeof(joined), "%s/%s", target, rest);
+            snprintf(pending, sizeof(pending), "%s", joined);
+            next = pending;
+            if (target[0] == '/') done[0] = '\0';
+            continue;
+        }
+        snprintf(done, sizeof(done), "%s", candidate);
     }
-    snprintf(out, size, "%s", joined);
+    if (through_proc) { snprintf(out, size, "%s (through /proc)", path); return false; }
+    snprintf(out, size, "%s", done[0] ? done : "/");
+    return true;
+}
+
+/* The file an open descriptor of the child points to, or false if it isn't a file or folder. */
+static bool child_descriptor_path(pid_t pid, int fd, char *out, size_t size) {
+    char link[64], target[PATH_MAX];
+    snprintf(link, sizeof(link), "/proc/%d/fd/%d", pid, fd);
+    ssize_t length = readlink(link, target, sizeof(target) - 1);
+    if (length <= 0) return false;
+    target[length] = '\0';
+    if (target[0] != '/') return false;   /* pipe:[...], socket:[...], anon_inode:... */
+    return resolve_child_path(pid, AT_FDCWD, target, false, out, size) || (snprintf(out, size, "%s", target), true);
 }
 
 static bool inside(const char rules[][PATH_MAX], size_t count, const char *path) {
@@ -427,29 +634,49 @@ static bool may_touch(const char *path, bool writes) {
 static bool is_system_file(const char *path) {
     if (g_plan.mode != MODE_EDIT) return false;
     if (strcmp(path, g_plan.edit_lang) == 0 || strcmp(path, g_plan.code_path) == 0) return true;
-    return strncmp(path, "/usr/", 5) == 0 || strncmp(path, "/lib", 4) == 0 || strcmp(path, "/etc/ld.so.cache") == 0;
+    for (size_t i = 0; i < sizeof(SYSTEM_READ_PATHS) / sizeof(SYSTEM_READ_PATHS[0]); i++) {
+        size_t length = strlen(SYSTEM_READ_PATHS[i]);
+        if (strncmp(path, SYSTEM_READ_PATHS[i], length) == 0 && (path[length] == '\0' || path[length] == '/')) return true;
+    }
+    return false;
 }
 
-static const char *refusal_note(bool allowed) { return allowed ? "" : "  (outside what it may touch: refused by the kernel)"; }
+static const char *refusal_note(bool allowed) { return allowed ? "" : "  (outside what it may touch: refused)"; }
 
 /* ---------- Deciding about one stopped system call ---------- */
 
-typedef struct { const char *name; const char *verb; int directory; int path; int second_directory; int second_path; } PathCall;
+/* follow: whether the kernel follows a link in the last part of the path (unlink, rename,
+ * lchown... act on the link itself). reads: only looks (inotify), the rest change things. */
+typedef struct { const char *name; const char *verb; int directory; int path; int second_directory; int second_path; bool follow; bool reads; } PathCall;
 
 static const PathCall PATH_CALLS[] = {
-    { "unlink",    "delete",          -1, 0, -1, -1 }, { "unlinkat",  "delete",          0, 1, -1, -1 },
-    { "rmdir",     "delete folder",   -1, 0, -1, -1 },
-    { "mkdir",     "make folder",     -1, 0, -1, -1 }, { "mkdirat",   "make folder",     0, 1, -1, -1 },
-    { "mknod",     "make node",       -1, 0, -1, -1 }, { "mknodat",   "make node",       0, 1, -1, -1 },
-    { "truncate",  "truncate",        -1, 0, -1, -1 },
-    { "chmod",     "change mode of",  -1, 0, -1, -1 }, { "fchmodat",  "change mode of",  0, 1, -1, -1 },
-    { "fchmodat2", "change mode of",   0, 1, -1, -1 },
-    { "chown",     "change owner of", -1, 0, -1, -1 }, { "lchown",    "change owner of", -1, 0, -1, -1 },
-    { "fchownat",  "change owner of",  0, 1, -1, -1 },
-    { "rename",    "rename",          -1, 0, -1,  1 }, { "renameat",  "rename",          0, 1,  2,  3 },
-    { "renameat2", "rename",           0, 1,  2,  3 },
-    { "link",      "hard-link",       -1, 0, -1,  1 }, { "linkat",    "hard-link",       0, 1,  2,  3 },
-    { "symlink",   "make a link at",  -1, 1, -1, -1 }, { "symlinkat", "make a link at",  1, 2, -1, -1 },
+    { "unlink",    "delete",          -1, 0, -1, -1, false, false }, { "unlinkat",  "delete",          0, 1, -1, -1, false, false },
+    { "rmdir",     "delete folder",   -1, 0, -1, -1, false, false },
+    { "mkdir",     "make folder",     -1, 0, -1, -1, false, false }, { "mkdirat",   "make folder",     0, 1, -1, -1, false, false },
+    { "mknod",     "make node",       -1, 0, -1, -1, false, false }, { "mknodat",   "make node",       0, 1, -1, -1, false, false },
+    { "truncate",  "truncate",        -1, 0, -1, -1, true,  false },
+    { "chmod",     "change mode of",  -1, 0, -1, -1, true,  false }, { "fchmodat",  "change mode of",  0, 1, -1, -1, true,  false },
+    { "fchmodat2", "change mode of",   0, 1, -1, -1, true,  false },
+    { "chown",     "change owner of", -1, 0, -1, -1, true,  false }, { "lchown",    "change owner of", -1, 0, -1, -1, false, false },
+    { "fchownat",  "change owner of",  0, 1, -1, -1, true,  false },
+    { "rename",    "rename",          -1, 0, -1,  1, false, false }, { "renameat",  "rename",          0, 1,  2,  3, false, false },
+    { "renameat2", "rename",           0, 1,  2,  3, false, false },
+    { "link",      "hard-link",       -1, 0, -1,  1, false, false }, { "linkat",    "hard-link",       0, 1,  2,  3, false, false },
+    { "symlink",   "make a link at",  -1, 1, -1, -1, false, false }, { "symlinkat", "make a link at",  1, 2, -1, -1, false, false },
+    { "utime",     "change the times of", -1, 0, -1, -1, true, false }, { "utimes", "change the times of", -1, 0, -1, -1, true, false },
+    { "utimensat", "change the times of",  0, 1, -1, -1, true, false }, { "futimesat", "change the times of", 0, 1, -1, -1, true, false },
+    { "setxattr",  "set an extended attribute of", -1, 0, -1, -1, true, false },
+    { "lsetxattr", "set an extended attribute of", -1, 0, -1, -1, false, false },
+    { "removexattr",  "remove an extended attribute of", -1, 0, -1, -1, true, false },
+    { "lremovexattr", "remove an extended attribute of", -1, 0, -1, -1, false, false },
+    { "inotify_add_watch", "watch for changes", -1, 1, -1, -1, true, true },
+};
+
+/* The same, on an open descriptor: a file it may only read (the code file, a --read path) mustn't
+ * have its mode, owner or attributes changed either. */
+static const struct { const char *name; const char *verb; } DESCRIPTOR_CALLS[] = {
+    { "fchmod", "change mode of" }, { "fchown", "change owner of" },
+    { "fsetxattr", "set an extended attribute of" }, { "fremovexattr", "remove an extended attribute of" },
 };
 
 /* Describes a socket address in the child; returns its family, or -1 if there is none to read. */
@@ -523,22 +750,48 @@ static double seconds_now(void) {
 
 /* What the scratch folder uses: the disk blocks really taken (a file full of holes counts only
  * what it filled), and how many files and folders, so empty files can't use up the filesystem either. */
-#define SCRATCH_MAX_ENTRIES 10000
 static uint64_t g_disk_bytes;
 static size_t   g_disk_entries;
 
-static int add_usage(const char *path, const struct stat *information, int type, struct FTW *where) {
-    (void)path; (void)type;
-    if (where->level == 0) return 0;
+/* Walks the scratch folder as the child sees it (it may be the child's own tmpfs, reachable
+ * only through g_plan.scratch_fd), without following links. Folders nested deeper than
+ * SCRATCH_MAX_DEPTH count as too many files. */
+#define SCRATCH_MAX_DEPTH 64
+typedef void (*Visitor)(const char *relative, const struct stat *information);
+
+static void walk_folder(int folder, const char *prefix, int depth, Visitor visit) {
+    int fd = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    DIR *listing = fdopendir(fd);
+    if (!listing) { close(fd); return; }
+    struct dirent *entry;
+    while ((entry = readdir(listing))) {
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0) continue;
+        struct stat information;
+        if (fstatat(dirfd(listing), entry->d_name, &information, AT_SYMLINK_NOFOLLOW) < 0) continue;
+        char relative[PATH_MAX];
+        snprintf(relative, sizeof(relative), "%s%s%s", prefix, prefix[0] ? "/" : "", entry->d_name);
+        visit(relative, &information);
+        if (!S_ISDIR(information.st_mode)) continue;
+        if (depth >= SCRATCH_MAX_DEPTH) { g_disk_entries += SCRATCH_MAX_ENTRIES; continue; }
+        int inner = openat(dirfd(listing), entry->d_name, O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (inner < 0) continue;
+        walk_folder(inner, relative, depth + 1, visit);
+        close(inner);
+    }
+    closedir(listing);
+}
+
+static void add_usage(const char *relative, const struct stat *information) {
+    (void)relative;
     g_disk_bytes += (uint64_t)information->st_blocks * 512;
     g_disk_entries++;
-    return 0;
 }
 
 static void measure_scratch(void) {
     g_disk_bytes = 0;
     g_disk_entries = 0;
-    nftw(g_plan.scratch, add_usage, 16, FTW_PHYS);
+    if (g_plan.scratch_fd >= 0) walk_folder(g_plan.scratch_fd, "", 0, add_usage);
 }
 
 static bool   g_disk_full;      /* stopped for using too much */
@@ -548,15 +801,293 @@ static bool over_budget(void) {
     return g_disk_bytes > (uint64_t)g_plan.policy->disk_limit * 1024 * 1024 || g_disk_entries > SCRATCH_MAX_ENTRIES;
 }
 
-/* Measures (at most every 10 ms) and stops the code if it's over its budget. */
+/* Measures and stops the code if it's over its budget. */
 static bool disk_check(double now) {
     if (g_disk_full) return true;
     if (now < g_next_measure) return false;
     measure_scratch();
     double took = seconds_now() - now;
-    g_next_measure = now + (took * 4 > 0.01 ? took * 4 : 0.01);
+    g_next_measure = now + took * 4;   /* a small folder is measured at every look */
     if (over_budget()) { g_disk_full = true; kill(g_plan.child, SIGKILL); }
     return g_disk_full;
+}
+
+/* ---------- Devices ---------- */
+
+/* A device behind one of the child's descriptors (or a /sys file: GPIO and LED controls live
+ * there). The harmless ones (/dev/null, zero, full, random, urandom) don't count. */
+static bool child_device(pid_t pid, int fd, char *name, size_t size) {
+    char link[64];
+    snprintf(link, sizeof(link), "/proc/%d/fd/%d", pid, fd);
+    ssize_t length = readlink(link, name, size - 1);
+    name[length < 0 ? 0 : length] = '\0';
+    if (strncmp(name, "/sys/", 5) == 0 || strncmp(name, "anon_inode:gpio", 15) == 0) return true;
+    struct stat information;
+    if (stat(link, &information) < 0 || !(S_ISCHR(information.st_mode) || S_ISBLK(information.st_mode))) return false;
+    unsigned kind = major(information.st_rdev), number = minor(information.st_rdev);
+    return !(S_ISCHR(information.st_mode) && kind == 1 && (number == 3 || number == 5 || number == 7 || number == 8 || number == 9));
+}
+
+static bool is_device_path(const char *path) {
+    struct stat information;
+    if (strncmp(path, "/dev/", 5) == 0 || strcmp(path, "/dev") == 0 || strncmp(path, "/sys/", 5) == 0 || strcmp(path, "/sys") == 0) return true;
+    return stat(path, &information) == 0 && (S_ISCHR(information.st_mode) || S_ISBLK(information.st_mode));
+}
+
+typedef struct { char name[128]; uint64_t reads, read_bytes, writes, write_bytes, ioctls, maps; } DeviceTotal;
+#define MAX_DEVICES 16
+static DeviceTotal g_devices[MAX_DEVICES];
+static size_t      g_device_count;
+
+static DeviceTotal *device_total(const char *name) {
+    for (size_t i = 0; i < g_device_count; i++) if (strcmp(g_devices[i].name, name) == 0) return &g_devices[i];
+    if (g_device_count == MAX_DEVICES) return NULL;
+    DeviceTotal *total = &g_devices[g_device_count++];
+    memset(total, 0, sizeof(*total));
+    snprintf(total->name, sizeof(total->name), "%s", name);
+    return total;
+}
+
+/* The first bytes it sends, in hex: "48 65 6c 6c 6f ..." */
+static void first_bytes(pid_t pid, uint64_t address, uint64_t count, char *out, size_t size) {
+    uint8_t bytes[16];
+    size_t shown = count < sizeof(bytes) ? (size_t)count : sizeof(bytes);
+    out[0] = '\0';
+    if (shown == 0) return;
+    if (!read_child(pid, address, bytes, shown)) { snprintf(out, size, ": (unreadable)"); return; }
+    size_t used = (size_t)snprintf(out, size, ":");
+    for (size_t i = 0; i < shown && used < size; i++) used += (size_t)snprintf(out + used, size - used, " %02x", bytes[i]);
+    if (count > shown && used < size) snprintf(out + used, size - used, " ...");
+}
+
+typedef struct { unsigned request; bool any_size; const char *name; const char *meaning; } IoctlName;
+
+#define IOCTL_SIZE_MASK (_IOC_SIZEMASK << _IOC_SIZESHIFT)
+static const IoctlName IOCTL_NAMES[] = {
+    /* terminals and serial ports */
+    { TCGETS,  false, "TCGETS",  "read the terminal or serial settings" },
+    { TCSETS,  false, "TCSETS",  "change the terminal or serial settings" },
+    { TCSETSW, false, "TCSETSW", "change the terminal or serial settings" },
+    { TCSETSF, false, "TCSETSF", "change the terminal or serial settings" },
+    { _IOC(_IOC_READ,  'T', 0x2A, 44), false, "TCGETS2", "read the serial settings (any speed)" },
+    { _IOC(_IOC_WRITE, 'T', 0x2B, 44), false, "TCSETS2", "change the serial settings (any speed)" },
+    { _IOC(_IOC_WRITE, 'T', 0x2C, 44), false, "TCSETSW2", "change the serial settings (any speed)" },
+    { _IOC(_IOC_WRITE, 'T', 0x2D, 44), false, "TCSETSF2", "change the serial settings (any speed)" },
+    { TCSBRK,  false, "TCSBRK",  "send a break, or wait until everything is sent" },
+    { TCXONC,  false, "TCXONC",  "pause or resume sending" },
+    { TCFLSH,  false, "TCFLSH",  "throw away data not yet sent or read" },
+    { TIOCEXCL, false, "TIOCEXCL", "keep other programs from opening the port" },
+    { TIOCNXCL, false, "TIOCNXCL", "let other programs open the port again" },
+    { TIOCSCTTY, false, "TIOCSCTTY", "make it its controlling terminal" },
+    { TIOCSTI, false, "TIOCSTI", "type characters into a terminal as if you typed them" },
+    { TIOCLINUX, false, "TIOCLINUX", "a Linux console command (it can paste into the console)" },
+    { TIOCCONS, false, "TIOCCONS", "take over the system console's output" },
+    { TIOCGWINSZ, false, "TIOCGWINSZ", "read the terminal's size" },
+    { TIOCSWINSZ, false, "TIOCSWINSZ", "change the terminal's size" },
+    { TIOCMGET, false, "TIOCMGET", "read the modem lines (DTR, RTS, CTS, ...)" },
+    { TIOCMBIS, false, "TIOCMBIS", "raise modem lines (DTR, RTS, ...)" },
+    { TIOCMBIC, false, "TIOCMBIC", "lower modem lines (DTR, RTS, ...)" },
+    { TIOCMSET, false, "TIOCMSET", "set the modem lines (DTR, RTS, ...)" },
+    { TIOCSBRK, false, "TIOCSBRK", "start sending a break" },
+    { TIOCCBRK, false, "TIOCCBRK", "stop sending a break" },
+    { TIOCGSERIAL, false, "TIOCGSERIAL", "read the serial port's details" },
+    { TIOCSSERIAL, false, "TIOCSSERIAL", "change the serial port's details" },
+    { TIOCSETD, false, "TIOCSETD", "change the line discipline (the kernel driver on the port)" },
+    { TIOCGETD, false, "TIOCGETD", "read the line discipline" },
+    { TIOCOUTQ, false, "TIOCOUTQ", "ask how many bytes are still to be sent" },
+    { FIONREAD, false, "FIONREAD", "ask how many bytes are waiting to be read" },
+    { FIONBIO,  false, "FIONBIO",  "turn waiting on reads and writes off or on" },
+    { FIOCLEX,  false, "FIOCLEX",  "close the descriptor when starting a program" },
+    { FIONCLEX, false, "FIONCLEX", "keep the descriptor open when starting a program" },
+    /* USB (/dev/bus/usb) */
+    { USBDEVFS_CONTROL, false, "USBDEVFS_CONTROL", "a USB control transfer" },
+    { USBDEVFS_BULK, false, "USBDEVFS_BULK", "a USB bulk transfer" },
+    { USBDEVFS_SETINTERFACE, false, "USBDEVFS_SETINTERFACE", "choose a USB interface setting" },
+    { USBDEVFS_SETCONFIGURATION, false, "USBDEVFS_SETCONFIGURATION", "choose a USB configuration" },
+    { USBDEVFS_SUBMITURB, false, "USBDEVFS_SUBMITURB", "queue a USB transfer" },
+    { USBDEVFS_DISCARDURB, false, "USBDEVFS_DISCARDURB", "cancel a queued USB transfer" },
+    { USBDEVFS_REAPURB, false, "USBDEVFS_REAPURB", "collect a finished USB transfer" },
+    { USBDEVFS_REAPURBNDELAY, false, "USBDEVFS_REAPURBNDELAY", "collect a finished USB transfer" },
+    { USBDEVFS_CLAIMINTERFACE, false, "USBDEVFS_CLAIMINTERFACE", "claim a USB interface" },
+    { USBDEVFS_RELEASEINTERFACE, false, "USBDEVFS_RELEASEINTERFACE", "release a USB interface" },
+    { USBDEVFS_GETDRIVER, false, "USBDEVFS_GETDRIVER", "ask which kernel driver has a USB interface" },
+    { USBDEVFS_IOCTL, false, "USBDEVFS_IOCTL", "a command for a USB interface's driver (it can detach the driver)" },
+    { USBDEVFS_RESET, false, "USBDEVFS_RESET", "reset the USB device" },
+    { USBDEVFS_CLEAR_HALT, false, "USBDEVFS_CLEAR_HALT", "clear a stalled USB endpoint" },
+    /* HID (/dev/hidraw*) */
+    { HIDIOCGRDESCSIZE, false, "HIDIOCGRDESCSIZE", "read the HID report descriptor's size" },
+    { HIDIOCGRDESC, false, "HIDIOCGRDESC", "read the HID report descriptor" },
+    { HIDIOCGRAWINFO, false, "HIDIOCGRAWINFO", "read the HID device's ids" },
+    { HIDIOCGRAWNAME(0), true, "HIDIOCGRAWNAME", "read the HID device's name" },
+    { HIDIOCGRAWPHYS(0), true, "HIDIOCGRAWPHYS", "read where the HID device is plugged in" },
+    { HIDIOCSFEATURE(0), true, "HIDIOCSFEATURE", "send a HID feature report" },
+    { HIDIOCGFEATURE(0), true, "HIDIOCGFEATURE", "read a HID feature report" },
+    /* I2C (/dev/i2c-*) */
+    { I2C_SLAVE, false, "I2C_SLAVE", "choose the I2C address to talk to" },
+    { I2C_SLAVE_FORCE, false, "I2C_SLAVE_FORCE", "choose an I2C address even if a kernel driver uses it" },
+    { I2C_RDWR, false, "I2C_RDWR", "I2C transfers" },
+    { I2C_SMBUS, false, "I2C_SMBUS", "an SMBus transfer" },
+    { I2C_FUNCS, false, "I2C_FUNCS", "ask what the I2C adapter can do" },
+    /* SPI (/dev/spidev*) */
+    { SPI_IOC_MESSAGE(1), true, "SPI_IOC_MESSAGE", "SPI transfers" },
+    { SPI_IOC_RD_MODE, false, "SPI_IOC_RD_MODE", "read the SPI mode" },
+    { SPI_IOC_WR_MODE, false, "SPI_IOC_WR_MODE", "change the SPI mode" },
+    { SPI_IOC_RD_MAX_SPEED_HZ, false, "SPI_IOC_RD_MAX_SPEED_HZ", "read the SPI speed" },
+    { SPI_IOC_WR_MAX_SPEED_HZ, false, "SPI_IOC_WR_MAX_SPEED_HZ", "change the SPI speed" },
+    { SPI_IOC_WR_BITS_PER_WORD, false, "SPI_IOC_WR_BITS_PER_WORD", "change the SPI word size" },
+    /* GPIO (/dev/gpiochip*) */
+    { GPIO_GET_CHIPINFO_IOCTL, false, "GPIO_GET_CHIPINFO_IOCTL", "read the GPIO chip's details" },
+    { GPIO_GET_LINEINFO_IOCTL, false, "GPIO_GET_LINEINFO_IOCTL", "read a GPIO line's details" },
+    { GPIO_V2_GET_LINEINFO_IOCTL, false, "GPIO_V2_GET_LINEINFO_IOCTL", "read a GPIO line's details" },
+    { GPIO_GET_LINEHANDLE_IOCTL, false, "GPIO_GET_LINEHANDLE_IOCTL", "take GPIO lines" },
+    { GPIO_GET_LINEEVENT_IOCTL, false, "GPIO_GET_LINEEVENT_IOCTL", "watch a GPIO line" },
+    { GPIO_V2_GET_LINE_IOCTL, false, "GPIO_V2_GET_LINE_IOCTL", "take GPIO lines" },
+    { GPIOHANDLE_GET_LINE_VALUES_IOCTL, false, "GPIOHANDLE_GET_LINE_VALUES_IOCTL", "read GPIO line values" },
+    { GPIOHANDLE_SET_LINE_VALUES_IOCTL, false, "GPIOHANDLE_SET_LINE_VALUES_IOCTL", "set GPIO line values" },
+    { GPIO_V2_LINE_GET_VALUES_IOCTL, false, "GPIO_V2_LINE_GET_VALUES_IOCTL", "read GPIO line values" },
+    { GPIO_V2_LINE_SET_VALUES_IOCTL, false, "GPIO_V2_LINE_SET_VALUES_IOCTL", "set GPIO line values" },
+    { GPIO_V2_LINE_SET_CONFIG_IOCTL, false, "GPIO_V2_LINE_SET_CONFIG_IOCTL", "change GPIO lines' settings" },
+};
+
+/* "TCSETS (change the terminal or serial settings)", or the parts of an unknown number. */
+static const IoctlName *describe_ioctl(unsigned request, char *out, size_t size) {
+    for (size_t i = 0; i < sizeof(IOCTL_NAMES) / sizeof(IOCTL_NAMES[0]); i++) {
+        const IoctlName *known = &IOCTL_NAMES[i];
+        unsigned mask = known->any_size ? ~(unsigned)IOCTL_SIZE_MASK : ~0u;
+        if ((request & mask) == (known->request & mask)) { snprintf(out, size, "%s (%s)", known->name, known->meaning); return known; }
+    }
+    unsigned direction = _IOC_DIR(request), type = _IOC_TYPE(request), size_bytes = _IOC_SIZE(request);
+    const char *flow = direction == _IOC_NONE ? "no data" : direction == _IOC_READ ? "the device fills in" :
+                       direction == _IOC_WRITE ? "it sends" : "it sends and the device fills in";
+    if (type >= 0x20 && type < 0x7f) snprintf(out, size, "0x%x (type '%c', number %u, %s %u bytes)", request, type, _IOC_NR(request), flow, size_bytes);
+    else snprintf(out, size, "0x%x (type 0x%02x, number %u, %s %u bytes)", request, type, _IOC_NR(request), flow, size_bytes);
+    return NULL;
+}
+
+/* ---------- --ask ---------- */
+
+#define MAX_ANSWERS 128
+static char   g_always[MAX_ANSWERS][300], g_never[MAX_ANSWERS][300];
+static size_t g_always_count, g_never_count;
+static bool   g_no_more_answers;    /* its input ended: every later question is a no */
+static bool   g_stopped_by_you;
+static double g_paused;             /* seconds spent waiting for answers: the time limit doesn't count them */
+static int    g_output_fd = -1, g_error_fd = -1;
+
+static bool relay(int from, FILE *to);
+
+/* Shows what the code printed so far, so the question comes after it. */
+static void show_waiting_output(void) {
+    for (int round = 0; round < 64; round++) {
+        struct pollfd watch[2] = { { g_output_fd, POLLIN, 0 }, { g_error_fd, POLLIN, 0 } };
+        if (poll(watch, 2, 0) <= 0) return;
+        bool any = false;
+        if (g_output_fd >= 0 && (watch[0].revents & POLLIN)) any |= relay(g_output_fd, stdout);
+        if (g_error_fd >= 0 && (watch[1].revents & POLLIN)) any |= relay(g_error_fd, stderr);
+        if (!any) return;
+    }
+}
+
+static char read_answer(void) {
+    char line[64];
+    size_t length = 0;
+    for (;;) {
+        char byte;
+        ssize_t count = read(0, &byte, 1);
+        if (count <= 0) { if (length == 0) return 0; break; }
+        if (byte == '\n') break;
+        if (length + 1 < sizeof(line)) line[length++] = byte;
+    }
+    line[length] = '\0';
+    for (size_t i = 0; i < length; i++) if (line[i] != ' ' && line[i] != '\t') return (char)(line[i] | 0x20);
+    return '\n';
+}
+
+/* With --ask: asks you about one call the sandbox would allow. Returns 0 (go on) or the error
+ * to refuse it with. key: what "always" and "never" remember (the kind of call and its target). */
+static int ask_first(const char *key, const char *question) {
+    if (!g_plan.policy->ask) return 0;
+    for (size_t i = 0; i < g_always_count; i++) if (strcmp(g_always[i], key) == 0) return 0;
+    for (size_t i = 0; i < g_never_count; i++) if (strcmp(g_never[i], key) == 0) return EACCES;
+    if (g_no_more_answers) return EACCES;
+    show_waiting_output();
+    double asked = seconds_now();
+    bool terminal = isatty(0);
+    for (;;) {
+        fprintf(stderr, "\n%s: the code wants to %s\n  allow it? [y]es, [n]o, [a]lways, ne[v]er, [s]top the code: ", program_name, question);
+        fflush(stderr);
+        char answer = read_answer();
+        if (!terminal) fprintf(stderr, "%c\n", answer ? answer : '-');
+        if (answer == 0) { fprintf(stderr, "  (no more answers: no, to this and everything after)\n"); g_no_more_answers = true; answer = 'n'; }
+        int result = -1;
+        if (answer == 'y') result = 0;
+        else if (answer == 'n') result = EACCES;
+        else if (answer == 'a') { if (g_always_count < MAX_ANSWERS) snprintf(g_always[g_always_count++], sizeof(g_always[0]), "%s", key); result = 0; }
+        else if (answer == 'v') { if (g_never_count < MAX_ANSWERS) snprintf(g_never[g_never_count++], sizeof(g_never[0]), "%s", key); result = EACCES; }
+        else if (answer == 's') { g_stopped_by_you = true; kill(g_plan.child, SIGKILL); result = EPERM; }
+        if (result >= 0) { g_paused += seconds_now() - asked; return result; }
+    }
+}
+
+static const char *answer_note(int refusal) {
+    return refusal == 0 ? "" : g_stopped_by_you ? "  (you stopped the code)" : "  (you said no)";
+}
+
+static bool inside_scratch(const char *path) {
+    size_t length = strlen(g_plan.scratch);
+    return strncmp(path, g_plan.scratch, length) == 0 && (path[length] == '\0' || path[length] == '/');
+}
+
+/* A read, write or memory map: logged (and asked about) when it's a device. */
+static int decide_device_io(pid_t pid, const char *name, const __u64 *args) {
+    int fd = (int)args[0], second_fd = -1;
+    bool writes = false, vector = false;
+    uint64_t buffer = 0, count = 0;
+    if (strcmp(name, "write") == 0 || strcmp(name, "pwrite64") == 0) { writes = true; buffer = args[1]; count = args[2]; }
+    else if (strcmp(name, "read") == 0 || strcmp(name, "pread64") == 0) { count = args[2]; }
+    else if (strncmp(name, "writev", 6) == 0 || strncmp(name, "pwritev", 7) == 0) { writes = true; vector = true; }
+    else if (strncmp(name, "readv", 5) == 0 || strncmp(name, "preadv", 6) == 0) { vector = true; }
+    else if (strcmp(name, "sendfile") == 0) { second_fd = (int)args[1]; count = args[3]; writes = true; }   /* out, in */
+    else if (strcmp(name, "splice") == 0 || strcmp(name, "copy_file_range") == 0) { second_fd = fd; fd = (int)args[2]; count = args[4]; writes = true; }
+    else if (strcmp(name, "mmap") == 0) { fd = (int)args[4]; if (fd < 0) return 0; }
+
+    char device[PATH_MAX], text[PATH_MAX + 128], key[PATH_MAX + 32], bytes[80] = "";
+    bool is_device = child_device(pid, fd, device, sizeof(device));
+    if (!is_device && second_fd >= 0 && child_device(pid, second_fd, device, sizeof(device))) { is_device = true; writes = false; }
+    if (!is_device) {
+        if (g_plan.policy->trace_all) record(GROUP_OTHER, false, "%s", name);
+        return 0;
+    }
+    if (vector) {
+        struct iovec pieces[16];
+        int piece_count = (int)args[2] < 16 ? (int)args[2] : 16;
+        if (piece_count > 0 && read_child(pid, args[1], pieces, sizeof(pieces[0]) * (size_t)piece_count)) {
+            for (int i = 0; i < piece_count; i++) {
+                if (buffer == 0 && pieces[i].iov_len) buffer = (uint64_t)(uintptr_t)pieces[i].iov_base;
+                count += pieces[i].iov_len;
+            }
+        }
+    }
+    DeviceTotal *total = device_total(device);
+    if (strcmp(name, "mmap") == 0) {
+        bool shared_write = (args[2] & PROT_WRITE) && (args[3] & MAP_SHARED);
+        snprintf(text, sizeof(text), "map %llu bytes of %s into its memory%s", (unsigned long long)args[1], device,
+                 shared_write ? " (writable: writes reach the device)" : "");
+        snprintf(key, sizeof(key), "map %s", device);
+        if (total) total->maps++;
+    } else if (writes) {
+        if (buffer) first_bytes(pid, buffer, count, bytes, sizeof(bytes));
+        snprintf(text, sizeof(text), "write %llu bytes to %s%s", (unsigned long long)count, device, bytes);
+        snprintf(key, sizeof(key), "write to %s", device);
+        if (total) { total->writes++; total->write_bytes += count; }
+    } else {
+        snprintf(text, sizeof(text), "read up to %llu bytes from %s", (unsigned long long)count, device);
+        snprintf(key, sizeof(key), "read from %s", device);
+        if (total) { total->reads++; total->read_bytes += count; }
+    }
+    int refusal = ask_first(key, text);
+    record(GROUP_DEVICES, refusal != 0, "%s%s", text, answer_note(refusal));
+    return refusal;
 }
 
 /* Returns 0 to let the call go on to the kernel, or the error to refuse it with. */
@@ -577,37 +1108,73 @@ static int decide(pid_t pid, long number, const __u64 *args) {
             flags = read_child(pid, args[2], &how, sizeof(how)) ? how.flags : 0;
         }
         if (!read_child_string(pid, at ? args[1] : args[0], path, sizeof(path))) {
-            record(GROUP_FILES, false, "%s (a path it couldn't show)", name);
-            return 0;
+            record(GROUP_FILES, true, "%s (a path it couldn't show)  (refused)", name);
+            return EFAULT;
         }
-        resolve_child_path(pid, directory, path, where, sizeof(where));
+        bool clear = resolve_child_path(pid, directory, path, true, where, sizeof(where));
         int access = (int)(flags & O_ACCMODE);
-        bool writes = access != O_RDONLY || (flags & (O_CREAT | O_TRUNC));
-        bool allowed = may_touch(where, writes);
+        bool writes = !(flags & O_PATH) && (access != O_RDONLY || (flags & (O_CREAT | O_TRUNC)));
+        bool allowed = clear && may_touch(where, writes);
         const char *how = access == O_RDONLY ? "read" : access == O_WRONLY ? "write" : "read and write";
         if (allowed && !writes && is_system_file(where)) { record(GROUP_SYSTEM_FILES, false, "%s", where); return 0; }
-        bool device = strncmp(where, "/dev/", 5) == 0;
-        record(device ? GROUP_DEVICES : GROUP_FILES, !allowed, "open %s%s: %s%s", how,
-               (flags & O_CREAT) ? " (create)" : "", where, refusal_note(allowed));
-        /* about to write: check the scratch folder's size first (writes themselves aren't stopped) */
-        if (allowed && writes && disk_check(seconds_now())) return ENOSPC;
-        return 0;   /* Landlock decides */
+        bool device = strncmp(where, "/dev/", 5) == 0 || strncmp(where, "/sys/", 5) == 0;
+        char text[PATH_MAX + 64];
+        snprintf(text, sizeof(text), "open %s%s: %s", how, (flags & O_CREAT) ? " (create)" : "", where);
+        int refusal = allowed && !inside_scratch(where) ? ask_first(text, text) : 0;
+        record(device ? GROUP_DEVICES : GROUP_FILES, !allowed || refusal, "%s%s%s", text, refusal_note(allowed), answer_note(refusal));
+        if (!allowed) return EACCES;   /* Landlock would refuse it too, where there is Landlock */
+        if (refusal) return refusal;
+        if (writes && disk_check(seconds_now())) return ENOSPC;
+        return 0;
     }
 
     for (size_t i = 0; i < sizeof(PATH_CALLS) / sizeof(PATH_CALLS[0]); i++) {
         const PathCall *call = &PATH_CALLS[i];
         if (strcmp(call->name, name) != 0) continue;
-        if (!read_child_string(pid, args[call->path], path, sizeof(path))) { record(GROUP_FILES, false, "%s (a path it couldn't show)", name); return 0; }
-        resolve_child_path(pid, call->directory < 0 ? AT_FDCWD : (int)args[call->directory], path, where, sizeof(where));
-        bool allowed = may_touch(where, true);
-        if (call->second_path >= 0 && read_child_string(pid, args[call->second_path], second, sizeof(second))) {
-            resolve_child_path(pid, call->second_directory < 0 ? AT_FDCWD : (int)args[call->second_directory], second, second_where, sizeof(second_where));
-            allowed = allowed && may_touch(second_where, true);
-            record(GROUP_FILES, !allowed, "%s %s to %s%s", call->verb, where, second_where, refusal_note(allowed));
-        } else {
-            record(GROUP_FILES, !allowed, "%s %s%s", call->verb, where, refusal_note(allowed));
+        if (args[call->path] == 0) path[0] = '\0';   /* utimensat(fd, NULL, ...): the descriptor itself */
+        else if (!read_child_string(pid, args[call->path], path, sizeof(path))) {
+            record(GROUP_FILES, true, "%s (a path it couldn't show)  (refused)", name);
+            return EFAULT;
         }
-        return 0;
+        bool allowed = resolve_child_path(pid, call->directory < 0 ? AT_FDCWD : (int)args[call->directory], path, call->follow, where, sizeof(where));
+        allowed = allowed && may_touch(where, !call->reads);
+        if (call->second_path >= 0) {
+            if (!read_child_string(pid, args[call->second_path], second, sizeof(second))) {
+                record(GROUP_FILES, true, "%s (a path it couldn't show)  (refused)", name);
+                return EFAULT;
+            }
+            bool second_clear = resolve_child_path(pid, call->second_directory < 0 ? AT_FDCWD : (int)args[call->second_directory], second, false, second_where, sizeof(second_where));
+            allowed = allowed && second_clear && may_touch(second_where, true);
+            char text[PATH_MAX * 2 + 64];
+            snprintf(text, sizeof(text), "%s %s to %s", call->verb, where, second_where);
+            int refusal = allowed && !(inside_scratch(where) && inside_scratch(second_where)) ? ask_first(text, text) : 0;
+            record(GROUP_FILES, !allowed || refusal, "%s%s%s", text, refusal_note(allowed), answer_note(refusal));
+            return allowed ? refusal : EACCES;
+        }
+        char text[PATH_MAX + 64];
+        snprintf(text, sizeof(text), "%s %s", call->verb, where);
+        int refusal = allowed && !inside_scratch(where) ? ask_first(text, text) : 0;
+        record(GROUP_FILES, !allowed || refusal, "%s%s%s", text, refusal_note(allowed), answer_note(refusal));
+        return allowed ? refusal : EACCES;
+    }
+
+    for (size_t i = 0; i < sizeof(DESCRIPTOR_CALLS) / sizeof(DESCRIPTOR_CALLS[0]); i++) {
+        if (strcmp(DESCRIPTOR_CALLS[i].name, name) != 0) continue;
+        if (!child_descriptor_path(pid, (int)args[0], where, sizeof(where))) {
+            if (policy->trace_all) record(GROUP_OTHER, false, "%s", name);
+            return 0;   /* a pipe or a socket */
+        }
+        bool allowed = may_touch(where, true);
+        char text[PATH_MAX + 64];
+        snprintf(text, sizeof(text), "%s %s", DESCRIPTOR_CALLS[i].verb, where);
+        int refusal = allowed && !inside_scratch(where) ? ask_first(text, text) : 0;
+        record(GROUP_FILES, !allowed || refusal, "%s%s%s", text, refusal_note(allowed), answer_note(refusal));
+        return allowed ? refusal : EACCES;
+    }
+
+    if (IN_LIST(name, IPC_CALLS)) {   /* watched only without its own IPC namespace */
+        record(GROUP_BLOCKED, true, "%s  (System V or POSIX IPC, shared with your other programs: refused)", name);
+        return EPERM;
     }
 
     for (size_t i = 0; i < sizeof(PROCESS_CALLS) / sizeof(PROCESS_CALLS[0]); i++) {
@@ -652,9 +1219,12 @@ static int decide(pid_t pid, long number, const __u64 *args) {
         const char *verb = name[0] == 'c' ? "connect to" : name[0] == 'b' ? "listen on" : "send to";
         bool internet = family == AF_INET || family == AF_INET6;
         bool allowed = policy->network && internet;
-        record(GROUP_NETWORK, !allowed, "%s %s%s", verb, address,
-               allowed ? "" : !policy->network ? "  (no network: refused)" : "  (--network allows IPv4 and IPv6 only: refused)");
-        return allowed ? 0 : EACCES;
+        char text[300];
+        snprintf(text, sizeof(text), "%s %s", verb, address);
+        int refusal = allowed ? ask_first(text, text) : 0;
+        record(GROUP_NETWORK, !allowed || refusal, "%s%s%s", text,
+               allowed ? "" : !policy->network ? "  (no network: refused)" : "  (--network allows IPv4 and IPv6 only: refused)", answer_note(refusal));
+        return allowed ? refusal : EACCES;
     }
     if (strcmp(name, "listen") == 0 || strcmp(name, "accept") == 0 || strcmp(name, "accept4") == 0) {
         record(GROUP_NETWORK, false, "%s", name[0] == 'l' ? "wait for connections" : "accept a connection");
@@ -682,17 +1252,37 @@ static int decide(pid_t pid, long number, const __u64 *args) {
         return EPERM;
     }
     if (strcmp(name, "ioctl") == 0) {
-        char link[64], target[PATH_MAX];
-        snprintf(link, sizeof(link), "/proc/%d/fd/%d", pid, (int)args[0]);
-        ssize_t length = readlink(link, target, sizeof(target) - 1);
-        target[length < 0 ? 0 : length] = '\0';
-        if (target[0] == '/' && strcmp(target, "/dev/null") != 0) {
-            record(GROUP_DEVICES, false, "ioctl 0x%llx on %s", (unsigned long long)args[1], target);
-        } else if (policy->trace_all) {
-            record(GROUP_OTHER, false, "ioctl");
+        unsigned request = (unsigned)args[1];
+        char meaning[200], device[PATH_MAX], text[PATH_MAX + 256];
+        describe_ioctl(request, meaning, sizeof(meaning));
+        if (request == TIOCSTI || request == TIOCLINUX || request == TIOCCONS) {
+            record(GROUP_DEVICES, true, "ioctl %s  (it could type into, or take over, a terminal: always refused)", meaning);
+            return EPERM;
         }
+        if (child_device(pid, (int)args[0], device, sizeof(device))) {
+            DeviceTotal *total = device_total(device);
+            if (total) total->ioctls++;
+            snprintf(text, sizeof(text), "ioctl %s on %s", meaning, device);
+            char key[PATH_MAX + 32];
+            snprintf(key, sizeof(key), "ioctl 0x%x %s", request, device);
+            int refusal = ask_first(key, text);
+            record(GROUP_DEVICES, refusal != 0, "%s%s", text, answer_note(refusal));
+            return refusal;
+        }
+        /* chattr on a file it may only read (FS_IOC_SETFLAGS, FS_IOC_FSSETXATTR, FS_IOC_SETVERSION) */
+        if (request == _IOC(_IOC_WRITE, 'f', 2, sizeof(long)) || request == _IOC(_IOC_WRITE, 'X', 32, 28) ||
+            request == _IOC(_IOC_WRITE, 'v', 2, sizeof(long))) {
+            char target[PATH_MAX];
+            if (child_descriptor_path(pid, (int)args[0], target, sizeof(target)) && !may_touch(target, true)) {
+                record(GROUP_FILES, true, "change the attributes of %s  (outside what it may touch: refused)", target);
+                return EACCES;
+            }
+        }
+        if (policy->trace_all) record(GROUP_OTHER, false, "ioctl %s", meaning);
         return 0;
     }
+
+    if (IN_LIST(name, DEVICE_IO_CALLS)) return decide_device_io(pid, name, args);
 
     if (!g_plan.listener_closed && strcmp(name, "close") == 0 && (int)args[0] == g_shared->listener) {
         g_plan.listener_closed = true;   /* the sandbox's own step, not the code's */
@@ -711,6 +1301,7 @@ static bool   g_output_cut;
 static bool relay(int from, FILE *to) {
     uint8_t buffer[4096];
     ssize_t count = read(from, buffer, sizeof(buffer));
+    if (count < 0 && (errno == EAGAIN || errno == EINTR)) return true;   /* already shown (--ask shows waiting output early) */
     if (count <= 0) return false;
     for (ssize_t i = 0; i < count; i++) {
         if (g_output_budget == 0) { g_output_cut = true; break; }
@@ -728,17 +1319,13 @@ static char   g_scratch_listing[20][PATH_MAX + 64];
 static size_t g_scratch_count;
 static size_t g_scratch_more;
 
-static int list_entry(const char *path, const struct stat *information, int type, struct FTW *where) {
-    (void)type;
-    if (where->level == 0) return 0;
+static void list_entry(const char *relative, const struct stat *information) {
     if (g_scratch_count < 20) {
-        const char *relative = path + strlen(g_plan.scratch) + 1;
         if (S_ISDIR(information->st_mode)) snprintf(g_scratch_listing[g_scratch_count++], sizeof(g_scratch_listing[0]), "%s/", relative);
         else snprintf(g_scratch_listing[g_scratch_count++], sizeof(g_scratch_listing[0]), "%s (%lld bytes)", relative, (long long)information->st_size);
     } else {
         g_scratch_more++;
     }
-    return 0;
 }
 
 static int remove_entry(const char *path, const struct stat *information, int type, struct FTW *where) {
@@ -769,6 +1356,8 @@ static int supervise(void) {
     for (size_t i = 0; i < policy->read_count; i++) add_real_rule(g_plan.read_rules, &g_plan.read_rule_count, policy->read_paths[i]);
     for (size_t i = 0; i < policy->write_count; i++) add_real_rule(g_plan.write_rules, &g_plan.write_rule_count, policy->write_paths[i]);
     add_real_rule(g_plan.write_rules, &g_plan.write_rule_count, g_plan.scratch);
+    for (size_t i = 0; i < policy->read_count; i++) if (is_device_path(g_plan.read_rules[g_plan.read_rule_count - policy->read_count + i])) g_plan.watch_device_io = true;
+    for (size_t i = 0; i < policy->write_count; i++) if (is_device_path(g_plan.write_rules[i])) g_plan.watch_device_io = true;
 
     g_shared = mmap(NULL, sizeof(SharedPage), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (g_shared == MAP_FAILED) { system_error("mmap"); return 3; }
@@ -788,6 +1377,8 @@ static int supervise(void) {
     }
     g_plan.child = child;
     close(output[1]); close(errors[1]);
+    fcntl(output[0], F_SETFL, O_NONBLOCK);   /* a look that finds nothing must never wait: the child may be waiting on us */
+    fcntl(errors[0], F_SETFL, O_NONBLOCK);
 
     int status = 0;
     bool reaped = false;
@@ -813,6 +1404,12 @@ static int supervise(void) {
         return 3;
     }
     close(pidfd);
+    /* The scratch folder as the child sees it: its own tmpfs lives in its mount namespace. Holding
+     * this keeps the tmpfs readable after the child is gone, for the report. */
+    char view[PATH_MAX + 64];
+    if (g_shared->namespaces & NAMESPACE_MEMORY_SCRATCH) snprintf(view, sizeof(view), "/proc/%d/root%s", child, g_plan.scratch);
+    else snprintf(view, sizeof(view), "%s", g_plan.scratch);
+    g_plan.scratch_fd = open(view, O_PATH | O_DIRECTORY | O_CLOEXEC);
     __atomic_store_n(&g_shared->stage, 2, __ATOMIC_RELEASE);
 
     struct seccomp_notif_sizes sizes;
@@ -826,13 +1423,15 @@ static int supervise(void) {
     double next_measure = started;
     int output_fd = output[0], error_fd = errors[0];
     while (listener >= 0 || output_fd >= 0 || error_fd >= 0) {
+        g_output_fd = output_fd;
+        g_error_fd = error_fd;
         struct pollfd watch[3];
         int watch_count = 0, listener_slot = -1, output_slot = -1, error_slot = -1;
         if (listener >= 0)  { listener_slot = watch_count; watch[watch_count++] = (struct pollfd){ listener, POLLIN, 0 }; }
         if (output_fd >= 0) { output_slot = watch_count;   watch[watch_count++] = (struct pollfd){ output_fd, POLLIN, 0 }; }
         if (error_fd >= 0)  { error_slot = watch_count;    watch[watch_count++] = (struct pollfd){ error_fd, POLLIN, 0 }; }
-        double now = seconds_now(), left = deadline - now;
-        bool stopped = timed_out || g_disk_full;
+        double now = seconds_now(), left = deadline + g_paused - now;
+        bool stopped = timed_out || g_disk_full || g_stopped_by_you;
         if (left <= 0 && !stopped) { timed_out = true; stopped = true; kill(child, SIGKILL); }
         if (!stopped && now >= next_measure) {   /* a few times a second: the scratch folder's size */
             stopped = disk_check(now);
@@ -876,11 +1475,14 @@ static int supervise(void) {
     /* ---------- The report ---------- */
     printf("\n--- %s report ---\n", program_name);
     if (g_plan.mode == MODE_EDIT) printf("ran:      edit_lang %s\n", g_plan.code_path);
-    else printf("ran:      %zu bytes of x86-64 machine code from %s (offset 0x%lx)\n", g_plan.code_length, g_plan.code_path, g_plan.code_offset);
+    else printf("ran:      %zu bytes of %s machine code from %s (offset 0x%lx)\n", g_plan.code_length, SANDBOX_MACHINE, g_plan.code_path, g_plan.code_offset);
 
     bool failed = false;
     printf("result:   ");
-    if (timed_out) {
+    if (g_stopped_by_you) {
+        printf("stopped: you stopped it (--ask)\n");
+        failed = true;
+    } else if (timed_out) {
         printf("stopped: still running after the time limit (%d s)\n", policy->time_limit);
         failed = true;
     } else if (g_disk_full) {
@@ -912,6 +1514,17 @@ static int supervise(void) {
         failed = true;
     }
     printf("time:     %.3f s, peak memory %.1f MB\n", elapsed, (double)usage.ru_maxrss / 1024.0);
+    int namespaces = g_shared->namespaces;
+    if (g_shared->landlock_version > 0) printf("fences:   Landlock %d, seccomp", g_shared->landlock_version);
+    else printf("fences:   seccomp (no Landlock on this kernel: the supervisor checks every path itself)");
+    if (namespaces & NAMESPACE_USER) {
+        printf(", namespaces (user%s, IPC, UTS%s)", namespaces & NAMESPACE_NETWORK ? ", network" : "",
+               namespaces & NAMESPACE_MEMORY_SCRATCH ? ", mount: scratch folder in memory" : "");
+        if (g_shared->namespace_error[0]) printf(" [%s]", g_shared->namespace_error);
+        printf("\n");
+    } else {
+        printf(", no namespaces (%s)\n", g_shared->namespace_error[0] ? g_shared->namespace_error : "not tried");
+    }
 
     int refused = 0;
     for (Group group = 0; group < GROUP_COUNT; group++) {
@@ -929,13 +1542,30 @@ static int supervise(void) {
         if (group == GROUP_SYSTEM_FILES && !policy->trace_all && shown > 3) printf("  ... and %d more (--trace-all lists them)\n", shown - 3);
     }
     if (g_events_dropped) printf("  (%zu more events not kept)\n", g_events_dropped);
+    if (g_device_count) {
+        printf("\ndevice input and output (totals; how much the device really took or gave isn't seen):\n");
+        for (size_t i = 0; i < g_device_count; i++) {
+            const DeviceTotal *total = &g_devices[i];
+            char line[400];
+            size_t used = 0;
+            #define ADD_PART(...) do { if (used < sizeof(line)) used += (size_t)snprintf(line + used, sizeof(line) - used, __VA_ARGS__); } while (0)
+            if (total->writes) ADD_PART("%s%llu write%s (%llu bytes)", used ? ", " : "", (unsigned long long)total->writes, total->writes == 1 ? "" : "s", (unsigned long long)total->write_bytes);
+            if (total->reads)  ADD_PART("%s%llu read%s (asked for up to %llu bytes)", used ? ", " : "", (unsigned long long)total->reads, total->reads == 1 ? "" : "s", (unsigned long long)total->read_bytes);
+            if (total->ioctls) ADD_PART("%s%llu ioctl%s", used ? ", " : "", (unsigned long long)total->ioctls, total->ioctls == 1 ? "" : "s");
+            if (total->maps)   ADD_PART("%s%llu memory map%s", used ? ", " : "", (unsigned long long)total->maps, total->maps == 1 ? "" : "s");
+            #undef ADD_PART
+            printf("  %s: %s\n", total->name, used ? line : "opened only");
+        }
+    }
 
-    nftw(g_plan.scratch, list_entry, 16, FTW_PHYS);
+    if (g_plan.scratch_fd >= 0) walk_folder(g_plan.scratch_fd, "", 0, list_entry);
     if (g_scratch_count) {
         printf("\nscratch folder %s:\n", g_plan.scratch);
         for (size_t i = 0; i < g_scratch_count; i++) printf("  %s\n", g_scratch_listing[i]);
         if (g_scratch_more) printf("  ... and %zu more\n", g_scratch_more);
     }
+    if (g_plan.scratch_fd >= 0) close(g_plan.scratch_fd);   /* an in-memory scratch folder goes with it */
+    g_plan.scratch_fd = -1;
     if (policy->keep_scratch) printf("\nkept the scratch folder: %s\n", g_plan.scratch);
     else nftw(g_plan.scratch, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
 
@@ -950,8 +1580,14 @@ static int supervise(void) {
 }
 
 static bool make_scratch(void) {
-    snprintf(g_plan.scratch, sizeof(g_plan.scratch), "/tmp/edit_sandbox.XXXXXX");
+    const char *folder = getenv("TMPDIR");   /* Termux has no /tmp */
+    if (!folder || folder[0] != '/') folder = "/tmp";
+    char real[PATH_MAX];
+    if (!realpath(folder, real)) { system_error(folder); return false; }
+    if (strlen(real) > sizeof(g_plan.scratch) - 32) { fprintf(stderr, "%s: %s: path too long\n", program_name, real); return false; }
+    snprintf(g_plan.scratch, sizeof(g_plan.scratch), "%.4000s/edit_sandbox.XXXXXX", real);
     if (!mkdtemp(g_plan.scratch)) { system_error("mkdtemp"); return false; }
+    g_plan.scratch_fd = -1;
     return true;
 }
 
@@ -962,8 +1598,9 @@ static void print_plan(const char *what) {
     for (size_t i = 0; i < policy->read_count; i++) fprintf(stderr, ", %s", policy->read_paths[i]);
     fprintf(stderr, "\n  may write: its scratch folder");
     for (size_t i = 0; i < policy->write_count; i++) fprintf(stderr, ", %s", policy->write_paths[i]);
-    fprintf(stderr, "\n  network: %s; time: %d s; memory: %d MB%s\n\n", policy->network ? "on" : "off",
-            policy->time_limit, policy->memory_limit, policy->trace_all ? "; tracing every system call" : "");
+    fprintf(stderr, "\n  network: %s; time: %d s; memory: %d MB; disk: %d MB%s%s\n\n", policy->network ? "IPv4 and IPv6" : "off",
+            policy->time_limit, policy->memory_limit, policy->disk_limit, policy->trace_all ? "; tracing every system call" : "",
+            policy->ask ? "; asking you before anything outside its scratch folder" : "");
 }
 
 int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const char *code_path) {
@@ -1002,6 +1639,7 @@ int run_machine_code(const SandboxPolicy *policy, const char *code_path, long of
     }
     close(fd);
     if (mprotect(code, mapped, PROT_READ | PROT_EXEC) < 0) { system_error("mprotect"); return 3; }
+    __builtin___clear_cache((char *)code, (char *)code + length);   /* ARM64: the instruction cache must see the new bytes */
     g_plan.code = code;
     g_plan.code_length = (size_t)length;
 

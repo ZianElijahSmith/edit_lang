@@ -1,13 +1,13 @@
-/* edit_sandbox: load edit code (or raw x86-64 machine code) and find out what it does
+/* edit_sandbox: load edit code (or raw x86-64 or ARM64 machine code) and find out what it does
  * before you trust it. A separate program that ships with edit_lang, the way pip
  * ships with Python.
  *
  *   check  reads the code without running it (edit's own parser) and lists every call
  *          that reaches outside: files, devices, system calls, network, raw memory
  *          stores, code patching.
- *   run    runs it in a child process the kernel locks down (Landlock for files and
- *          the network, seccomp for system calls, resource limits, a time limit), and
- *          reports what it tried to do.
+ *   run    runs it in a child process the kernel locks down (namespaces, Landlock for files
+ *          and the network, seccomp for system calls, resource limits, a time limit), and
+ *          reports what it tried to do; --ask asks you before anything reaches outside.
  *   bytes  the same for raw machine code: bytes cut from a firmware image or a binary. */
 #ifndef EDIT_SANDBOX_H
 #define EDIT_SANDBOX_H
@@ -24,6 +24,17 @@ void system_error(const char *what);
 
 #define SANDBOX_MAX_PATHS 32
 
+/* The machine it runs on: bytes mode runs machine code for this one. */
+#if defined(__x86_64__)
+#define SANDBOX_MACHINE         "x86-64"
+#define SANDBOX_RESULT_REGISTER "rax"
+#elif defined(__aarch64__)
+#define SANDBOX_MACHINE         "ARM64"
+#define SANDBOX_RESULT_REGISTER "x0"
+#else
+#error "edit_sandbox runs on x86-64 and ARM64 Linux"
+#endif
+
 typedef struct {
     const char *read_paths[SANDBOX_MAX_PATHS];   /* --read PATH: may read (and run) */
     size_t      read_count;
@@ -32,6 +43,7 @@ typedef struct {
     bool        network;        /* --network: TCP and other sockets allowed */
     bool        trace_all;      /* --trace-all: report every system call */
     bool        keep_scratch;   /* --keep: don't delete the scratch folder */
+    bool        ask;            /* --ask: ask before anything that reaches outside its scratch folder */
     int         time_limit;     /* --time SECONDS (wall clock; CPU time is limited too) */
     int         memory_limit;   /* --memory MEGABYTES (address space) */
     int         disk_limit;     /* --disk MEGABYTES (what its scratch folder may use) */
@@ -40,6 +52,7 @@ typedef struct {
 /* system_call_names.c */
 const char *system_call_name(long number);
 long        system_call_number(const char *name);
+long        system_call_count(void);   /* numbers at or past this are newer than the table: refused (ENOSYS) */
 
 /* check.c: 0 = nothing reaches outside, 1 = something does, 2 = can't read or parse */
 int check_file(const char *path);

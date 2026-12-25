@@ -1,4 +1,4 @@
-CC := gcc
+CC ?= cc
 CFLAGS := -std=c11 -Wall -Wextra -Werror -O1 -g -D_GNU_SOURCE
 SOURCES := src/main.c src/check.c src/run.c src/system_call_names.c
 # check reads edit code with edit's own parser

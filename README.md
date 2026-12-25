@@ -28,7 +28,7 @@ That makes Edit_lang a good fit for:
 
 - **Learning and experimenting with machine code:** See how each line compiles (`inspect_asm`, `inspect_hex`, `inspect_binary`), patch instructions by hand (`patch_hex`, `patch_bit`), and explore self-modifying code, hot-patching and JIT techniques.
 
-- **Looking at code you don't trust yet:** `edit_sandbox` (below) reads Edit_lang code without running it, or runs Edit_lang code or raw x86-64 machine code (for example, bytes cut out of a firmware image) inside a kernel-enforced sandbox and reports everything it tried to do.
+- **Looking at code you don't trust yet:** `edit_sandbox` (below) reads Edit_lang code without running it, or runs Edit_lang code or raw machine code (for example, bytes cut out of a firmware image) inside a kernel-enforced sandbox and reports everything it tried to do.
 
 Limits to know about:
 - Edit runs on Linux on x86-64 and ARM64. 
@@ -64,7 +64,7 @@ The same `make` builds an ARM64 `edit_lang` on an ARM64 machine: the Makefile pi
 - **Division by zero** stops with the same error as on x86-64 (ARM's divide instruction would quietly answer 0).
 
 - **System call numbers are the machine's own:** `getpid` is `39` on x86-64 and `172` on ARM64.
-- `edit_sandbox` is x86-64 only for now; `make` skips it on ARM64.
+- `edit_sandbox` is built on ARM64 too (a 64-bit Raspberry Pi OS, Android in Termux), but so far it's only been tested on x86-64.
 
 ## Raw 64-bit words only
 
@@ -186,20 +186,46 @@ What each new builtin does:
 ```
 edit_sandbox check FILE.edit            # read it without running it: every call that reaches outside, by line
 edit_sandbox run [options] FILE.edit    # run it locked down, then report what it tried
-edit_sandbox bytes [options] FILE       # the same for raw x86-64 machine code (--offset / --length cut it from a bigger file)
+edit_sandbox bytes [options] FILE       # the same for raw machine code for this machine, x86-64 or ARM64 (--offset / --length cut it from a bigger file)
 ```
 
-By default the code may read only itself, `edit_lang` and the system libraries, may write only a scratch folder (256 MB, at most 10,000 files), has no network, and gets 10 seconds and 1 GB of memory. `--read PATH`, `--write PATH` (a file, a folder, or a device such as `/dev/ttyUSB0`), `--network` (IPv4 and IPv6 only: never local sockets such as D-Bus or ssh-agent, which act for you outside the sandbox), `--time`, `--memory`, `--disk` widen that; `--trace-all` reports every system call. It can never start programs or processes, or change other processes (signals, resource limits, priorities). The kernel enforces it (Landlock for files, TCP and signals; seccomp for system calls); the report lists what was refused:
+By default the code may read only itself, `edit_lang` and the system libraries, may write only a scratch folder (256 MB, at most 10,000 files), has no network, and gets 10 seconds and 1 GB of memory. `--read PATH`, `--write PATH` (a file, a folder, or a device such as `/dev/ttyUSB0`), `--network` (IPv4 and IPv6 only: never local sockets such as D-Bus or ssh-agent, which act for you outside the sandbox), `--time`, `--memory`, `--disk` widen that; `--trace-all` reports every system call. It can never start programs or processes, change other processes (signals, resource limits, priorities), or change the mode, owner, times or extended attributes of anything outside its scratch folder. The kernel enforces it:
+
+- **namespaces**, where the system lets a user make them: its own empty network, its own System V shared memory, and its scratch folder in memory, so it can't see or reach those of your other programs;
+- **Landlock** for files, TCP and signals;
+- **seccomp** for system calls: the watched ones wait for melbox, which checks every path itself (walking links the way the kernel will) before it lets them go on.
+
+The report says which of these it got (`fences:`), and lists what was refused:
 
 ```
 files:
-  open read: /home/me/.ssh/id_ed25519  (outside what it may touch: refused by the kernel)
+  open read: /home/me/.ssh/id_ed25519  (outside what it may touch: refused)
 processes and signals:
   run the program /bin/sh  (refused)
 verdict:  tried to reach outside the sandbox (2 refused or blocked)
 ```
 
-Exit status: 0 stayed inside and finished, 1 tried to reach outside, 2 crashed / failed / ran out of time, 3 couldn't set up the sandbox. Needs Linux 5.13+ with Landlock enabled.
+Exit status: 0 stayed inside and finished, 1 tried to reach outside, 2 crashed / failed / ran out of time, 3 couldn't set up the sandbox. Without Landlock (Android, older kernels) or namespaces it still runs, with melbox's own checks, and the `fences:` line says what's missing.
+
+**Hardware.** Give it a device with `--read` or `--write`, and melbox logs everything that goes to and from it: each write with its first bytes in hex, each read, each memory map, and each `ioctl` by name (serial ports, USB, HID, I2C, SPI, GPIO; an unknown one is taken apart into its type, number and size). `TIOCSTI` (typing into a terminal) is always refused:
+
+```
+devices:
+  open read and write: /dev/ttyUSB0
+  ioctl TCSETS (change the terminal or serial settings) on /dev/ttyUSB0
+  write 5 bytes to /dev/ttyUSB0: 68 65 6c 6c 6f
+device input and output (totals; how much the device really took or gave isn't seen):
+  /dev/ttyUSB0: 1 write (5 bytes), 1 ioctl
+```
+
+**`--ask`** stops before anything that reaches outside its scratch folder (opening your files or devices, each write to a device, each `ioctl`, each connection) and asks you first; the time limit waits while you decide:
+
+```
+melbox: the code wants to write 5 bytes to /dev/ttyUSB0: 68 65 6c 6c 6f
+  allow it? [y]es, [n]o, [a]lways, ne[v]er, [s]top the code:
+```
+
+"Always" and "never" remember the kind of call and the device or file, so `a` on a write lets every later write to that device through. Answers can come from a pipe too (`printf 'y\nn\n' | melbox run --ask ...`); when they run out, the answer is no.
 
 ## Errors and crash recovery
 
