@@ -72,6 +72,19 @@ I want Edit to run on the device itself, not only on my laptop talking to it. A 
 
 The sandbox has a second name: **melbox**, after Mel Kaye. `make` builds `sandbox/melbox` as a link to `edit_sandbox`; started as `melbox`, it uses that name in its messages, its report (`--- melbox report ---`) and its hints. Started as `edit_sandbox`, nothing changes. Sandbox tests: 47.
 
+## 2026-12-25: melbox on a real phone, and build_android.sh
+
+melbox ran on my phone (Samsung SM-S166V, Android 16, kernel 5.15, Termux). As expected, Android gives it no Landlock and no namespaces, so it runs on its own path checks, and those held: the code ran, and reading a Termux file it wasn't given was refused. Getting there took four fixes:
+
+- **edit_lang crashed at start inside melbox:** Android's program loader reserves gigabytes of address space for its CFI shadow, and melbox limited the address space to 1 GB. On Android melbox limits the memory a program writes instead (`RLIMIT_DATA`).
+- **melbox then stalled forever:** it waited for the seccomp listener to say "nobody left", which Android's kernel seems to say only once the child is collected, and melbox collected it only after waiting. Now it asks directly whether the child has ended. This one was a real bug on any kernel like that.
+- **Android's loader and memory allocator read a few system places at start** (`/odm/lib64`, `/product/lib64`, two `/sys/kernel/mm` settings): those are system reads now, not "outside", and not devices for the device log either.
+- **Android's own app filter is stricter for two things:** it kills the program (`SIGSYS`) for System V shared memory and for calls newer than melbox's tables, where melbox would only refuse. The report now says `SIGSYS` and names Android's filter; the tests expect that on Android.
+
+Example 06's test now finds the file by the size the example prints, since Termux seems to send other programs' `/bin/...` to its own folder while edit's `open` goes straight to the kernel.
+
+`build_android.sh` builds, tests and installs edit_lang and melbox in Termux: it checks it's on Android, on ARM64, and not in Download (Android won't run programs from there), installs `clang` and `make` if they're missing, and puts both programs on the PATH. On the phone: it built, edit passed 45 (06 skipped), melbox 82 of 85, and the last 3 (the `--ask` tests, thrown off by those `/sys` reads) are fixed here, waiting for the next phone run.
+
 ## 2026-12-25: melbox gets --ask, a device log, namespaces and ARM64
 
 Two more holes, found while building this round (the report said "refused by the kernel" for the first one, and it wasn't):

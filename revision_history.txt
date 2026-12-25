@@ -155,10 +155,9 @@ four new features
   [s]top. The time limit waits while you decide. Answers can come from a pipe; when
   they run out, the answer is no.
 - ARM64 melbox: a system call table for ARM64, ARM64 crash reports, and machine-code
-  tests for both machines. It builds for ARM64 Linux and Android, but it hasn't run
-  on a real ARM64 device yet. Without Landlock or namespaces (as on Android) it
-  falls back to its own path checks; MELBOX_PRETEND_NO_LANDLOCK=1 and
-  MELBOX_PRETEND_NO_NAMESPACES=1 test that fallback on a laptop.
+  tests for both machines. Without Landlock or namespaces (as on Android) it falls back
+  to its own path checks; MELBOX_PRETEND_NO_LANDLOCK=1 and MELBOX_PRETEND_NO_NAMESPACES=1
+  test that fallback on a laptop. (First run on a real phone: see below.)
 
 still not covered
 - stat can tell whether a file outside exists and how big it is (it can't read it).
@@ -167,3 +166,32 @@ still not covered
 
 tests now
 - edit: 46. melbox: 87 (86 without namespaces), also under AddressSanitizer.
+
+
+2026-12-25: melbox on a real phone, and build_android.sh  [not committed yet]
+------------------------------------------------------------------------------
+
+melbox ran on an Android phone (Samsung SM-S166V, Android 16, Termux). Android gives it
+no Landlock and no namespaces, so it relies on its own path checks, and they held.
+
+fixed 4 bugs
+- edit_lang crashed at start inside melbox on Android: its loader reserves gigabytes of
+  address space, and melbox limited the address space. It limits written memory there now.
+- melbox stalled forever on Android's kernel, waiting for a "nobody left" signal that
+  comes only after the child is collected. It now asks whether the child has ended.
+- Android's loader reads a few system places at start (/odm/lib64, /product/lib64, two
+  /sys/kernel/mm settings): those count as system reads now, not "outside" or devices.
+- The report said "a system call for another architecture" and "Unknown signal 31" when
+  Android's own app filter killed a program; it now says SIGSYS and names Android's filter.
+
+one new feature
+- build_android.sh: builds, tests and installs edit_lang and melbox in Termux. It checks
+  it's on Android, on ARM64, and not in Download; installs clang and make if missing;
+  --no-tests and --no-path. On the phone: built, edit 45 passed (example 06 skipped),
+  melbox 82 of 85; the last 3 are fixed on the laptop, waiting for the next phone run.
+
+tests
+- Example 06 finds the file by the size the example prints (Termux sends other programs'
+  /bin/... to its own folder).
+- On Android, the tests expect Android's stricter answer (SIGSYS) for System V shared
+  memory and for calls newer than melbox's tables.

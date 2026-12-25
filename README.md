@@ -57,14 +57,14 @@ The same `make` builds an ARM64 `edit_lang` on an ARM64 machine: the Makefile pi
 
 - **Raspberry Pi:** needs the 64-bit Raspberry Pi OS (`uname -m` says `aarch64`; the 32-bit one says `armv7l`, and `make` says so). `sudo apt install gcc make`, then `make && make test`.
 
-- **Android phone, no root:** install Termux, then `pkg install clang make` and `make && make test`. Without root, Edit_lang still runs, rewrites itself and reads its own files; it can't open hardware device files, and Android's app filter refuses some system calls.
+- **Android phone, no root:** install Termux, put the `edit_lang` folder in Termux's home (`pkg install git`, then `git clone https://github.com/ZianElijahSmith/edit_lang ~/edit_lang`), and run `bash build_android.sh` in it. It installs `clang` and `make` if they're missing, builds `edit_lang` and `melbox`, runs both test suites, and puts both on the PATH (`--no-tests` skips the tests, `--no-path` leaves the PATH alone). By hand it's `pkg install clang make`, then `make && make test`. Without root, Edit_lang still runs, rewrites itself and reads its own files; it can't open hardware device files, and Android's app filter refuses some system calls.
 
 - **Numbers live in a pool:** every ARM64 instruction is 4 bytes, so a 64-bit number doesn't fit inside one. Each function keeps its numbers in 8-byte slots after its code and loads each with one instruction (`ldr x0, =10`). The bytes are still the numbers: `10` is `0a 00 00 00 00 00 00 00` in the code, `@attributes` live in those slots, and `04_mel_patch_arm64.edit` patches one.
 
 - **Division by zero** stops with the same error as on x86-64 (ARM's divide instruction would quietly answer 0).
 
 - **System call numbers are the machine's own:** `getpid` is `39` on x86-64 and `172` on ARM64.
-- `edit_sandbox` is built on ARM64 too (a 64-bit Raspberry Pi OS, Android in Termux), but so far it's only been tested on x86-64.
+- `edit_sandbox` (melbox) is built on ARM64 too, and runs on an Android phone in Termux. Android gives it no Landlock and no namespaces, so there it relies on its own path checks (the `fences:` line says so), and Android's own app filter kills a program for some calls melbox would only refuse (System V shared memory, calls newer than its tables).
 
 ## Raw 64-bit words only
 

@@ -213,12 +213,15 @@ assert_eq "source shows >>>" $'def top(x) do\n  (x >>> 60)\nend' "$(code $'def t
 assert_eq "bits(value, start, count)" $'188\n0xf\n0' "$(code $'print(bits(0xabcd, 4, 8))\nprint_hex(bits(-1, 60, 4))\nprint(bits(5, 64, 1))')"
 assert_eq "hex_dump" $'00000000: 6865 6c6c 6f2c 0a01 ff11 2233 4455 6677  hello,....\"3DUfw\n00000010: 2121                                     !!' \
   "$(code $'m = allocate(18)\nstore_word(m, 0x010a2c6f6c6c6568)\nstore_word(m + 8, 0x77665544332211ff)\nstore_16(m + 16, 0x2121)\nhex_dump(m, 18)')"
-# example 06 reads /bin/ls, or edit_lang itself where apps can't read /bin/ls (Android): compare with readelf
+# example 06 reads /bin/ls, or edit_lang itself where it can't (Android). It prints the size of the file it
+# read; compare with readelf on the file of that size (Termux may send readelf's /bin/... somewhere else).
+got=$(run 06_elf_header.edit)
+size=$(sed -n 's/^size in bytes *//p' <<< "$got")
 LS=
-if command -v readelf >/dev/null 2>&1; then
-  if readelf -h /bin/ls >/dev/null 2>&1; then LS=/bin/ls
-  elif readelf -h "$BIN" >/dev/null 2>&1; then LS=$BIN
-  fi
+if command -v readelf >/dev/null 2>&1 && [ -n "$size" ]; then
+  for candidate in /bin/ls /system/bin/ls "$BIN"; do
+    if [ "$(stat -L -c %s "$candidate" 2>/dev/null)" = "$size" ] && readelf -h "$candidate" >/dev/null 2>&1; then LS=$candidate; break; fi
+  done
 fi
 want_entry=; want_count=
 if [ -n "$LS" ]; then
@@ -226,11 +229,11 @@ if [ -n "$LS" ]; then
   want_count=$(readelf -h "$LS" 2>/dev/null | sed -n 's/.*Number of section headers: *//p')
 fi
 if [ -n "$want_entry" ] && [ -n "$want_count" ]; then
-  got=$(run 06_elf_header.edit)
   assert_eq "example 06 (ELF header) agrees with readelf" "$want_entry $want_count" \
     "$(sed -n 's/^entry point *//p' <<< "$got") $(sed -n 's/^section header count *//p' <<< "$got")"
 else
-  echo "SKIP example 06 (no readelf, or nothing it can read to compare with)"
+  echo "SKIP example 06 (no readelf, or no file of the size it read, $size bytes:" \
+       "$(for candidate in /bin/ls /system/bin/ls "$BIN"; do printf '%s %s; ' "$candidate" "$(stat -L -c %s "$candidate" 2>&1)"; done))"
 fi
 
 echo

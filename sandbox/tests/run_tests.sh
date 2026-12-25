@@ -116,7 +116,11 @@ if [ "$MACHINE" = x86_64 ]; then
     has "run: x32 system calls fail" "-38" "$(run "$f")"
 fi
 f=$(edit_file newer 'print(system_call(470, 0, 0, 0, 0, 0))')
-has "run: system calls newer than its table fail" "-38" "$(run "$f")"
+if [ -e /system/bin/linker64 ]; then   # Android: its own app filter kills the program instead (the stricter answer wins)
+    has "run: system calls newer than its table fail (Android kills it)" "killed by SIGSYS" "$(run "$f")"
+else
+    has "run: system calls newer than its table fail" "-38" "$(run "$f")"
+fi
 
 # limits and output
 f=$(edit_file forever 'while true do
@@ -237,7 +241,11 @@ if [ -z "${MELBOX_PRETEND_NO_NAMESPACES:-}" ] && unshare -U -n -i -m true 2>/dev
     rm -rf "$(sed -n 's/^kept the scratch folder: //p' <<< "$out")"
 else
     has "no namespaces here: said so" "no namespaces" "$out"
-    has "no namespaces: System V shared memory is refused" "shared with your other programs: refused" "$out"
+    if [ -e /system/bin/linker64 ]; then   # Android refuses System V IPC itself, more strictly: it kills the program
+        has "no namespaces: System V shared memory is refused (Android kills it)" "killed by SIGSYS" "$out"
+    else
+        has "no namespaces: System V shared memory is refused" "shared with your other programs: refused" "$out"
+    fi
 fi
 
 # devices: a pseudo-terminal stands in for a serial port

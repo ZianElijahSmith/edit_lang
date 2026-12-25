@@ -297,7 +297,10 @@ static bool add_rule(int ruleset, const char *path, uint64_t rights, uint64_t ha
 /* Android: the C library and its linker live in /apex and /system; Termux's libraries in its prefix;
  * bionic reads the system properties from /dev/__properties__. */
 static const char *const SYSTEM_READ_PATHS[] = {
-    "/system", "/apex", "/vendor", "/linkerconfig", "/dev/__properties__", "/data/data/com.termux/files/usr/lib",
+    "/system", "/system_ext", "/apex", "/vendor", "/odm", "/product", "/linkerconfig", "/dev/__properties__",
+    "/data/data/com.termux/files/usr/lib",
+    /* read at start by the loader and the memory allocator */
+    "/sys/kernel/mm/pgsize_migration", "/sys/kernel/mm/transparent_hugepage",
 };
 #else
 static const char *const SYSTEM_READ_PATHS[] = { "/usr", "/lib", "/lib64", "/etc/ld.so.cache" };
@@ -464,7 +467,13 @@ static void child_main(int output_pipe, int error_pipe) {
     if (chdir(g_plan.scratch) < 0) setup_failed("chdir %s: %s", g_plan.scratch, strerror(errno));
 
     set_limit(RLIMIT_CPU, (rlim_t)policy->time_limit + 1);   /* a backstop: the wall-clock timer normally stops it first */
+#if defined(__ANDROID__)
+    /* Android's program loader reserves gigabytes of address space at start (its CFI shadow), so
+     * a limit on the address space stops every program there: limit the memory it writes instead. */
+    set_limit(RLIMIT_DATA, (rlim_t)policy->memory_limit * 1024 * 1024);
+#else
     set_limit(RLIMIT_AS, (rlim_t)policy->memory_limit * 1024 * 1024);
+#endif
     set_limit(RLIMIT_FSIZE, (rlim_t)(policy->disk_limit < 64 ? policy->disk_limit : 64) * 1024 * 1024);
     set_limit(RLIMIT_CORE, 0);
     set_limit(RLIMIT_NOFILE, 64);
@@ -821,6 +830,7 @@ static bool child_device(pid_t pid, int fd, char *name, size_t size) {
     snprintf(link, sizeof(link), "/proc/%d/fd/%d", pid, fd);
     ssize_t length = readlink(link, name, size - 1);
     name[length < 0 ? 0 : length] = '\0';
+    if (is_system_file(name)) return false;   /* Android's loader reads two /sys/kernel/mm settings at start */
     if (strncmp(name, "/sys/", 5) == 0 || strncmp(name, "anon_inode:gpio", 15) == 0) return true;
     struct stat information;
     if (stat(link, &information) < 0 || !(S_ISCHR(information.st_mode) || S_ISBLK(information.st_mode))) return false;
@@ -1419,12 +1429,32 @@ static int supervise(void) {
     if (!notice || !response) { fprintf(stderr, "%s: out of memory\n", program_name); kill(child, SIGKILL); return 3; }
 
     double deadline = started + policy->time_limit;
-    bool timed_out = false;
+    bool timed_out = false, child_gone = false;
+    double gone_at = 0;
     double next_measure = started;
     int output_fd = output[0], error_fd = errors[0];
     while (listener >= 0 || output_fd >= 0 || error_fd >= 0) {
         g_output_fd = output_fd;
         g_error_fd = error_fd;
+        /* Has the child ended? Asked directly (WNOWAIT keeps it for wait4 below): on some kernels
+         * (Android's 5.15) the listener only says "nobody left" once the child is collected. */
+        if (!child_gone) {
+            siginfo_t ended;
+            memset(&ended, 0, sizeof(ended));
+            if (waitid(P_PID, (id_t)child, &ended, WEXITED | WNOHANG | WNOWAIT) == 0 && ended.si_pid == child) {
+                child_gone = true;
+                gone_at = seconds_now();
+            }
+        }
+        if (child_gone) {
+            if (listener >= 0) { close(listener); listener = -1; }   /* nothing can ask anymore */
+            if (seconds_now() - gone_at > 2.0) {   /* its output is all read by now */
+                if (output_fd >= 0) { close(output_fd); output_fd = -1; }
+                if (error_fd >= 0) { close(error_fd); error_fd = -1; }
+                break;
+            }
+            if (output_fd < 0 && error_fd < 0) break;
+        }
         struct pollfd watch[3];
         int watch_count = 0, listener_slot = -1, output_slot = -1, error_slot = -1;
         if (listener >= 0)  { listener_slot = watch_count; watch[watch_count++] = (struct pollfd){ listener, POLLIN, 0 }; }
@@ -1509,8 +1539,13 @@ static int supervise(void) {
         }
     } else if (WIFSIGNALED(status)) {
         int signal_number = WTERMSIG(status);
-        printf("killed by %s%s\n", strsignal(signal_number), signal_number == SIGXCPU ? " (the CPU time limit)" :
-               signal_number == SIGSYS ? " (a system call for another architecture)" : "");
+#if defined(__ANDROID__)
+        const char *bad_call = " (a system call Android's own app filter refuses, or one for another machine)";
+#else
+        const char *bad_call = " (a system call for another machine)";
+#endif
+        printf("killed by %s%s\n", signal_number == SIGSYS ? "SIGSYS" : strsignal(signal_number),
+               signal_number == SIGXCPU ? " (the CPU time limit)" : signal_number == SIGSYS ? bad_call : "");
         failed = true;
     }
     printf("time:     %.3f s, peak memory %.1f MB\n", elapsed, (double)usage.ru_maxrss / 1024.0);
