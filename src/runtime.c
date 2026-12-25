@@ -224,6 +224,8 @@ static bool describe_from_stack_scan(Runtime *rt, char *buffer, size_t size) {
     return false;
 }
 
+static int count_defined(Runtime *rt, const char *name);
+
 static CodeCell *cell_at_address(Runtime *rt, uintptr_t address) {
     for (int i = 0; i < rt->cell_count; i++) {
         CodeCell *cell = rt->cells[i];
@@ -272,8 +274,10 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
     }
     char hint[320] = "";
     if (fault_cell && fault_cell->history_count > 0) {
-        snprintf(hint, sizeof(hint), " (hint: revert(:%s) or :revert %s goes back to the previous version)",
-                 fault_cell->name, fault_cell->name);
+        char who[EDIT_MAX_NAME + 16];
+        if (count_defined(rt, fault_cell->name) > 1) snprintf(who, sizeof(who), "%s/%d", fault_cell->name, fault_cell->arity);
+        else snprintf(who, sizeof(who), "%s", fault_cell->name);
+        snprintf(hint, sizeof(hint), " (hint: revert(:%s) or :revert %s goes back to the previous version)", who, who);
     }
 
     if ((g_crash_signal == SIGSEGV || g_crash_signal == SIGBUS) &&
@@ -480,7 +484,7 @@ CodeCell *rt_find_cell(Runtime *rt, const char *name, int arity) {
     return NULL;
 }
 
-/* For builtins that take just :name: the first defined function with that name. */
+/* Whether any function has this name, whatever its arity (the first defined one, if several do). */
 CodeCell *rt_find_cell_by_name(Runtime *rt, const char *name) {
     CodeCell *fallback = NULL;
     for (int i = 0; i < rt->cell_count; i++) {
@@ -489,6 +493,50 @@ CodeCell *rt_find_cell_by_name(Runtime *rt, const char *name) {
         if (!fallback) fallback = rt->cells[i];
     }
     return fallback;
+}
+
+static int count_defined(Runtime *rt, const char *name) {
+    int count = 0;
+    for (int i = 0; i < rt->cell_count; i++) {
+        if (rt->cells[i]->ast && strcmp(rt->cells[i]->name, name) == 0) count++;
+    }
+    return count;
+}
+
+/* The function a builtin's :name means. :f/2 is exactly f/2. A plain :f works while only one f is
+ * defined; with f/1 and f/2 both there it's an error, never a guess. */
+CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, char *error, size_t error_size) {
+    if (ambiguous_out) *ambiguous_out = false;
+    if (!name) { snprintf(error, error_size, "unknown function :?"); return NULL; }
+
+    const char *slash = strrchr(name, '/');
+    if (slash && slash[1] >= '0' && slash[1] <= '9' && slash[2] == '\0' && slash - name < EDIT_MAX_NAME) {
+        char base[EDIT_MAX_NAME];
+        snprintf(base, sizeof(base), "%.*s", (int)(slash - name), name);
+        CodeCell *exact = rt_find_cell(rt, base, slash[1] - '0');
+        if (exact && exact->ast) return exact;
+        snprintf(error, error_size, "unknown function :%s", name);
+        return NULL;
+    }
+
+    if (count_defined(rt, name) > 1) {
+        if (ambiguous_out) *ambiguous_out = true;
+        char choices[160] = "";
+        size_t used = 0;
+        for (int i = 0; i < rt->cell_count; i++) {
+            CodeCell *cell = rt->cells[i];
+            if (!cell->ast || strcmp(cell->name, name) != 0) continue;
+            int written = snprintf(choices + used, sizeof(choices) - used, "%s:%s/%d", used ? ", " : "", cell->name, cell->arity);
+            if (written < 0 || (size_t)written >= sizeof(choices) - used) break;
+            used += (size_t)written;
+        }
+        snprintf(error, error_size, "more than one function is named %s: say which one (%s)", name, choices);
+        return NULL;
+    }
+    CodeCell *cell = rt_find_cell_by_name(rt, name);
+    if (cell && cell->ast) return cell;
+    snprintf(error, error_size, "unknown function :%s", name);
+    return NULL;
 }
 
 CodeCell *rt_get_or_create_cell(Runtime *rt, const char *name, int arity) {
@@ -641,8 +689,8 @@ bool rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_siz
 /* Revert recompiles the previous version's source, so @attributes and raw
  * patches never leave stale bytes behind. */
 bool rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_size) {
-    CodeCell *cell = rt_find_cell_by_name(rt, name);
-    if (!cell || !cell->ast) { snprintf(error, error_size, "unknown function :%s", name); return false; }
+    CodeCell *cell = rt_resolve_cell(rt, name, NULL, error, error_size);
+    if (!cell) return false;
     if (cell->history_count == 0) { snprintf(error, error_size, "%s/%d has no previous version to revert to", cell->name, cell->arity); return false; }
 
     CodeVersion target = cell->history[cell->history_count - 1];
@@ -662,8 +710,9 @@ bool rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_siz
 }
 
 void rt_print_history(Runtime *rt, const char *name) {
-    CodeCell *cell = rt_find_cell_by_name(rt, name);
-    if (!cell || !cell->ast) { fprintf(stderr, "edit: unknown function :%s\n", name); return; }
+    char why[320];
+    CodeCell *cell = rt_resolve_cell(rt, name, NULL, why, sizeof(why));
+    if (!cell) { fprintf(stderr, "edit: %s\n", why); return; }
     for (size_t i = 0; i < cell->history_count; i++) {
         printf("=== %s/%d v%llu (%zu bytes @ %p) [previous] ===\n",
                cell->name, cell->arity, (unsigned long long)cell->history[i].version,
@@ -1133,11 +1182,20 @@ int64_t rt_builtin_tcp_close(int64_t fd) {
 }
 
 static CodeCell *need_cell(Runtime *rt, const char *name, bool need_code) {
-    CodeCell *cell = name ? rt_find_cell_by_name(rt, name) : NULL;
-    if (!cell || !cell->ast || (need_code && !cell->code)) {
-        fprintf(stderr, "edit: unknown function :%s\n", name ? name : "?");
-        return NULL;
-    }
+    char why[320];
+    CodeCell *cell = rt_resolve_cell(rt, name, NULL, why, sizeof(why));
+    if (!cell) { fprintf(stderr, "edit: %s\n", why); return NULL; }
+    if (need_code && !cell->code) { fprintf(stderr, "edit: unknown function :%s\n", name); return NULL; }
+    return cell;
+}
+
+/* For builtins that answer 0, -1 or "" when there's no such function: only a name that could
+ * mean several functions gets a message. */
+static CodeCell *look_up_cell(Runtime *rt, const char *name) {
+    char why[320];
+    bool ambiguous = false;
+    CodeCell *cell = rt_resolve_cell(rt, name, &ambiguous, why, sizeof(why));
+    if (ambiguous) fprintf(stderr, "edit: %s\n", why);
     return cell;
 }
 
@@ -1223,7 +1281,7 @@ int64_t rt_builtin_inspect_all(Runtime *rt, const char *name) {
 }
 
 int64_t rt_builtin_source(Runtime *rt, const char *name) {
-    CodeCell *cell = name ? rt_find_cell_by_name(rt, name) : NULL;
+    CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->ast) return (int64_t)(uintptr_t)copy_string("");
     return (int64_t)(uintptr_t)syntax_fndef_to_string(rt->syntax, cell->ast);
 }
@@ -1282,39 +1340,39 @@ int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var,
 }
 
 int64_t rt_builtin_versions(Runtime *rt, const char *name) {
-    CodeCell *cell = name ? rt_find_cell_by_name(rt, name) : NULL;
+    CodeCell *cell = look_up_cell(rt, name);
     if (!cell) return 0;
     return (int64_t)(cell->history_count + (cell->code ? 1 : 0));
 }
 
 int64_t rt_builtin_revert(Runtime *rt, const char *name) {
-    char error[256];
+    char error[320];
     if (!rt_revert_cell(rt, name, error, sizeof(error))) {
         fprintf(stderr, "edit: revert: %s\n", error);
         return 0;
     }
-    CodeCell *cell = rt_find_cell_by_name(rt, name);
+    CodeCell *cell = look_up_cell(rt, name);
     return cell ? (int64_t)cell->version : 0;
 }
 
 int64_t rt_builtin_code_length(Runtime *rt, const char *name) {
-    CodeCell *cell = name ? rt_find_cell_by_name(rt, name) : NULL;
+    CodeCell *cell = look_up_cell(rt, name);
     return (cell && cell->code) ? (int64_t)cell->code_length : -1;
 }
 
 int64_t rt_builtin_code_address(Runtime *rt, const char *name) {
-    CodeCell *cell = name ? rt_find_cell_by_name(rt, name) : NULL;
+    CodeCell *cell = look_up_cell(rt, name);
     return (cell && cell->code) ? (int64_t)(uintptr_t)cell->code : 0;
 }
 
 int64_t rt_builtin_read_byte(Runtime *rt, const char *name, int64_t offset) {
-    CodeCell *cell = name ? rt_find_cell_by_name(rt, name) : NULL;
+    CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || offset < 0 || (size_t)offset >= cell->code_length) return -1;
     return (int64_t)cell->code[offset];
 }
 
 int64_t rt_builtin_patch_byte(Runtime *rt, const char *name, int64_t offset, int64_t byte_value) {
-    CodeCell *cell = name ? rt_find_cell_by_name(rt, name) : NULL;
+    CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || offset < 0) {
         fprintf(stderr, "edit: patch_byte: no machine code for :%s at %lld\n", name ? name : "?", (long long)offset);
         return 0;
@@ -1329,7 +1387,7 @@ int64_t rt_builtin_patch_byte(Runtime *rt, const char *name, int64_t offset, int
 }
 
 int64_t rt_builtin_patch_bit(Runtime *rt, const char *name, int64_t byte_offset, int64_t bit_index, int64_t bit_value) {
-    CodeCell *cell = name ? rt_find_cell_by_name(rt, name) : NULL;
+    CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || byte_offset < 0 || (size_t)byte_offset >= cell->code_length ||
         bit_index < 0 || bit_index > 7) {
         fprintf(stderr, "edit: patch_bit: offset or bit out of range for :%s\n", name ? name : "?");
@@ -1376,8 +1434,8 @@ int64_t rt_builtin_snapshot(Runtime *rt, const char *path) {
             any_raw = true;
         }
         for (size_t p = 0; p < cell->patch_count; p++) {
-            fprintf(file, "patch_hex(:%s, %zu, 0x%02x)  # was 0x%02x (%s)\n",
-                    cell->name, cell->patches[p].offset,
+            fprintf(file, "patch_hex(:%s/%d, %zu, 0x%02x)  # was 0x%02x (%s)\n",
+                    cell->name, cell->arity, cell->patches[p].offset,
                     cell->patches[p].new_byte, cell->patches[p].old_byte,
                     cell->patches[p].note);
         }

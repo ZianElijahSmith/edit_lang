@@ -58,6 +58,9 @@ typedef struct {
 
     LocalVar   locals[EDIT_MAX_LOCALS];
     int        local_count;
+    LocalVar   waiting[EDIT_MAX_LOCALS]; /* slots already set to 0, for variables first set in code that may not run */
+    int        waiting_count;
+    int        waiting_base;             /* a case or cond arm sees only its own */
     int        frame_bytes;
     bool       top_level;
 
@@ -167,6 +170,14 @@ static int find_local(Emitter *emitter, const char *name) {
     return -1;
 }
 
+/* The slot kept for a variable that code which may not run (an if, a while, ...) is going to set. */
+static int find_waiting(Emitter *emitter, const char *name) {
+    for (int i = emitter->waiting_count - 1; i >= emitter->waiting_base; i--) {
+        if (strcmp(emitter->waiting[i].name, name) == 0) return emitter->waiting[i].frame_offset;
+    }
+    return -1;
+}
+
 static int bind_local_to_slot(Emitter *emitter, const char *name, int slot) {
     if (emitter->local_count >= EDIT_MAX_LOCALS) {
         emit_error(emitter, "too many local variables (max %d)", EDIT_MAX_LOCALS);
@@ -181,7 +192,8 @@ static int bind_local_to_slot(Emitter *emitter, const char *name, int slot) {
 static int get_or_alloc_local(Emitter *emitter, const char *name) {
     int offset = find_local(emitter, name);
     if (offset >= 0) return offset;
-    return bind_local_to_slot(emitter, name, alloc_slot(emitter));
+    int waiting = find_waiting(emitter, name);
+    return bind_local_to_slot(emitter, name, waiting >= 0 ? waiting : alloc_slot(emitter));
 }
 
 /* ---------- Building blocks ---------- */
@@ -497,6 +509,26 @@ static void emit_division(Emitter *e, bool remainder) {
     else           emit_word(e, arm64_mov(ARM64_X0, ARM64_X9), "mov x0, x9");
 }
 
+/* Before code that may not run: a variable it's the first to set starts as 0 (nil), the same as
+ * a top-level variable. Without this, reading it later would give whatever was on the stack. */
+static void start_at_zero(void *context, const char *name) {
+    Emitter *e = context;
+    if (e->failed || e->top_level || find_local(e, name) >= 0 || find_waiting(e, name) >= 0) return;
+    if (e->waiting_count >= EDIT_MAX_LOCALS) {
+        emit_error(e, "too many local variables (max %d)", EDIT_MAX_LOCALS);
+        return;
+    }
+    int slot = alloc_slot(e);
+    LocalVar *waiting = &e->waiting[e->waiting_count++];
+    snprintf(waiting->name, EDIT_MAX_NAME, "%s", name);
+    waiting->frame_offset = slot;
+    load_zero(e, ARM64_X0);
+    store_slot(e, slot, ARM64_X0);
+    char *text = e->insns[e->insn_count - 1].nasm;
+    size_t used = strlen(text);
+    snprintf(text + used, sizeof(e->insns[0].nasm) - used, "  ; %s starts as 0", name);
+}
+
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
 
 /* Every instruction remembers the source line it came from (for error messages). */
@@ -560,6 +592,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         }
 
         case EXPR_ONCE: {
+            expr_visit_assigns(expr->as.once_expr.body, start_at_zero, e);
             /* b +4 falls into the block; after the first run it becomes a branch past it */
             size_t branch_index = emit_word(e, arm64_b(4), "b +4  ; once (self-patching)");
             size_t branch_offset = e->insns[branch_index].offset;
@@ -622,6 +655,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 break;
             }
             if (expr->as.binary.op == OP_AND || expr->as.binary.op == OP_OR) {
+                expr_visit_assigns(expr->as.binary.right, start_at_zero, e);
                 emit_expr(e, expr->as.binary.left, false);
                 if (e->failed) return;
                 size_t done = expr->as.binary.op == OP_AND ? emit_cbz(e, ARM64_X0) : emit_cbnz(e, ARM64_X0);
@@ -709,6 +743,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         }
 
         case EXPR_IF: {
+            expr_visit_assigns(expr->as.if_expr.then_branch, start_at_zero, e);
+            expr_visit_assigns(expr->as.if_expr.else_branch, start_at_zero, e);
             emit_expr(e, expr->as.if_expr.cond, false);
             if (e->failed) return;
             size_t to_else = emit_cbz(e, ARM64_X0);
@@ -723,6 +759,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         }
 
         case EXPR_COND: {
+            for (size_t i = 1; i < expr->as.cond_expr.count; i++) expr_visit_assigns(expr->as.cond_expr.clauses[i].test, start_at_zero, e);
             size_t *done_jumps = calloc(expr->as.cond_expr.count + 1, sizeof(size_t));
             if (!done_jumps) out_of_memory();
             size_t done_count = 0;
@@ -730,9 +767,10 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_expr(e, expr->as.cond_expr.clauses[i].test, false);
                 if (e->failed) { free(done_jumps); return; }
                 size_t to_next = emit_cbz(e, ARM64_X0);
-                int saved = e->local_count;
+                int saved = e->local_count, saved_waiting = e->waiting_count, saved_base = e->waiting_base;
+                e->waiting_base = e->waiting_count;
                 emit_expr(e, expr->as.cond_expr.clauses[i].body, tail);
-                e->local_count = saved;
+                e->local_count = saved; e->waiting_count = saved_waiting; e->waiting_base = saved_base;
                 if (e->failed) { free(done_jumps); return; }
                 done_jumps[done_count++] = emit_jump(e);
                 aim_branch(e, to_next, e->length);
@@ -752,7 +790,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (!done_jumps) out_of_memory();
             size_t done_count = 0;
             for (size_t i = 0; i < expr->as.case_expr.count; i++) {
-                int saved = e->local_count;
+                int saved = e->local_count, saved_waiting = e->waiting_count, saved_base = e->waiting_base;
+                e->waiting_base = e->waiting_count;
                 size_t fail_jumps[8];
                 size_t fail_count = 0;
                 emit_pattern_match(e, expr->as.case_expr.clauses[i].pattern, subject_slot, fail_jumps, &fail_count, 8);
@@ -761,7 +800,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                     if (fail_count < 8) fail_jumps[fail_count++] = emit_cbz(e, ARM64_X0);
                 }
                 emit_expr(e, expr->as.case_expr.clauses[i].body, tail);
-                e->local_count = saved;
+                e->local_count = saved; e->waiting_count = saved_waiting; e->waiting_base = saved_base;
                 if (e->failed) { free(done_jumps); return; }
                 done_jumps[done_count++] = emit_jump(e);
                 for (size_t f = 0; f < fail_count; f++) aim_branch(e, fail_jumps[f], e->length);
@@ -773,6 +812,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         }
 
         case EXPR_WHILE: {
+            expr_visit_assigns(expr->as.while_expr.body, start_at_zero, e);
             size_t loop_start = e->length;
             emit_expr(e, expr->as.while_expr.cond, false);
             if (e->failed) return;
@@ -1021,7 +1061,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
         }
         for (size_t c = 0; c < function->clause_count && !e.failed; c++) {
             const FnClause *clause = &function->clauses[c];
-            e.local_count = 0;
+            e.local_count = e.waiting_count = e.waiting_base = 0;
             size_t fail_jumps[16];
             size_t fail_count = 0;
             for (int i = 0; i < clause->param_count; i++) {

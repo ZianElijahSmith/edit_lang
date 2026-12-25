@@ -115,6 +115,12 @@ I tried to break out of melbox with harmless probes, and found holes the report 
 
 What already held: the child has no terminal (`setsid`), reads `/dev/null`, has every file descriptor past 2 closed, and runs `edit_lang` with a three-variable environment. Sandbox tests: 59.
 
+## 2026-12-25: Three Fixes on the Way to 1.0
+
+- **`:f/2` names one function.** `revert(:f)`, `patch_hex(:f, ...)`, `inspect_asm(:f)` and the rest took the first `f` they found, so with `f/1` and `f/2` both defined, `revert(:f)` could leave the rewritten one as it was. Now `:f/2` (no spaces) is exactly `f/2`, and a plain `:f` that could mean several functions is an error that lists them. `:f / 2` with spaces is still a division. `snapshot` writes raw patches with the arity too.
+- **Variables start at 0.** A variable first set inside an `if`, `while`, `once`, a later `cond` test, or the right side of `and`/`or` had a stack slot but no value when that code didn't run, so reading it gave whatever was on the stack. Edit now sets the slot to 0 before the code that may not run (`inspect_asm` shows `y starts as 0`). Functions without such a variable compile to the same bytes as before. Variables set in a `case` or `cond` arm still belong to that arm.
+- **`source` keeps `\#{`.** The printer dropped the backslash, so rewriting a function with its own source (or loading a snapshot) turned that text into `#{...}`.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.
@@ -125,7 +131,6 @@ What already held: the child has no terminal (`setsid`), reads `/dev/null`, has 
 ## Known Gaps and Open Questions
 
 - **Error locations after tail calls:** "called from" names the caller's caller because a tail jump doesn't push a new return address.
-- **Builtins taking `:name`:** `inspect_asm(:f)`, `revert(:f)`, etc. currently pick the first defined `f` when multiple arities exist; there's no `f/2` form there yet.
 - **Dynamic string lifetime:** Strings created by `<>` or `#{}` inside loops stay allocated unless freed with `free(s)`.
 - **Clause prepending syntax:** The engine already has `EXPR_CLAUSE_PREPEND`, but Edit's Elixir-like syntax doesn't expose an operator for it yet.
 - **No floats yet.**

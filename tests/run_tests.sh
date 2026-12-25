@@ -158,6 +158,113 @@ assert_eq "a case clause variable shadows a top-level one" $'=> 7\n=> 30\n=> 7' 
 printf 'number = 41\n' > "$TMP/vars.edit"
 assert_eq "-i hands a file's variables to the prompt" "=> 42" "$(printf 'number + 1\n' | "$BIN" -i "$TMP/vars.edit" 2>&1)"
 
+# :f/2 names one function when several share a name; a plain :f is then an error, never a guess
+TWO_F=$'def f(x), do: x\ndef f(x, y), do: x + y\nrewrite("def f(x, y), do: x * y")\n'
+WHICH="edit: more than one function is named f: say which one (:f/1, :f/2)"
+assert_eq "revert(:f/2) reverts f/2" $'12\n2\n7\n1\n3' \
+  "$(code "$TWO_F"$'print(f(3, 4))\nprint(versions(:f/2))\nrevert(:f/2)\nprint(f(3, 4))\nprint(versions(:f/1))\nprint(f(3))')"
+assert_eq "a plain :f with two f's says so and changes nothing" \
+  "edit: revert: ${WHICH#edit: }"$'\n0\n'"$WHICH"$'\n-1\n'"$WHICH"$'\n0\n12' \
+  "$(code "$TWO_F"$'print(revert(:f))\nprint(code_length(:f))\nprint(rename(:f, :x, :z))\nprint(f(3, 4))')"
+assert_eq "source, rename, code_address, read_byte take :f/2" $'def f(left, y) do\n  (left * y)\nend\n\n1\n1' \
+  "$(code "$TWO_F"$'rename(:f/2, :x, :left)\nprint_string(source(:f/2))\nprint(load_byte(code_address(:f/2)) == read_byte(:f/2, 0))\nprint(code_address(:f/1) != code_address(:f/2))')"
+assert_eq "a plain :f still works for the only f; an unknown one is an error" \
+  $'2\nedit: revert: unknown function :f/3\n0\n2' \
+  "$(code $'def f(x), do: x\nalter f(x) do x + 1 end\nprint(versions(:f))\nprint(revert(:f/3))\nprint(f(1))')"
+assert_eq ":f / 2 with spaces is still a division" "1" "$(code 'print(:f / 2 == :f >>> 1)')"
+assert_eq "the prompt takes f/2" $'=> 2\nreverted f/2 to v1\n=> 7' \
+  "$(printf 'def f(x), do: x\ndef f(x, y), do: x + y\nrewrite("def f(x, y), do: x * y")\n:revert f/2\nf(3, 4)\n' | "$BIN" 2>&1)"
+# snapshot names the arity of a patched function, so its patches go back into the right one
+assert_eq "snapshot keeps a patch on f/2" $'305419823\n305419823\n5' \
+  "$(code "def f(x), do: x
+def f(x, y), do: x + 0x12345678
+at = 0
+while load_32(code_address(:f/2) + at) != 0x12345678 do
+  at = at + 1
+end
+patch_hex(:f/2, at, 0x2a)
+print(f(5, 0))
+snapshot(\"$TMP/two.edit\")"; printf 'print(f(5, 0))\nprint(f(5))\n' >> "$TMP/two.edit"; run "$TMP/two.edit")"
+
+# a variable first set in code that didn't run is 0, never what was left on the stack
+assert_eq "set only in an if, while, once, and, or, else" $'10\n0\n1\n0\n5\n0\n5\n0\n0\n5\n0\n6' \
+  "$(code $'def noise(a, b, c, d, e, g), do: ((a * b) + (c * d)) * ((e * g) + (a * c)) + 987654321
+def in_if(x) do
+  if x > 0 do
+    y = 10
+  end
+  y
+end
+def in_while(x) do
+  while x > 0 do
+    y = x
+    x = x - 1
+  end
+  y
+end
+def in_once() do
+  once do
+    y = 5
+  end
+  y
+end
+def in_and(x) do
+  x and (y = 5)
+  y
+end
+def in_or(x) do
+  x or (y = 5)
+  y
+end
+def in_else(x) do
+  if x do
+    1
+  else
+    y = 6
+  end
+  y
+end
+def dirty(), do: noise(1234567, 7654321, 1111111, 2222222, 3333333, 4444444)
+dirty()
+print(in_if(1))\ndirty()\nprint(in_if(0))\ndirty()\nprint(in_while(3))\ndirty()\nprint(in_while(0))
+dirty()\nprint(in_once())\ndirty()\nprint(in_once())\ndirty()\nprint(in_and(1))\ndirty()\nprint(in_and(0))
+dirty()\nprint(in_or(1))\ndirty()\nprint(in_or(0))\ndirty()\nprint(in_else(1))\ndirty()\nprint(in_else(0))')"
+assert_eq "a loop keeps a variable set in an earlier round" "2" \
+  "$(code $'def last(i) do
+  while i < 5 do
+    if i == 2 do
+      y = i
+    end
+    i = i + 1
+  end
+  y
+end
+print(last(0))')"
+assert_eq "an if's variable doesn't pick up a case arm's" "0" \
+  "$(code $'def f(a, b, c) do
+  if a do
+    case b do
+      1 -> v = 5
+    end
+    if c do
+      v = 6
+    end
+  end
+  v
+end
+print(f(1, 1, 0))')"
+assert_eq "reading a variable before any code sets it is still an error" "edit: line 3: undefined variable 'y'" \
+  "$(code $'def f(x) do
+  while x > 0 do
+    print(y)
+    y = x
+  end
+end')"
+
+# what source prints reads back as the same program
+assert_eq "source keeps \\#{ as text" $'#{x} 7\n#{x} 7\n1' \
+  "$(code $'def f(x), do: "\\#{x} #{x}"\nprint_string(f(7))\nbefore = source(:f)\nrewrite(before)\nprint_string(f(7))\nprint(string_equal(before, source(:f)))')"
+
 # files, devices and system calls
 assert_eq "write_file, file_size, read_file" $'5\n5\nbytes' \
   "$(code "print(write_file(\"$TMP/a.bin\", \"bytes\", 5))

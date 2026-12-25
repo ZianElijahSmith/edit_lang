@@ -84,6 +84,8 @@ Every value in a CPU register is one untagged 64-bit word:
    
 - **`true`, `false`, and `nil`:** Simply the words `1`, `0`, and `0`.
 
+- **Variables start at `0`:** if a variable is only set inside an `if` or `while` that didn't run, reading it afterwards gives `0` (`nil`).
+
 - **Strings:** A string is just the memory address of its null-terminated bytes.
   - `print(s)` prints the raw address; `print_string(s)` prints the text.
   - `==` compares raw words, so two identical strings at different addresses aren't `==`. Use `string_equal(a, b)` to compare text.
@@ -133,6 +135,8 @@ once do ... end                          # runs once, then patches its own jump 
 | Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)` |
 | Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)` |
 | Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close` |
+
+`:f` names a function. If you have both `f/1` and `f/2`, say which one you mean: `revert(:f/2)`, `patch_hex(:f/2, ...)`, or `:revert f/2` at the prompt. A plain `:f` is then an error, so the wrong one never gets changed.
 
 Memory primitives compile inline to single x86-64 instructions, for example, `load_word(addr)` emits `mov rax, [rax]` and `load_32(addr)` emits `mov eax, [rax]`. Smaller loads fill the rest of the word with zeros. `byte_swap` is one `bswap` instruction, for reading big-endian numbers (network packets, many file formats and chips).
 

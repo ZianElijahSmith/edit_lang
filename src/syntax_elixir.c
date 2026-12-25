@@ -180,6 +180,8 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
             size_t start = index;
             while (ex_id_cont(source[index])) { index++; column++; }
             if (source[index] == '?' || source[index] == '!') { index++; column++; }
+            /* :f/2 (no spaces) names the f with 2 parameters, for revert, patch_hex, inspect_asm, ... */
+            if (source[index] == '/' && isdigit((unsigned char)source[index + 1]) && !ex_id_cont(source[index + 2])) { index += 2; column += 2; }
             etoken_push(out, (ExToken){ .kind = ETOKEN_ATOM, .text = copy_string_part(source + start, index - start), .line = line, .column = start_column });
             continue;
         }
@@ -1015,7 +1017,9 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             fputc('"', out);
             for (const char *s = e->as.string_value; *s; s++) {
                 if (*s == '\n') fputs("\\n", out); else if (*s == '\\') fputs("\\\\", out);
-                else if (*s == '"') fputs("\\\"", out); else fputc(*s, out);
+                else if (*s == '"') fputs("\\\"", out);
+                else if (*s == '#' && s[1] == '{') fputs("\\#", out); /* text, not #{...}: it has to read back the same */
+                else fputc(*s, out);
             }
             fputc('"', out);
             break;

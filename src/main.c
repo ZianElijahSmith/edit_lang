@@ -47,6 +47,7 @@ static void print_help(void) {
            "  inspect_ast / inspect_asm / inspect_hex / inspect_binary / inspect_all (:name)\n"
            "  code_length / code_address / read_byte / patch_hex / patch_bit / source / rewrite\n"
            "  rename / versions / revert / snapshot / tcp_*\n"
+           "  :name/2 (at the prompt, name/2) picks one when functions share a name\n"
            "Prompt commands:\n"
            "  :functions  :asm f  :hex f  :binary f  :source f  :all f\n"
            "  :history f  :revert f  :load file  :help  :quit\n"
@@ -93,10 +94,10 @@ static bool handle_prompt_command(Runtime *rt, const char *line, bool *should_qu
     if (strcmp(command, ":all") == 0 && count >= 2)     { rt_builtin_inspect_all(rt, argument); return true; }
     if (strcmp(command, ":history") == 0 && count >= 2) { rt_print_history(rt, argument); return true; }
     if (strcmp(command, ":revert") == 0 && count >= 2) {
-        char error[256];
+        char error[320];
         if (rt_revert_cell(rt, argument, error, sizeof(error))) {
-            CodeCell *cell = rt_find_cell_by_name(rt, argument);
-            printf("reverted %s/%d to v%llu\n", argument, cell ? cell->arity : 0,
+            CodeCell *cell = rt_resolve_cell(rt, argument, NULL, error, sizeof(error));
+            printf("reverted %s/%d to v%llu\n", cell ? cell->name : argument, cell ? cell->arity : 0,
                    (unsigned long long)(cell ? cell->version : 0));
         } else {
             fprintf(stderr, "error: %s\n", error);

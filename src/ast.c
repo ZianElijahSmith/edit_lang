@@ -478,6 +478,56 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
     return changes;
 }
 
+void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
+    if (!expr) return;
+    switch (expr->kind) {
+        case EXPR_ASSIGN:
+            expr_visit_assigns(expr->as.assign.value, visit, context);
+            visit(context, expr->as.assign.name);
+            break;
+        case EXPR_UNARY:    expr_visit_assigns(expr->as.unary.operand, visit, context); break;
+        case EXPR_BINARY:
+            expr_visit_assigns(expr->as.binary.left, visit, context);
+            expr_visit_assigns(expr->as.binary.right, visit, context);
+            break;
+        case EXPR_CALL:
+            for (size_t i = 0; i < expr->as.call.args.count; i++) expr_visit_assigns(expr->as.call.args.items[i], visit, context);
+            break;
+        case EXPR_RETURN:   expr_visit_assigns(expr->as.return_expr.value, visit, context); break;
+        case EXPR_IF:
+            expr_visit_assigns(expr->as.if_expr.cond, visit, context);
+            expr_visit_assigns(expr->as.if_expr.then_branch, visit, context);
+            expr_visit_assigns(expr->as.if_expr.else_branch, visit, context);
+            break;
+        case EXPR_COND:
+            for (size_t i = 0; i < expr->as.cond_expr.count; i++) expr_visit_assigns(expr->as.cond_expr.clauses[i].test, visit, context);
+            break;
+        case EXPR_CASE:     expr_visit_assigns(expr->as.case_expr.subject, visit, context); break;
+        case EXPR_WHILE:
+            expr_visit_assigns(expr->as.while_expr.cond, visit, context);
+            expr_visit_assigns(expr->as.while_expr.body, visit, context);
+            break;
+        case EXPR_ONCE:     expr_visit_assigns(expr->as.once_expr.body, visit, context); break;
+        case EXPR_ATTR_SET: expr_visit_assigns(expr->as.attr_set.value, visit, context); break;
+        case EXPR_BLOCK:
+            for (size_t i = 0; i < expr->as.block.stmts.count; i++) expr_visit_assigns(expr->as.block.stmts.items[i], visit, context);
+            break;
+        case EXPR_ALTER:
+        case EXPR_CLAUSE_PREPEND: {
+            /* the template runs later, as another function; only what unquote(...) works out runs here */
+            Expr *bakes[EDIT_MAX_BAKES];
+            int count = 0;
+            for (int i = 0; i < expr->as.alter_expr.param_count; i++) expr_collect_bakes(expr->as.alter_expr.patterns[i], bakes, &count, EDIT_MAX_BAKES);
+            expr_collect_bakes(expr->as.alter_expr.guard, bakes, &count, EDIT_MAX_BAKES);
+            expr_collect_bakes(expr->as.alter_expr.body, bakes, &count, EDIT_MAX_BAKES);
+            for (int i = 0; i < count && i < EDIT_MAX_BAKES; i++) expr_visit_assigns(bakes[i], visit, context);
+            break;
+        }
+        case EXPR_BAKE:     expr_visit_assigns(expr->as.bake_expr.inner, visit, context); break;
+        case EXPR_INT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: break;
+    }
+}
+
 int fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool *was_alterable_out) {
     if (!fn) return 0;
     bool found_alterable = false;

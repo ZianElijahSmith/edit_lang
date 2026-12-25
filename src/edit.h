@@ -246,6 +246,11 @@ Expr   *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int coun
 int     expr_rename_var(Expr *expr, const char *old_name, const char *new_name);
 int     fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool *was_alterable_out);
 
+/* Calls visit(context, name) for every variable "expr" assigns that code after it can see
+ * (not inside case and cond arms: those keep their variables to themselves). */
+typedef void (*AssignVisitor)(void *context, const char *name);
+void    expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context);
+
 const char *op_symbol(OpKind op);
 char   *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn);
 
@@ -388,6 +393,7 @@ TopVariable *rt_find_variable(Runtime *rt, const char *name);
 TopVariable *rt_get_or_create_variable(Runtime *rt, const char *name);
 void      rt_drop_variables_after(Runtime *rt, size_t count);   /* undo variables made by code that failed to compile */
 CodeCell *rt_find_cell_by_name(Runtime *rt, const char *name);
+CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, char *error, size_t error_size); /* "f" or "f/2" */
 CodeCell *rt_get_or_create_cell(Runtime *rt, const char *name, int arity);
 AttrEntry *rt_get_or_create_attr(Runtime *rt, const char *name);
 void      rt_register_attr_site(Runtime *rt, AttrEntry *entry, uint8_t *writable_imm64);

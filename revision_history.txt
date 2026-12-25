@@ -198,8 +198,8 @@ tests
   memory and for calls newer than melbox's tables.
 
 
-2026-12-25: what demo 3 turned up  [not committed yet]
--------------------------------------------------------
+2026-12-25: what demo 3 turned up  [8335572]
+---------------------------------------------
 
 Making the third demo video (a web server and client in edit, reverse engineering a
 small compiled program, melbox on a serial device, and the phone) found 3 bugs.
@@ -228,3 +228,26 @@ still not covered
   sockets. The fix would be to allow exactly Android's network helpers' sockets.
 - Example 06 is still skipped on the phone: the test can't find a file the size of
   the one edit read there (2,479,808 bytes).
+
+
+2026-12-25: three fixes on the way to 1.0  [not committed yet]
+---------------------------------------------------------------
+
+fixed 3 bugs
+- revert, patch_hex, patch_bit, inspect_*, source, rename, versions, code_length,
+  code_address and read_byte took the first function with a name, so with f/1 and f/2
+  both defined, revert(:f) could miss the one that was rewritten. A plain :f is now an
+  error when several functions share the name; it lists them and changes nothing.
+  A snapshot had the same problem with raw patches.
+- A variable first set in code that didn't run (an if, while, once, a later cond test,
+  the right side of and/or) read as whatever was left on the stack. It's 0 now.
+- source and snapshot dropped the backslash of "\#{x}", so the text turned into #{x}
+  the next time it was compiled.
+
+one new feature
+- :f/2 names the f with 2 parameters, in every builtin that takes a function's name.
+  At the prompt: :revert f/2, :asm f/2, ...
+
+tests now
+- edit: 58 (12 new), also under AddressSanitizer/UBSan, with clang, and on ARM64 under
+  qemu. melbox: 89. Not run on the phone yet.
