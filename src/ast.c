@@ -64,16 +64,26 @@ void expr_list_prepend(ExprList *list, Expr *item) {
     list->items[0] = item;
 }
 
-void expr_bytes_push(Expr *bytes, Expr *item, uint16_t format) {
+void expr_bytes_push(Expr *bytes, Expr *item, uint16_t format, Expr *size) {
     size_t count = bytes->as.bytes.items.count;
     bytes->as.bytes.formats = realloc(bytes->as.bytes.formats, (count + 1) * sizeof(uint16_t));
-    if (!bytes->as.bytes.formats) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    bytes->as.bytes.sizes = realloc(bytes->as.bytes.sizes, (count + 1) * sizeof(Expr *));
+    if (!bytes->as.bytes.formats || !bytes->as.bytes.sizes) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     bytes->as.bytes.formats[count] = format;
+    bytes->as.bytes.sizes[count] = size;
     expr_list_push(&bytes->as.bytes.items, item);
 }
 
+int bytes_name_index(const Expr *pattern, size_t before, const char *name) {
+    for (size_t i = 0; i < before; i++) {
+        const Expr *item = pattern->as.bytes.items.items[i];
+        if (item->kind == EXPR_VAR && strcmp(item->as.var.name, "_") != 0 && strcmp(item->as.var.name, name) == 0) return (int)i;
+    }
+    return -1;
+}
+
 bool expr_is_text(const Expr *expr) {
-    return expr->kind == EXPR_STRING || expr->kind == EXPR_BYTES || (expr->kind == EXPR_BINARY && expr->as.binary.op == OP_CONCAT);
+    return expr->kind == EXPR_STRING || expr->kind == EXPR_BYTES || expr->kind == EXPR_JOIN || (expr->kind == EXPR_BINARY && expr->as.binary.op == OP_CONCAT);
 }
 
 void expr_free(Expr *expr) {
@@ -111,11 +121,20 @@ void expr_free(Expr *expr) {
             free(expr->as.call_address.args.items);
             break;
         case EXPR_BYTES:
-            for (size_t index = 0; index < expr->as.bytes.items.count; index++) expr_free(expr->as.bytes.items.items[index]);
+            for (size_t index = 0; index < expr->as.bytes.items.count; index++) {
+                expr_free(expr->as.bytes.items.items[index]);
+                expr_free(expr->as.bytes.sizes[index]);
+            }
             free(expr->as.bytes.items.items);
             free(expr->as.bytes.formats);
+            free(expr->as.bytes.sizes);
             break;
         case EXPR_BREAK:
+        case EXPR_CONTINUE:
+            break;
+        case EXPR_MATCH:
+            expr_free(expr->as.match.pattern);
+            expr_free(expr->as.match.value);
             break;
         case EXPR_RETURN:
             expr_free(expr->as.return_expr.value);
@@ -155,6 +174,7 @@ void expr_free(Expr *expr) {
             break;
         case EXPR_LIST:
         case EXPR_MAP:
+        case EXPR_JOIN:
             for (size_t index = 0; index < expr->as.collection.items.count; index++) expr_free(expr->as.collection.items.items[index]);
             free(expr->as.collection.items.items);
             break;
@@ -179,6 +199,7 @@ void expr_free(Expr *expr) {
             break;
         case EXPR_ALTER:
         case EXPR_CLAUSE_PREPEND:
+        case EXPR_FUNC:
             free(expr->as.alter_expr.target_name);
             for (int index = 0; index < expr->as.alter_expr.param_count; index++) {
                 expr_free(expr->as.alter_expr.patterns[index]);
@@ -232,10 +253,15 @@ Expr *expr_clone(const Expr *expr) {
             break;
         case EXPR_BYTES:
             for (size_t index = 0; index < expr->as.bytes.items.count; index++) {
-                expr_bytes_push(copy, expr_clone(expr->as.bytes.items.items[index]), expr->as.bytes.formats[index]);
+                expr_bytes_push(copy, expr_clone(expr->as.bytes.items.items[index]), expr->as.bytes.formats[index], expr_clone(expr->as.bytes.sizes[index]));
             }
             break;
         case EXPR_BREAK:
+        case EXPR_CONTINUE:
+            break;
+        case EXPR_MATCH:
+            copy->as.match.pattern = expr_clone(expr->as.match.pattern);
+            copy->as.match.value = expr_clone(expr->as.match.value);
             break;
         case EXPR_RETURN:
             copy->as.return_expr.value = expr_clone(expr->as.return_expr.value);
@@ -277,6 +303,7 @@ Expr *expr_clone(const Expr *expr) {
             break;
         case EXPR_LIST:
         case EXPR_MAP:
+        case EXPR_JOIN:
             for (size_t index = 0; index < expr->as.collection.items.count; index++) expr_list_push(&copy->as.collection.items, expr_clone(expr->as.collection.items.items[index]));
             break;
         case EXPR_TRY:
@@ -300,6 +327,7 @@ Expr *expr_clone(const Expr *expr) {
             break;
         case EXPR_ALTER:
         case EXPR_CLAUSE_PREPEND:
+        case EXPR_FUNC:
             copy->as.alter_expr.target_name = copy_string(expr->as.alter_expr.target_name);
             copy->as.alter_expr.param_count = expr->as.alter_expr.param_count;
             for (int index = 0; index < expr->as.alter_expr.param_count; index++) {
@@ -352,6 +380,13 @@ void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
                 expr_collect_bakes(tmpl->as.bytes.items.items[index], out, count, max_out);
             }
             break;
+        case EXPR_MATCH:
+            expr_collect_bakes(tmpl->as.match.value, out, count, max_out);
+            break;
+        case EXPR_FUNC:   /* a func in the new code; an alter in it has bakes of its own */
+            expr_collect_bakes(tmpl->as.alter_expr.guard, out, count, max_out);
+            expr_collect_bakes(tmpl->as.alter_expr.body, out, count, max_out);
+            break;
         case EXPR_RETURN:
             expr_collect_bakes(tmpl->as.return_expr.value, out, count, max_out);
             break;
@@ -386,6 +421,7 @@ void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
             break;
         case EXPR_LIST:
         case EXPR_MAP:
+        case EXPR_JOIN:
             for (size_t index = 0; index < tmpl->as.collection.items.count; index++) expr_collect_bakes(tmpl->as.collection.items.items[index], out, count, max_out);
             break;
         case EXPR_TRY:
@@ -453,10 +489,23 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
             break;
         case EXPR_BYTES:
             for (size_t i = 0; i < tmpl->as.bytes.items.count; i++) {
-                expr_bytes_push(copy, expr_instantiate_bakes(tmpl->as.bytes.items.items[i], values, count, index), tmpl->as.bytes.formats[i]);
+                expr_bytes_push(copy, expr_instantiate_bakes(tmpl->as.bytes.items.items[i], values, count, index), tmpl->as.bytes.formats[i],
+                                expr_clone(tmpl->as.bytes.sizes[i]));
             }
             break;
         case EXPR_BREAK:
+        case EXPR_CONTINUE:
+            break;
+        case EXPR_MATCH:
+            copy->as.match.pattern = expr_clone(tmpl->as.match.pattern);
+            copy->as.match.value = expr_instantiate_bakes(tmpl->as.match.value, values, count, index);
+            break;
+        case EXPR_FUNC:
+            copy->as.alter_expr.target_name = copy_string(tmpl->as.alter_expr.target_name);
+            copy->as.alter_expr.param_count = tmpl->as.alter_expr.param_count;
+            for (int i = 0; i < tmpl->as.alter_expr.param_count; i++) copy->as.alter_expr.patterns[i] = expr_clone(tmpl->as.alter_expr.patterns[i]);
+            copy->as.alter_expr.guard = expr_instantiate_bakes(tmpl->as.alter_expr.guard, values, count, index);
+            copy->as.alter_expr.body = expr_instantiate_bakes(tmpl->as.alter_expr.body, values, count, index);
             break;
         case EXPR_RETURN:
             copy->as.return_expr.value = expr_instantiate_bakes(tmpl->as.return_expr.value, values, count, index);
@@ -498,6 +547,7 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
             break;
         case EXPR_LIST:
         case EXPR_MAP:
+        case EXPR_JOIN:
             for (size_t i = 0; i < tmpl->as.collection.items.count; i++) {
                 expr_list_push(&copy->as.collection.items, expr_instantiate_bakes(tmpl->as.collection.items.items[i], values, count, index));
             }
@@ -578,7 +628,17 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
         case EXPR_BYTES:
             for (size_t index = 0; index < expr->as.bytes.items.count; index++) {
                 changes += expr_rename_var(expr->as.bytes.items.items[index], old_name, new_name);
+                changes += expr_rename_var(expr->as.bytes.sizes[index], old_name, new_name);
             }
+            break;
+        case EXPR_MATCH:
+            changes += expr_rename_var(expr->as.match.pattern, old_name, new_name);
+            changes += expr_rename_var(expr->as.match.value, old_name, new_name);
+            break;
+        case EXPR_FUNC:
+            for (int index = 0; index < expr->as.alter_expr.param_count; index++) changes += expr_rename_var(expr->as.alter_expr.patterns[index], old_name, new_name);
+            changes += expr_rename_var(expr->as.alter_expr.guard, old_name, new_name);
+            changes += expr_rename_var(expr->as.alter_expr.body, old_name, new_name);
             break;
         case EXPR_RETURN:
             changes += expr_rename_var(expr->as.return_expr.value, old_name, new_name);
@@ -620,6 +680,7 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
             break;
         case EXPR_LIST:
         case EXPR_MAP:
+        case EXPR_JOIN:
             for (size_t index = 0; index < expr->as.collection.items.count; index++) changes += expr_rename_var(expr->as.collection.items.items[index], old_name, new_name);
             break;
         case EXPR_TRY:
@@ -648,9 +709,137 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
     return changes;
 }
 
-/* range(a, b), which a for counts through without making the list */
+/* range(max), range(min, max) or range(min, max, step), which a for counts through without making the list */
 bool expr_is_range(const Expr *expr) {
-    return expr->kind == EXPR_CALL && strcmp(expr->as.call.callee, "range") == 0 && expr->as.call.args.count == 2;
+    return expr->kind == EXPR_CALL && strcmp(expr->as.call.callee, "range") == 0 && expr->as.call.args.count >= 1 && expr->as.call.args.count <= 3;
+}
+
+/* ---------- What a func uses from outside ---------- */
+
+static void each_of(const ExprList *list, void (*visit)(void *context, const Expr *child), void *context) {
+    for (size_t i = 0; i < list->count; i++) visit(context, list->items[i]);
+}
+
+/* Visits what's directly inside "expr", in the order it runs. Some of it may be NULL. */
+void expr_each_child(const Expr *expr, void (*visit)(void *context, const Expr *child), void *context) {
+    switch (expr->kind) {
+        case EXPR_UNARY:        visit(context, expr->as.unary.operand); break;
+        case EXPR_BINARY:       visit(context, expr->as.binary.left); visit(context, expr->as.binary.right); break;
+        case EXPR_CALL:         each_of(&expr->as.call.args, visit, context); break;
+        case EXPR_CALL_ADDRESS: visit(context, expr->as.call_address.target); each_of(&expr->as.call_address.args, visit, context); break;
+        case EXPR_BYTES:
+            for (size_t i = 0; i < expr->as.bytes.items.count; i++) {
+                visit(context, expr->as.bytes.sizes[i]);
+                visit(context, expr->as.bytes.items.items[i]);
+            }
+            break;
+        case EXPR_MATCH:        visit(context, expr->as.match.value); visit(context, expr->as.match.pattern); break;
+        case EXPR_LIST: case EXPR_MAP: case EXPR_JOIN: each_of(&expr->as.collection.items, visit, context); break;
+        case EXPR_TRY:          visit(context, expr->as.try_expr.body); visit(context, expr->as.try_expr.rescue); break;
+        case EXPR_RETURN:       visit(context, expr->as.return_expr.value); break;
+        case EXPR_IF:
+            visit(context, expr->as.if_expr.cond);
+            visit(context, expr->as.if_expr.then_branch);
+            visit(context, expr->as.if_expr.else_branch);
+            break;
+        case EXPR_COND:
+            for (size_t i = 0; i < expr->as.cond_expr.count; i++) {
+                visit(context, expr->as.cond_expr.clauses[i].test);
+                visit(context, expr->as.cond_expr.clauses[i].body);
+            }
+            break;
+        case EXPR_CASE:
+            visit(context, expr->as.case_expr.subject);
+            for (size_t i = 0; i < expr->as.case_expr.count; i++) {
+                visit(context, expr->as.case_expr.clauses[i].pattern);
+                visit(context, expr->as.case_expr.clauses[i].guard);
+                visit(context, expr->as.case_expr.clauses[i].body);
+            }
+            break;
+        case EXPR_WHILE:        visit(context, expr->as.while_expr.cond); visit(context, expr->as.while_expr.body); break;
+        case EXPR_FOR:          visit(context, expr->as.for_expr.list); visit(context, expr->as.for_expr.body); break;
+        case EXPR_ONCE:         visit(context, expr->as.once_expr.body); break;
+        case EXPR_ATTR_SET:     visit(context, expr->as.attr_set.value); break;
+        case EXPR_ASSIGN:       visit(context, expr->as.assign.value); break;
+        case EXPR_BLOCK:        each_of(&expr->as.block.stmts, visit, context); break;
+        case EXPR_ALTER: case EXPR_CLAUSE_PREPEND: case EXPR_FUNC:
+            for (int i = 0; i < expr->as.alter_expr.param_count; i++) visit(context, expr->as.alter_expr.patterns[i]);
+            visit(context, expr->as.alter_expr.guard);
+            visit(context, expr->as.alter_expr.body);
+            break;
+        case EXPR_BAKE:         visit(context, expr->as.bake_expr.inner); break;
+        case EXPR_INT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: case EXPR_BREAK: case EXPR_CONTINUE: break;
+    }
+}
+
+/* The names a func has by itself: its parameters, and what the first lines of its body set before anything reads it.
+ * A name it reads and may also set later still comes from outside, if there's one there. */
+typedef struct OwnNames {
+    ExprList own;                        /* EXPR_VAR, not owned */
+    const char *assigned[64];
+    size_t assigned_count;
+    void (*visit)(void *context, const char *name);
+    void *context;
+} OwnNames;
+
+static void collect_names(void *context, const Expr *expr) {
+    if (!expr) return;
+    OwnNames *names = context;
+    if (expr->kind == EXPR_VAR) expr_list_push(&names->own, (Expr *)(uintptr_t)expr);
+    else if (expr->kind == EXPR_BYTES) each_of(&expr->as.bytes.items, collect_names, context);
+}
+
+static void outside_name(void *context, const char *name) {
+    OwnNames *names = context;
+    if (strcmp(name, "_") == 0 || is_special_name(name)) return;
+    for (size_t i = 0; i < names->own.count; i++) if (strcmp(names->own.items[i]->as.var.name, name) == 0) return;
+    for (size_t i = 0; i < names->assigned_count; i++) if (strcmp(names->assigned[i], name) == 0) return;
+    names->visit(names->context, name);
+}
+
+static void visit_names_read(void *context, const Expr *expr) {
+    if (!expr) return;
+    if (expr->kind == EXPR_VAR) outside_name(context, expr->as.var.name);
+    else if (expr->kind == EXPR_FUNC) expr_visit_outside_names(expr, outside_name, context);
+    else if (expr->kind == EXPR_ALTER || expr->kind == EXPR_CLAUSE_PREPEND) {   /* only what unquote(...) works out runs here */
+        Expr *bakes[EDIT_MAX_BAKES];
+        int count = 0;
+        expr_collect_bakes(expr->as.alter_expr.guard, bakes, &count, EDIT_MAX_BAKES);
+        expr_collect_bakes(expr->as.alter_expr.body, bakes, &count, EDIT_MAX_BAKES);
+        for (int i = 0; i < count; i++) visit_names_read(context, bakes[i]);
+    } else expr_each_child(expr, visit_names_read, context);
+}
+
+void expr_visit_outside_names(const Expr *func, void (*visit)(void *context, const char *name), void *context) {
+    OwnNames names = { .visit = visit, .context = context };
+    for (int i = 0; i < func->as.alter_expr.param_count; i++) collect_names(&names, func->as.alter_expr.patterns[i]);
+    visit_names_read(&names, func->as.alter_expr.guard);
+    const Expr *body = func->as.alter_expr.body;
+    bool block = body->kind == EXPR_BLOCK;
+    for (size_t i = 0; i < (block ? body->as.block.stmts.count : 1); i++) {
+        const Expr *line = block ? body->as.block.stmts.items[i] : body;
+        visit_names_read(&names, line);
+        if (line->kind == EXPR_ASSIGN && names.assigned_count < 64) names.assigned[names.assigned_count++] = line->as.assign.name;
+        else if (line->kind == EXPR_MATCH) collect_names(&names, line->as.match.pattern);
+    }
+    free(names.own.items);
+}
+
+FnDef *fndef_from_func(const Expr *func, const char *file, const char *path) {
+    FnDef *fn = calloc(1, sizeof(FnDef));
+    FnClause *clause = calloc(1, sizeof(FnClause));
+    if (!fn || !clause) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    fn->name = copy_string(func->as.alter_expr.target_name);
+    fn->file = file;
+    fn->path = path;
+    fn->is_func = true;
+    fn->param_count = clause->param_count = func->as.alter_expr.param_count;
+    for (int i = 0; i < clause->param_count; i++) clause->patterns[i] = expr_clone(func->as.alter_expr.patterns[i]);
+    clause->guard = expr_clone(func->as.alter_expr.guard);
+    clause->body = expr_clone(func->as.alter_expr.body);
+    fn->clauses = clause;
+    fn->clause_count = fn->clause_capacity = 1;
+    return fn;
 }
 
 void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
@@ -675,6 +864,13 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
         case EXPR_BYTES:
             for (size_t i = 0; i < expr->as.bytes.items.count; i++) expr_visit_assigns(expr->as.bytes.items.items[i], visit, context);
             break;
+        case EXPR_MATCH:
+            expr_visit_assigns(expr->as.match.value, visit, context);
+            for (size_t i = 0; i < expr->as.match.pattern->as.bytes.items.count; i++) {
+                const Expr *item = expr->as.match.pattern->as.bytes.items.items[i];
+                if (item->kind == EXPR_VAR && strcmp(item->as.var.name, "_") != 0) visit(context, item->as.var.name);
+            }
+            break;
         case EXPR_RETURN:   expr_visit_assigns(expr->as.return_expr.value, visit, context); break;
         case EXPR_IF:
             expr_visit_assigns(expr->as.if_expr.cond, visit, context);
@@ -697,6 +893,7 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
         case EXPR_ONCE:     expr_visit_assigns(expr->as.once_expr.body, visit, context); break;
         case EXPR_LIST:
         case EXPR_MAP:
+        case EXPR_JOIN:
             for (size_t index = 0; index < expr->as.collection.items.count; index++) expr_visit_assigns(expr->as.collection.items.items[index], visit, context);
             break;
         case EXPR_TRY:
@@ -720,7 +917,8 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             break;
         }
         case EXPR_BAKE:     expr_visit_assigns(expr->as.bake_expr.inner, visit, context); break;
-        case EXPR_INT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: case EXPR_BREAK: break;
+        case EXPR_INT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: case EXPR_BREAK: case EXPR_CONTINUE: break;
+        case EXPR_FUNC: break;   /* runs later, with variables of its own */
     }
 }
 
@@ -741,6 +939,7 @@ int fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool
         changes += expr_rename_var(clause->guard, old_name, new_name);
         changes += expr_rename_var(clause->body, old_name, new_name);
     }
+    for (size_t i = 0; i < fn->captures.count; i++) changes += expr_rename_var(fn->captures.items[i], old_name, new_name);
     if (was_alterable_out) *was_alterable_out = found_alterable;
     return changes;
 }
@@ -759,6 +958,8 @@ FnDef *fndef_clone(const FnDef *fn) {
     copy->file = fn->file;
     copy->path = fn->path;
     copy->is_cell = fn->is_cell;
+    copy->is_func = fn->is_func;
+    for (size_t i = 0; i < fn->captures.count; i++) expr_list_push(&copy->captures, expr_clone(fn->captures.items[i]));
     copy->param_count = fn->param_count;
     copy->clause_count = fn->clause_count;
     copy->clause_capacity = fn->clause_count;
@@ -785,6 +986,8 @@ void fndef_free(FnDef *fn) {
         expr_free(fn->clauses[i].body);
     }
     free(fn->clauses);
+    for (size_t i = 0; i < fn->captures.count; i++) expr_free(fn->captures.items[i]);
+    free(fn->captures.items);
     free(fn);
 }
 

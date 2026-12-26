@@ -1,0 +1,51 @@
+# edit calls functions written in C. EXTENDING.txt explains every step.
+#
+#   cc -shared -fPIC -O2 -o 09_c_library.so 09_c_library.c
+#   edit_lang 09_c_library.edit
+
+# the library is next to this file: /.../09_c_library.so
+mine = library_open(string_replace(__file__, ".edit", ".so"))
+
+# numbers
+add = library_function(mine, "add")
+print(add.(40, 2))
+
+# a text is an address, and C wants one too
+count_letter = library_function(mine, "count_letter")
+print(count_letter.("banana", string_byte("a", 0)))
+
+# C made this memory: copy it into a text of edit, then let C give its own back
+repeat = library_function(mine, "repeat")
+forget = library_function(mine, "forget")
+memory = repeat.("ha", 3)
+laugh = "" <> memory
+forget.(memory)
+print_string(laugh)
+free(laugh)
+
+# a struct is bytes
+move_point = library_function(mine, "move_point")
+point = <<10::32-little, 20::32-little>>
+move_point.(point, 5, -30)
+<<x::32-little-signed, y::32-little-signed>> = point
+print_string("x = #{x}, y = #{y}")
+free(point)
+
+# C calls back into edit
+sum_of = library_function(mine, "sum_of")
+scale = 100
+times = func n -> n * scale end
+print(sum_of.(times, 5))
+free(times)
+
+# an int has 32 bits, and a word has 64
+below_zero = library_function(mine, "below_zero")
+print(signed_32(below_zero.()))
+
+library_close(mine)
+
+# "" is the C library that every program has already
+c = library_open("")
+toupper = library_function(c, "toupper")
+print(toupper.(string_byte("a", 0)))
+library_close(c)

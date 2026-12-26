@@ -273,11 +273,17 @@ static void format_place(char *buffer, size_t size, const char *who, bool has_li
 }
 
 /* Names the function (and source line) that owns a machine-code address. */
+static CodeCell *any_cell(Runtime *rt, size_t i) {   /* the named ones, then the funcs; NULL after the last */
+    if (i < (size_t)rt->cell_count) return rt->cells[i];
+    i -= (size_t)rt->cell_count;
+    return i < rt->func_count ? rt->funcs[i] : NULL;
+}
+
 static bool describe_code_address(Runtime *rt, uintptr_t address, char *buffer, size_t size) {
     char who[EDIT_MAX_NAME + 80];
     int line = 0;
-    for (int i = 0; i < rt->cell_count; i++) {
-        CodeCell *cell = rt->cells[i];
+    CodeCell *cell;
+    for (size_t i = 0; (cell = any_cell(rt, i)); i++) {
         if (cell->ast) fndef_describe(cell->ast, who, sizeof(who));
         else snprintf(who, sizeof(who), "%s/%d", cell->name, cell->arity);
         uintptr_t start = (uintptr_t)cell->code;
@@ -367,6 +373,8 @@ static bool describe_from_stack_scan(Runtime *rt, char *buffer, size_t size) {
 static void describe_builtin(char *buffer, size_t size) {
     static const char prefix[] = "; rt_builtin_";
     const char *label = g_last_place ? strstr(g_last_place->nasm, prefix) : NULL;
+    bool address = g_last_place && !label && strstr(g_last_place->nasm, "  ; an address");
+    if (address && rt_describe_c_address(g_crash_rip, buffer, size)) return;   /* a function of a C library */
     snprintf(buffer, size, "%s", label ? label + sizeof(prefix) - 1 : "a builtin");
     if (strcmp(buffer, "alter_apply") == 0) snprintf(buffer, size, "alter");
 }
@@ -375,9 +383,10 @@ static int count_defined(Runtime *rt, const char *name);
 
 static void builtin_error(Runtime *rt, void *return_address, const char *format, ...) __attribute__((format(printf, 3, 4)));
 
-static CodeCell *cell_at_address(Runtime *rt, uintptr_t address) {
-    for (int i = 0; i < rt->cell_count; i++) {
-        CodeCell *cell = rt->cells[i];
+CodeCell *rt_cell_at(Runtime *rt, uintptr_t address) {
+    CodeCell *cell;
+    for (size_t i = 0; (cell = any_cell(rt, i)); i++) {
+        if (address == (uintptr_t)cell->trampoline && cell->ast) return cell;
         uintptr_t start = (uintptr_t)cell->code;
         if (cell->code && address >= start && address < start + cell->code_length) return cell;
         for (size_t h = 0; h < cell->history_count; h++) {
@@ -409,7 +418,7 @@ static void pop_top_code(Runtime *rt, TopCode *until) {
 static void describe_error(Runtime *rt, int jumped, char *error, size_t error_size) {
     if (jumped == 2 && g_runtime_error[0] != '\0') { snprintf(error, error_size, "%s", g_runtime_error); return; }
     char where[256];
-    CodeCell *fault_cell = cell_at_address(rt, g_crash_rip);
+    CodeCell *fault_cell = rt_cell_at(rt, g_crash_rip);
     g_last_place = NULL;
     if (!describe_code_address(rt, g_crash_rip, where, sizeof(where))) {
         char caller[160];
@@ -418,7 +427,7 @@ static void describe_error(Runtime *rt, int jumped, char *error, size_t error_si
             describe_from_stack_scan(rt, caller, sizeof(caller))) {
             char builtin[96];
             describe_builtin(builtin, sizeof(builtin));
-            snprintf(where, sizeof(where), "%.24s, called from %s", builtin, caller);
+            snprintf(where, sizeof(where), "%.60s, called from %s", builtin, caller);
         } else {
             snprintf(where, sizeof(where), "0x%llx", (unsigned long long)g_crash_rip);
         }
@@ -506,7 +515,7 @@ typedef struct { uintptr_t address; size_t length; uint8_t kind; bool owned; } H
 static HandedOut *g_handed_out = NULL;
 static size_t     g_handed_out_capacity = 0;   /* a power of two */
 static size_t     g_handed_out_count = 0;
-static size_t     g_collection_count = 0;      /* and how many a list or map */
+static size_t     g_collection_count = 0;      /* and how many a list, a map or a function */
 static size_t     g_bytes_count = 0;           /* how many of them are a <<...>>: with none, texts need no look-up */
 
 static size_t handed_out_place(uintptr_t address) {
@@ -540,7 +549,7 @@ int64_t rt_hand_out(void *memory, HandedKind kind, size_t length) {
     else if (entry->kind == HANDED_BYTES) g_bytes_count--;
     *entry = (HandedOut){ .address = (uintptr_t)memory, .kind = (uint8_t)kind, .length = length };
     if (kind == HANDED_BYTES) g_bytes_count++;
-    if (kind == HANDED_LIST || kind == HANDED_MAP) g_collection_count++;
+    if (kind == HANDED_LIST || kind == HANDED_MAP || kind == HANDED_FUNCTION) g_collection_count++;
     return (int64_t)(uintptr_t)memory;
 }
 
@@ -554,9 +563,19 @@ static int64_t hand_out(void *memory) { return rt_hand_out(memory, HANDED_MEMORY
 static int64_t hand_out_text(char *text) { return rt_hand_out(text, HANDED_TEXT, 0); }
 static int64_t hand_out_bytes(char *bytes, size_t length) { return rt_hand_out(bytes, HANDED_BYTES, length); }   /* may have a 0 inside */
 
+/* What came from outside: a text, or with 0 bytes in it a binary, so that edit knows how long it is. */
+static int64_t hand_out_read(char *bytes, size_t length) {
+    return memchr(bytes, 0, length) ? hand_out_bytes(bytes, length) : hand_out_text(bytes);
+}
+
 HandedKind rt_kind_of(int64_t word) {
     const HandedOut *entry = find_handed_out(word);
     return entry ? (HandedKind)entry->kind : HANDED_NONE;
+}
+
+FuncValue *rt_func_value(int64_t word) {
+    const HandedOut *entry = find_handed_out(word);
+    return entry && entry->kind == HANDED_FUNCTION ? (FuncValue *)(uintptr_t)entry->length : NULL;
 }
 
 bool rt_is_text(int64_t word) {
@@ -600,7 +619,7 @@ bool rt_take_back(int64_t address) {
     size_t place = handed_out_place((uintptr_t)address);
     if (g_handed_out[place].address == 0) return false;
     if (g_handed_out[place].kind == HANDED_BYTES) g_bytes_count--;
-    if (g_handed_out[place].kind == HANDED_LIST || g_handed_out[place].kind == HANDED_MAP) g_collection_count--;
+    if (g_handed_out[place].kind == HANDED_LIST || g_handed_out[place].kind == HANDED_MAP || g_handed_out[place].kind == HANDED_FUNCTION) g_collection_count--;
     g_handed_out[place] = (HandedOut){ 0 };
     g_handed_out_count--;
     /* put back what came after it, so nothing is hidden behind the new empty place */
@@ -782,8 +801,11 @@ void rt_drop_variables_after(Runtime *rt, size_t count) {
 }
 
 void rt_destroy(Runtime *rt) {
-    for (int i = 0; i < rt->cell_count; i++) {
-        CodeCell *cell = rt->cells[i];
+    for (size_t i = 0; i < g_handed_out_capacity; i++) {
+        if (g_handed_out[i].address && g_handed_out[i].kind == HANDED_FUNCTION) rt_func_forget((FuncValue *)(uintptr_t)g_handed_out[i].length);
+    }
+    CodeCell *cell;
+    for (size_t i = 0; (cell = any_cell(rt, i)); i++) {
         fndef_free(cell->ast);
         free(cell->insns);
         free(cell->patches);
@@ -795,6 +817,10 @@ void rt_destroy(Runtime *rt) {
         free(cell);
     }
     free(rt->cells);
+    free(rt->funcs);
+    free(rt->resting);
+    for (size_t i = 0; i < rt->pattern_count; i++) free(rt->patterns[i]);
+    free(rt->patterns);
     for (int i = 0; i < rt->attr_count; i++) {
         free(rt->attrs[i]->table);
         free(rt->attrs[i]);
@@ -851,6 +877,8 @@ static int count_defined(Runtime *rt, const char *name) {
  * defined; with f/1 and f/2 both there it's an error, never a guess. */
 CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, char *error, size_t error_size) {
     if (ambiguous_out) *ambiguous_out = false;
+    CodeCell *func = rt_func_cell((int64_t)(uintptr_t)name);   /* f = func ...: source(f), inspect_asm(f), ... */
+    if (func) return func;
     if (!name) { snprintf(error, error_size, "unknown function :?"); return NULL; }
     if ((uint64_t)(uintptr_t)name < 4096 || (uint64_t)(uintptr_t)name >> 48) {   /* no program has memory there */
         if (ambiguous_out) *ambiguous_out = true;
@@ -1195,6 +1223,17 @@ int64_t rt_debug_text(Runtime *rt) {
     return rt->debug_text ? (int64_t)(uintptr_t)rt->debug_text : 0;
 }
 
+#define MOST_DEBUG_LINES 1000
+
+int64_t rt_set_debug_length(Runtime *rt, int64_t lines) {
+    char what[100] = "";
+    if (rt_is_text(lines)) snprintf(what, sizeof(what), "a text");
+    else if (lines < 1 || lines > MOST_DEBUG_LINES) snprintf(what, sizeof(what), "%lld", (long long)lines);
+    if (*what) builtin_error(rt, __builtin_return_address(0), "__debug__length__ is a number of lines from 1 to %d, and this is %s", MOST_DEBUG_LINES, what);
+    else rt->debug_length = lines;
+    return lines;
+}
+
 /* Keep the last __debug__length__ lines of an error, for __debug__. */
 void rt_set_debug(Runtime *rt, const char *text) {
     if (!text) return;
@@ -1220,8 +1259,6 @@ void rt_set_debug(Runtime *rt, const char *text) {
     fclose(out);
 
     long cap = (long)rt->debug_length;
-    if (cap < 1) cap = 1;
-    if (cap > 1000) cap = 1000;
     long keep = 1;   /* lines = newlines + 1 */
     for (const char *c = all; *c; c++) if (*c == '\n') keep++;
     const char *start = all;
@@ -1321,9 +1358,13 @@ int64_t rt_builtin_print_hex(int64_t value) {
 /* The word is an address of bytes ending in 0. Address 0 (nil) prints an empty line. */
 static bool is_collection(const char *text) {
     HandedKind kind = rt_kind_of((int64_t)(uintptr_t)text);
-    return kind == HANDED_LIST || kind == HANDED_MAP;
+    return kind == HANDED_LIST || kind == HANDED_MAP || kind == HANDED_FUNCTION;
 }
 static int64_t not_a_text(Runtime *rt, void *return_address, const char *who, const char *text) {
+    if (rt_func_value((int64_t)(uintptr_t)text)) {
+        builtin_error(rt, return_address, "%s: this is a function, not a text (f.(...) calls it, print_value shows it)", who);
+        return 0;
+    }
     bool list = rt_kind_of((int64_t)(uintptr_t)text) == HANDED_LIST;
     builtin_error(rt, return_address, "%s: this is a %s, not a text (%s)", who, list ? "list" : "map",
                   strcmp(who, "string_length") != 0 ? "print_value shows it" : list ? "list_length counts its items" : "map_length counts its keys");
@@ -1522,7 +1563,8 @@ void rt_line_ended(void) { g_line_open = false; }
 /* raise("text"): an error of the program's own */
 int64_t rt_builtin_raise(Runtime *rt, int64_t reason) {
     char number[24];
-    bool text = rt_kind_of(reason) != HANDED_NONE || rt_known_text(reason);
+    HandedKind kind = rt_kind_of(reason);
+    bool text = kind == HANDED_MEMORY || rt_is_text(reason);
     snprintf(number, sizeof(number), "%lld", (long long)reason);
     free(g_raised);
     g_raised = copy_string(text ? (const char *)(uintptr_t)reason : number);
@@ -1576,6 +1618,10 @@ int64_t rt_builtin_free(Runtime *rt, int64_t address) {
         return 0;
     }
     HandedKind kind = entry ? (HandedKind)entry->kind : HANDED_NONE;
+    if (kind == HANDED_FUNCTION) {   /* one without outside variables is only code, and stays */
+        if (rt_func_release(rt, rt_func_value(address))) rt_take_back(address);
+        return 0;
+    }
     if (kind == HANDED_LIST || kind == HANDED_MAP) rt_collection_release(kind, (void *)(uintptr_t)address);
     if (kind == HANDED_LITERAL || !rt_take_back(address)) {
         builtin_error(rt, __builtin_return_address(0), "free(0x%llx): that memory is already free, or edit never handed it out",
@@ -1604,7 +1650,7 @@ int64_t rt_builtin_exit(Runtime *rt, int64_t code) {
         return 0;
     }
     fflush(NULL);
-    if (rt->at_prompt && (rt->source || cell_at_address(rt, (uintptr_t)__builtin_return_address(0)))) {
+    if (rt->at_prompt && (rt->source || rt_cell_at(rt, (uintptr_t)__builtin_return_address(0)))) {
         rt->exit_code = (int)code;
         g_in_native = 0;
         siglongjmp(g_edit_jump, JUMPED_EXIT);
@@ -1791,7 +1837,7 @@ int64_t rt_builtin_read_file(const char *path) {
     }
     close(fd);
     buffer[length] = 0;
-    return hand_out_text((char *)buffer);
+    return hand_out_read((char *)buffer, length);
 }
 
 /* write_file(path, address, length): creates or replaces the file. Gives the bytes written. */
@@ -1955,7 +2001,7 @@ int64_t rt_builtin_tcp_recv(int64_t fd, int64_t max_bytes) {
     do { count = recv((int)fd, buffer, (size_t)max_bytes, 0); } while (count < 0 && errno == EINTR);
     if (count < 0) count = 0;
     buffer[count] = '\0';
-    return hand_out_text(buffer);
+    return hand_out_read(buffer, (size_t)count);
 }
 
 int64_t rt_builtin_tcp_close(int64_t fd) {
@@ -2338,8 +2384,9 @@ void rt_builtin_undefined_function(Runtime *rt, CodeCell *cell, uintptr_t return
         snprintf(g_runtime_error, sizeof(g_runtime_error),
                  "undefined function %s/%d, called from %s (defined: %s)", cell->name, cell->arity, caller, others);
     } else {
-        char hint[EDIT_MAX_NAME + 32];
-        hint_for_call(rt, cell->name, hint, sizeof(hint));
+        char hint[EDIT_MAX_NAME * 2 + 64];
+        if (cell->named_like_variable) snprintf(hint, sizeof(hint), " (%s is a variable: %s.(...) calls the function in it)", cell->name, cell->name);
+        else hint_for_call(rt, cell->name, hint, sizeof(hint));
         snprintf(g_runtime_error, sizeof(g_runtime_error),
                  "undefined function %s/%d, called from %s%s", cell->name, cell->arity, caller, hint);
     }

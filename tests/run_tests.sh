@@ -6,7 +6,7 @@ BIN=${EDIT_BIN:-./edit_lang}
 # Which machine code edit_lang makes: x86_64 or aarch64 (EDIT_MACHINE=aarch64 when testing an ARM64 build under qemu).
 MACHINE=${EDIT_MACHINE:-$(uname -m)}
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap '[ -z "${prompt_tests:-}" ] || kill "$prompt_tests" 2>/dev/null; rm -rf "$TMP"' EXIT
 pass=0; fail=0
 
 assert_eq() {  # name expected actual
@@ -15,6 +15,10 @@ assert_eq() {  # name expected actual
 }
 run() { "$BIN" "$1" 2>&1; }
 code() { "$BIN" -e "$1" 2>&1; }
+
+# the prompt at a terminal has its own tests, which wait a lot: they run next to these
+prompt_tests=
+if command -v python3 > /dev/null; then python3 tests/prompt.py "$BIN" > "$TMP/prompt.txt" 2>&1 & prompt_tests=$!; fi
 
 # 1: words: wrap-around, hex, true/false, interpolation
 assert_eq "words" $'-9223372036854775808\n0xff\n2\n6 * 7 = 42' \
@@ -387,10 +391,10 @@ end
 print(i)
 def g() do: once do return end
 print(g())')"
-assert_eq "break and return where they have no place" "edit: line 2: break only works inside a while
-edit: line 1: break only works inside a while
+assert_eq "break and return where they have no place" "edit: line 2: break only works inside a while or a for
+edit: line 1: break only works inside a while or a for
 edit: line 1: return only works inside a function (exit(code) ends the program)
-edit: alter f/0 failed: line 3: break only works inside a while" \
+edit: alter f/0 failed: line 3: break only works inside a while or a for" \
   "$(code $'x = 1\nbreak'; code 'def f() do break end'; code 'return 5'; code $'def f() do: 1\nwhile f() do\n  alter f() do break end\nend')"
 assert_eq "source keeps break, return, and the parentheses around x = 5" 'def f(x) do
   while 1 do
@@ -745,12 +749,12 @@ assert_eq "output without a new line" $'abc\n=> 2\nabc\nerror: line 1: x' "$(pro
 # every builtin has an entry in src/help.c, with as many arguments as it takes
 builtins=$(grep -oE 'BUILTIN\("[a-z_0-9]+", +[0-9]' src/builtins.c | sed -E 's/BUILTIN\("//; s/", +/ /')
 missing=
+names=$(cut -d' ' -f1 <<< "$builtins")
+sed 's/^/:help /' <<< "$names" | "$BIN" 2>&1 > "$TMP/help.txt"
 while read -r name count; do
-  usage=$(prompt ":help $name" | grep -E "^  $name\(" | head -1 | sed -E 's/^([^)]*\)).*/\1/')
-  [ "$name" = peek ] && usage=$(prompt ":help peek" | sed -E 's/^([^)]*\)).*/\1/')
-  case "$usage" in *"()") got=0 ;; *"("*) got=$(($(tr -cd , <<< "$usage" | wc -c) + 1)) ;; *) got=none ;; esac
-  [ "$got" = "$count" ] || missing="$missing $name:$got"
-done <<< "$builtins"
+  got=$(grep -E "^ *$name\(" "$TMP/help.txt" | sed -E "s/^ *$name\(([^)]*)\).*/\1/" | awk -F, '{ print ($0 == "" ? 0 : NF) }' | sort -u | paste -sd'|')
+  [[ "|$got|" == *"|$count|"* ]] || missing="$missing $name:$got"
+done <<< "$(grep -v "^peek " <<< "$builtins")"   # peek(...) is read_byte
 for name in $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u) def alter once while case cond if unquote; do
   prompt ":help $name" | grep -q "^error" && missing="$missing $name"
 done
@@ -775,6 +779,11 @@ assert_eq "__builtins__ is a text of builtin names" $'1\n1\n1\n0' \
      code 'print(string_contains(__builtins__, "while"))'
      code 'print(string_contains(__builtins__, "__debug__"))'
      code 'print(string_contains(__builtins__, "notabuiltin"))')"
+assert_eq "asking whether one name is built in" "-1 -1 1 1" \
+  "$(code 'names = string_split(__builtins__, " ")
+print(list_find(names, "load")); print(list_find(names, "int")); print(list_find(names, "while") >= 0); print(list_find(names, "range") >= 0)' | paste -sd' ')"
+assert_eq "__debug__length__ takes 1 to 1000 lines, and stays as it was after another value" "this is a text|this is -1|this is 0|this is 1001|16|1000" \
+  "$(code $'def set(n) do: __debug__length__ = n\nfor n in ["x", -1, 0, 1001] do\n  try do\n    set(n)\n  rescue e\n    print_string(string_slice(e, string_find(e, "this is"), string_find(e, ", called") - string_find(e, "this is")))\n  end\nend\nprint(__debug__length__); set(1000); print(__debug__length__)' | paste -sd'|')"
 assert_eq "__debug__ is nil until an error, then holds the last one" $'0\ninput: nope\nlast error: line 1: undefined variable \'nope\'' \
   "$(code 'print(__debug__)'
      prompt 'nope' 'print_string(__debug__)' | tail -n +2)"
@@ -821,7 +830,7 @@ edit: line 1:12: this text would start in the middle of a byte: the sizes before
 edit: line 1:6: after :: comes a number of bits from 1 to 64, little, big or binary, like x::16 or x::32-little
 edit: line 1:15: little turns whole bytes around, so the bits have to be 8, 16, 24, ... 64
 edit: line 1:9: the >> before this ends the binary (a shift inside << >> needs parentheses: <<(x >> 1)>>)
-edit: line 1:7: a binary can't be taken apart with = (string_byte(x, 0) reads its first byte)
+edit: <<...>> = x takes a text or a binary apart, and this is 5 (bytes_at(address, length) makes a binary from memory), called from top level, line 1
 edit: line 1:2: :: gives a value its size inside a binary, like <<x::16>>
 edit: there's a text in << >>, and 8 bits can't hold its address: write ::binary after it, like <<name::binary>>, called from top level, line 1" \
   "$(for c in '<<1::3>>' '<<1::4, "a">>' '<<1::99>>' '<<1::12-little>>' '<<16 >> 2>>' '<<a>> = 5' '5::8' 'n = "Ada"; <<n>>'; do code "$c"; done)"
@@ -935,15 +944,16 @@ assert_eq "a for doesn't mind a change of its list, or of its own name" "[1, 2, 
 assert_eq "source, rename and alter know for" $'def f(x) do\n  for y in x do\n    print(y)\n  end\nend\n1\n2\n7\n8' \
   "$(code $'def f(x) do: for y in x do: print(y)\nwrite_string(source(:f))\nrewrite(source(:f))\nrename(:f, :y, :item)\nf([1, 2])\nn = 7\nalter f(x) do for y in range(unquote(n), x) do: print(y) end\nf(9)')"
 assert_eq "mistakes with for and range say what edit has" \
-"for goes through a list, and this is 5 (for x in range(0, 5) counts from 0 to 4)
+"for goes through a list, and this is 5 (for x in range(5) counts from 0 to 4)
 for goes through a list, and this is a text (string_split(x, \"\") is a list of its letters)
 for goes through a list, and this is a map (map_keys(x) is a list of its keys)
 for: the list was freed while for went through it
 range: a list of 999999999999 numbers is too long (for x in range(...) can count that far, because it makes no list)
 line 1:7: expected 'in' after the name: for x in list do
 line 1:5: after for comes a name for the item: for x in list do
-line 1: range(min, max) takes 2 arguments, but got 1" \
-  "$(for c in 'for x in 5 do: x' 'for x in "abc" do: x' 'for x in %{1 => 2} do: x' 'q = [1, 2]; for x in q do: free(q)' 'range(0, 999999999999)' 'for x <- [1] do: x' 'for 5 in x do: 1' 'for i in range(5) do: i'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
+line 1: range takes 1 to 3 arguments, but got 4: range(max) range(min, max) range(min, max, step)
+range: a step of 0 never gets anywhere" \
+  "$(for c in 'for x in 5 do: x' 'for x in "abc" do: x' 'for x in %{1 => 2} do: x' 'q = [1, 2]; for x in q do: free(q)' 'range(0, 999999999999)' 'for x <- [1] do: x' 'for 5 in x do: 1' 'for i in range(1, 2, 3, 4) do: i' 'range(5, 1, 0)'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
 
 # ---------- text, input, time, the system ----------
 assert_eq "find, replace, split, upper, lower" '2 -1 0 "a+b+" "abc" ["a", "b", "", "c"] ["h", "é"] ["abc"] "HÉ!"|"abc1"' \
@@ -1005,7 +1015,7 @@ for attempt in 1 2 3 4 5; do   # another program may have the port
 done
 answers=$(timeout 20 "$BIN" "$TMP/client.edit" "$port" hello crash raise 2>&1 | tr -d '\0' | paste -sd'|')
 wait "$server"; server_exit=$?
-assert_eq "a server answers over TCP, and gets past two bad requests" "you said hello|sorry|sorry|you said a 0" "$answers $server_exit"
+assert_eq "a server answers over TCP, and gets past two bad requests" "you said hello|sorry|sorry|you said ab 0" "$answers $server_exit"
 
 assert_eq "a command doesn't get the program's files and connections" "same" \
   "$("$BIN" -e 'a = command_output("ls /proc/self/fd | wc -l"); fd = open("/dev/null", :read); s = tcp_listen("127.0.0.1", 0)
@@ -1024,6 +1034,88 @@ if [ "$BIN" = ./edit_lang ] && [ -x sandbox/edit_sandbox ]; then
   assert_eq "make uninstall takes only its own files" "0 precious" "$(ls "$TMP/a place/bin" | wc -l) $(cat "$TMP/precious")"
 fi
 
+# ---- continue, range with steps, texts in texts, long lines ----
+
+assert_eq "continue, in a while, a for and a try" $'1 3 5 7\n0 8\n200 600' \
+  "$(code $'x = []\nfor i in range(10) do\n  if i % 2 == 0 do: continue\n  if i > 7 do: break\n  list_add(x, i)\nend\nprint_string(list_join(x, " "))\nx = []\nfor i in range(0, 10, 4) do\n  if i == 4 do: continue\n  list_add(x, i)\nend\nprint_string(list_join(x, " "))\nx = []\nn = 0\nwhile n < 6 do\n  n = n + 1\n  if n % 2 do: continue\n  try do\n    if n == 4 do: continue\n    list_add(x, n * 100)\n  rescue\n    0\n  end\nend\nprint_string(list_join(x, " "))')"
+assert_eq "an error after continue left a try still reaches the outer one" "outer 3" \
+  "$(code $'n = 0\ntry do\n  while true do\n    n = n + 1\n    if n == 3 do: raise("outer #{n}")\n    try do: continue rescue: print(99)\n  end\nrescue e\n  print_string(string_slice(e, 0, 7))\nend' )"
+assert_eq "range with 1, 2 and 3 numbers" "[0, 1, 2]|[2, 3]|[5, 3, 1]|[0, 3, 6]|[]|[]|9 6 3 |the last one" \
+  "$(code $'print_value(range(3)); print_value(range(2, 4)); print_value(range(5, 0, -2)); print_value(range(0, 7, 3)); print_value(range(-2)); print_value(range(0, 5, -1))\nfor i in range(9, 0, -3) do: write_string("#{i} ")\nprint_string("")\nlargest = 9223372036854775807\nfor i in range(largest - 1, largest, 5) do: print_string("the last one")' | paste -sd'|')"
+assert_eq "#{...} takes a text, also one with quotes, braces and another #{...}" 'hi Ada, 3, }{ and <ADA!>|nested deep 2 }|a0x' \
+  "$(code $'name = "Ada"\nprint_string("hi #{name}, #{1 + 2}, #{"}{"} and #{"<#{string_upper("#{name}!")}>"}")\nprint_string("#{"nested #{"deep #{1 + 1} }"}"}")\nprint_string("a#{0}x")' | paste -sd'|')"
+assert_eq "#{...} refuses a list, and shows the line of a mistake inside" \
+  $'edit: #{...} puts a number or a text in, and this is a list (list_join(x, ", ") makes a text of it), called from top level, line 1\nedit: line 2: undefined variable \'zz\'' \
+  "$(code 'print_string("#{[1]}")'; code $'x = 1\ny = "#{zz}"')"
+assert_eq "a #{...} keeps the 0 bytes of a binary" '<<97, 0, 98, 33>>' "$(code 'print_value("#{<<"a", 0, "b">>}!")' | sed 's/>>.*/>>/')"
+assert_eq "a line that ends in an operator goes on" "7|1|abc|3|-1" \
+  "$(code $'print(1 +\n  2 *   # why\n\n  3)\nok = 1 == 1 and\n  2 > 1\nprint(ok)\nx = "a" <>\n  "b" <>\n  "c"\nprint_string(x)\ny =\n  3\nprint(y)\nz = 1\n-1 |> print()' | paste -sd'|')"
+assert_eq "a ; ends the line all the same" "edit: line 1:5: expected expression, but the line ends here" "$(code '1 + ; 2')"
+assert_eq "the prompt waits for the rest" $'=> 3\nerror: line 1:4: expected expression, but the line ends here' "$(prompt $'1 +\n2' $'1 +')"
+
+# ---- taking a binary apart ----
+
+assert_eq "<<...>> = x" "0xcafe 2 5 abc defg 0x1 0x234 -5 -1 251" \
+  "$(code $'header = <<0xcafe::16, 2, 5::16-little, 3, "abcdefg">>\n<<magic::16, version, size::16-little, n, name::binary-size(n), rest::binary>> = header\nprint_hex(magic); print(version); print(size); print_string(name); print_string(rest)\n<<a::4, b::12, _::binary>> = <<0x1234::16, 9>>\nprint_hex(a); print_hex(b)\n<<t::16-signed, u::8-signed>> = <<-5::16, 255>>\nprint(t); print(u)\n<<t>> = <<-5>>\nprint(t)' | paste -sd' ')"
+assert_eq "whole words, and the bytes of any address" "-2 0x1122334455667788 0x8877665544332211 0x2211" \
+  "$(code $'<<a::64, b::64-little, c::64>> = <<-2::64, 0x1122334455667788::64-little, 0x8877665544332211::64>>\nprint(a); print_hex(b); print_hex(c)\nm = allocate(8)\nstore_16(m, 0x2211)\n<<d::16-little>> = bytes_at(m, 2)\nprint_hex(d)' | paste -sd' ')"
+assert_eq "a real file: the ELF header of edit_lang" "2 1 1" \
+  "$("$BIN" -e '<<"\x7fELF", class, order, version, _::binary>> = read_file(argument(0))
+print(class); print(order); print(version)' "$(command -v bash)" 2>&1 | paste -sd' ')"
+assert_eq "binary patterns in def, case and func" "get /index|elf 2|other|other|107 118|7|none|66" \
+  "$(code $'def kind(<<"GET ", path::binary>>) do: "get " <> path\ndef kind(<<0x7f, "ELF", bits, _::binary>>) do: "elf #{bits}"\ndef kind(_) do: "other"\nprint_string(kind("GET /index")); print_string(kind(<<0x7f, "ELF", 2, 1, 1>>)); print_string(kind(5)); print_string(kind("zzz"))\ncase "k=v" do\n  <<k, "=", v>> -> print_string("#{k} #{v}")\n  _ -> print(0)\nend\ncase <<7, 8>> do\n  <<a, b>> when a > b -> print(0)\n  <<a, _>> -> print(a)\nend\ncase "abc" do\n  <<_, _>> -> print(0)\n  _ -> print_string("none")\nend\nf = func <<a, _::binary>> -> a + 1 end\nprint(f.("Ab"))' | paste -sd'|')"
+assert_eq "what doesn't fit says why" "there's a 97 where 1 has to be|it's too short, only 1 byte|1 byte is left over|it wants 9 bytes, and there are 2 left|this is a list" \
+  "$(for c in '<<1, y>> = "ab"' '<<1, y>> = <<1>>' '<<1>> = <<1, 2>>' '<<n, x::binary-size(n)>> = <<9, 1, 2>>' '<<x>> = [1]'; do code "$c"; done | grep -oE "there's a 97 where 1 has to be|it's too short, only 1 byte|1 byte is left over|it wants 9 bytes, and there are 2 left|this is a list" | paste -sd'|')"
+assert_eq "mistakes in a pattern" $'1:6: a is there twice: every part needs a name of its own (or _)\n1:6: 300 doesn\'t fit in 8 bits, so it can never be there\n1:7: a binary holds whole bytes, and these sizes leave 3 bits over (add _::5 for the rest of the last byte)\n1:12: a ::binary takes all the bytes that are left, so it has to come last (x::binary-size(4) takes 4)\n1:13: size(...) counts the bytes of a ::binary, like x::binary-size(4); a number is x::32\n1:13: signed and size(...) are for taking a binary apart: <<x::16-signed, y::binary-size(4)>> = z' \
+  "$(for c in '<<a, a>> = "ab"' '<<300>> = "a"' '<<a::3>> = "a"' '<<r::binary, x>> = "abc"' '<<x::size(4)>> = "abcd"' 'y = <<1::16-signed>>'; do code "$c"; done | sed 's/^edit: line //')"
+
+# ---- func and lambda ----
+
+assert_eq "func and lambda" "42 13 5 18 1 3628800" \
+  "$(code $'f = func x -> x * 2 end\nprint(f.(21))\nn = 10\ng = lambda x, y -> x + y + n end\nn = 1000\nprint(g.(1, 2))\nprint(func -> 5 end.())\ndef adder(n) do: func x -> x + n end\nprint(adder(5).(6) + adder(6).(1))\nh = func (x, y) when x > y ->\n  z = x - y\n  z\nend\nprint(h.(3, 2))\nfact = func self, k -> if k < 2 do: 1 else: k * self.(self, k - 1) end\nprint(fact.(fact, 10))' | paste -sd' ')"
+assert_eq "a func in a func, return, while and try in one" "27 0 16 6 once" \
+  "$(code $'def nest(n) do\n  func x ->\n    k = x * n\n    func y -> y + k + n end\n  end\nend\nprint(nest(3).(4).(12))\ndown = func k -> while k > 0 do k = k - 1 end; k end\nprint(down.(5))\nsafe = func x ->\n  if x > 5 do: return x * 2\n  try do\n    raise("no")\n  rescue e\n    6\n  end\nend\nprint(safe.(8)); print(safe.(1))\none = func -> once do print_string("once") end end\none.(); one.()' | paste -sd' ')"
+assert_eq "a freed func isn't called, and other funcs aren't touched" "7 2|this func was freed, so it can't be called anymore|7" \
+  "$(code $'n = 5\na = func x -> x + n end; b = func x -> x + n + 0 end\nplain = func x -> x * 2 end\nprint_string("#{a.(2)} #{plain.(1)}")\nfree(a)\ntry do\n  a.(2)\nrescue e\n  print_string(string_slice(e, 0, string_find(e, ", called")))\nend\nprint(b.(2))' | paste -sd'|')"
+[ -n "${ASAN_OPTIONS:-}" ] || [ "$MACHINE" != "$(uname -m)" ] ||   # AddressSanitizer keeps freed memory for a while, and qemu keeps translated code
+assert_eq "200,000 funcs that are freed take no memory" "1" \
+  "$(code $'def pages() do: string_to_integer(list_get(string_split(read_file("/proc/self/statm"), " "), 1))\ndef many() do\n  for i in range(200000) do\n    f = func x -> x + i end\n    if f.(1) != i + 1 do: raise("wrong")\n    free(f)\n  end\nend\nmany()\nbefore = pages()\nmany()\nprint(pages() - before < 50)')"
+assert_eq "source, print_value and a snapshot show a func" $'func x -> x * 2 end\nfunc x -> x + n end  (n = 5)\ndef double(list) do\n  list_map(list, func x -> x * 2 end)\nend\n[2, 4]' \
+  "$(code $'def double(list) do: list_map(list, func x -> x * 2 end)\nn = 5\nprint_value(func x -> x * 2 end); print_value(func x -> x + n end)\nwrite_string(source(:double))\nrewrite(source(:double))\nprint_value(double([1, 2]))')"
+assert_eq "a func in a live rewrite" "[16]|def h(x) do|  list_map([x], func q -> (q * 7) + x end)|end" \
+  "$(code $'def h(x) do: x\nn = 7\nalter h(x) do list_map([x], func q -> q * unquote(n) + x end) end\nprint_value(h(2))\nwrite_string(source(:h))' | paste -sd'|')"
+assert_eq "mistakes with a func" "1:9: a func has -> where Python has a colon, and an end: func x -> x * 2 end|1:12: expected 'end': func x -> x * 2 end|undefined variable 'zz'|(f is a variable: f.(...) calls the function in it)|this is a function, not a text (f.(...) calls it, print_value shows it)" \
+  "$(for c in 'lambda x: x + 1' 'func x -> x' 'f = func x -> x + zz end' 'f = func x -> x end; f(3)' 'print_string(func x -> x end)'; do code "$c"; done | sed -E "s/^edit: (line 1:? ?)?//;s/.*(\(f is)/\1/;s/^print_string: //;s/, called from.*//" | sed -E 's/^([0-9]+:)/1:\1/' | paste -sd'|')"
+assert_eq "the prompt and funcs" $'=> N  func x -> ... end  (n = 5)\n--- source [func/1 v1] ---\nfunc x ->\n  y = (x * n)\n  (y + 1)\nend\n=> 11' \
+  "$(prompt 'n = 5' $'f = func x ->\n  y = x * n\n  y + 1\nend' ':source f' 'f.(2)' | tail -n +2 | sed -E 's/[0-9]{9,}/N/')"
+
+assert_eq "list_map, list_filter, list_reduce, and list_sort in your own order" "[10, 6, 18, 2]|[10, 6, 18, 2]|[10, 6, 18, 2]|[5, 9]|18|[9, 5, 3, 1]|[\"a\", \"bb\", \"cc\", \"ddd\"]|[5, 3, 9, 1]" \
+  "$(code $'x = [5, 3, 9, 1]\ndef twice(n) do: n * 2\nprint_value(list_map(x, func n -> n * 2 end)); print_value(list_map(x, :twice)); print_value(list_map(x, code_address(:twice)))\nprint_value(list_filter(x, func n -> n > 3 end))\nprint(list_reduce(x, 0, func sum, n -> sum + n end))\ny = list_map(x, func n -> n end)\nprint_value(list_sort(y, func a, b -> a > b end))\nprint_value(list_sort(["ddd", "bb", "cc", "a"], func a, b -> string_length(a) < string_length(b) end))\nprint_value(x)' | paste -sd'|')"
+assert_eq "list functions say what they need" $'list_map: this isn\'t a function (func x -> x * 2 end makes one, and :name is one of yours)\nlist_map: the function has to take 1 value, and this one takes 2\nlist_map: there\'s no function :print_value of yours (edit\'s own print_value needs a func around it: func x -> print_value(x) end)\nlist_map: this isn\'t a list, but 5' \
+  "$(for c in 'list_map([1], 5)' 'list_map([1], func a, b -> a end)' 'list_map([1], :print_value)' 'list_map(5, func x -> x end)'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
+assert_eq "a function that changes the list, or raises, does no harm" "refused 1" \
+  "$(code $'x = [1, 2, 3]\nfor f in [func n -> free(x) end, func n -> raise("no") end] do\n  try do\n    if list_length(x) do: list_map(x, f)\n  rescue\n    0\n  end\nend\nwrite_string("refused ")\ntry do: list_sort([3, 1, 2], func a, b -> raise("no") end) rescue: print(1)' | tail -1)"
+
+# ---- C libraries ----
+
+assert_eq "functions of the C library" "5|-7|-7|<|0 2 3 4|[1, 2]|forty-two is 42" \
+  "$(code $'c = library_open("")\nprint(library_function(c, "strlen").("hello"))\natoi = library_function(c, "atoi"); print(signed_32(atoi.("-7"))); print(signed_32(0xfffffff9))\nprint_string("" <> library_function(c, "strchr").("a<", string_byte("<", 0)))\nm = allocate(32)\nfor i in range(4) do: store_word(m + i * 8, (7 * i + 3) % 5)\nzero = 0\nlibrary_function(c, "qsort").(m, 4, 8, func a, b -> load_word(a) - load_word(b) + zero end)\n<<p::64-little, q::64-little, r::64-little, s::64-little>> = bytes_at(m, 32)\nprint_string("#{p} #{q} #{r} #{s}")\nprint_value(list_map([-1, 2], library_function(c, "abs")))\nlibrary_function(c, "printf").("%s is %d\\n", "forty-two", 42)' | paste -sd'|')"
+assert_eq "mistakes with C libraries" $'library_function: there\'s no "nope" in this library\nlibrary_function: this isn\'t an open library (library_open("libm.so.6") opens one)\nlibrary_function: this isn\'t an open library (library_open("libm.so.6") opens one)\n1' \
+  "$(for c in 'library_function(library_open(""), "nope")' 'library_function(5, "a")' 'c = library_open(""); library_close(c); library_function(c, "strlen")' 'library_open("libnope.so")'; do code "$c"; done | sed "s/^edit: //;s/, called from.*//;s/^library_open: libnope.so: .*/1/")"
+assert_eq "an error in C code, and one that leaves C code, get to the rescue" "segmentation fault stop 1" \
+  "$(code $'c = library_open("")\ntry do\n  library_function(c, "strlen").(5)\nrescue e\n  write_string(string_slice(e, 0, 18) <> " ")\nend\nm = allocate(16)\ntry do\n  library_function(c, "qsort").(m, 2, 8, func a, b -> raise("stop") end)\nrescue e\n  print_string(string_slice(e, 0, 4) <> " 1")\nend')"
+
+# the example of EXTENDING.txt, with its C half (EDIT_CC: a compiler for another machine)
+CC=${EDIT_CC:-$(command -v gcc || command -v cc)}
+if [ -n "$CC" ] && { [ -n "${EDIT_CC:-}" ] || [ "$MACHINE" = "$(uname -m)" ]; }; then
+  mkdir -p "$TMP/extend"
+  "$CC" -Wall -Wextra -Werror -shared -fPIC -O2 -o "$TMP/extend/09_c_library.so" 09_c_library.c 2>&1
+  assert_eq "example 09 (functions in C)" "42 3 hahaha x = 15, y = -10 1000 -5 65" \
+    "$(cp 09_c_library.edit "$TMP/extend"; "$BIN" "$TMP/extend/09_c_library.edit" 2>&1 | paste -sd' ')"
+else
+  echo "SKIP example 09 (no C compiler for this machine)"
+fi
+
 # every word of the language has a color and can be finished with Tab
 missing=
 for word in $(sed -n '/^const char \*special_name/,/^}/p' src/ast.c | grep -oE '"[a-z_]+"' | tr -d '"') $(sed -n '/^static ExTokenKind ex_keyword/,/^}/p' src/syntax_elixir.c | grep -oE '"[a-z]+"' | tr -d '"'); do
@@ -1034,8 +1126,9 @@ printf '1 + 1\n:source f\n:help\n:colors dark\n' | EDIT_COLORS=dark EDIT_HISTORY
 assert_eq "no colors, no history and no Out[1] in a pipe" $'=> 2\n0\nerror: only a terminal has colors' \
   "$(head -1 "$TMP/piped.txt"; { cat "$TMP/piped.txt"; ls "$TMP/history" 2>/dev/null; } | grep -cE $'\e|^/'; tail -1 "$TMP/piped.txt")"
 
-if command -v python3 > /dev/null; then
-  assert_eq "the prompt at a terminal (tests/prompt.py)" "0" "$(python3 tests/prompt.py "$BIN" > "$TMP/prompt.txt" 2>&1 || cat "$TMP/prompt.txt"; tail -1 "$TMP/prompt.txt" | grep -oE '[0-9]+ failed' | cut -d' ' -f1)"
+if [ -n "$prompt_tests" ]; then
+  wait "$prompt_tests" || cat "$TMP/prompt.txt"
+  assert_eq "the prompt at a terminal (tests/prompt.py)" "0" "$(tail -1 "$TMP/prompt.txt" | grep -oE '[0-9]+ failed' | cut -d' ' -f1)"
 else
   echo "SKIP the prompt at a terminal (no python3)"
 fi

@@ -21,6 +21,7 @@ static const Topic TOPICS[] = {
     { "system",   "Time, chance, and other programs" },
     { "network",  "Network (TCP over IPv4)" },
     { "change",   "Changing code while it runs (:f names the function f, and :f/2 the one with 2 parameters)" },
+    { "library",  "C libraries (EXTENDING.txt shows how to write one, and how to add to edit itself)" },
     { "machine",  "Machine code" },
 };
 #define TOPIC_COUNT (sizeof(TOPICS) / sizeof(TOPICS[0]))
@@ -34,22 +35,24 @@ static const HelpEntry ENTRIES[] = {
     { "language", "x = 5",                         "=",               "a variable" },
     { "language", "@limit = 10",                   "@",               "a value shared by the whole program, kept inside its machine code" },
     { "language", "0xff  \"text\"  :name",         "true false nil",  "every value is one 64-bit word; true is 1, false and nil are 0" },
-    { "language", "\"5 + 5 = #{5 + 5}\"",          "#",               "a value inside a text" },
-    { "language", "+ - * / %  << >> >>>  & | ^",   NULL,              "whole numbers and their bits; / rounds toward 0" },
+    { "language", "\"5 + 5 = #{5 + 5}\"",          "#",               "a number or a text inside a new text" },
+    { "language", "+ - * / %  << >> >>>  & | ^",   NULL,              "whole numbers and their bits; / rounds toward 0. A line that ends in an operator goes on on the next" },
     { "language", "== != < <= > >=  and or not",   "and or not",      "1 or 0; == compares words, string_equal compares texts" },
     { "language", "a <> b",                        "<>",              "two texts joined into a new one" },
     { "language", "<<1, x::16, \"text\", 0>>",      "<< >> :: binary little big", "a binary: new memory with these bytes. x::16 is 16 bits, x::32-little turns them around, name::binary puts in a text" },
+    { "language", "<<a::16, rest::binary>> = x",    "signed size",     "takes a binary or a text apart; also in case and def. a::16-signed can be below 0, name::binary-size(n) is n bytes, a number or \"text\" has to be there" },
     { "language", "[1, \"two\", x]",               "[ ]",             "a list: list_get(x, 0) is its first item, list_add(x, 5) adds one" },
     { "language", "%{\"a\" => 1, :b => 2}",        "%{ } =>",         "a map from keys to values: map_get(x, \"a\"), map_set(x, \"a\", 5)" },
     { "language", "x |> f(y)",                     "|>",              "f(x, y)" },
     { "language", "if x > 5 do ... else ... end",  "if else unless",  "unless is \"if not\"; short: if x > 5 do: 1 else: 2" },
     { "language", "cond do x < 0 -> 1 ... end",    "cond",            "the first line whose condition is true" },
     { "language", "case x do 1 -> 10 ... end",     "case _",          "the first pattern that fits; _ fits everything" },
-    { "language", "for x in list do ... end",     "for in",          "once for each item, and x is the item; for x in range(0, 5) counts from 0 to 4" },
-    { "language", "while x < 10 do ... end",       "while break",     "break leaves it" },
+    { "language", "for x in list do ... end",     "for in",          "once for each item, and x is the item; for x in range(5) counts from 0 to 4" },
+    { "language", "while x < 10 do ... end",       "while break continue", "break leaves it (and a for), continue goes on with the next round" },
+    { "language", "f = func x -> x * 2 end",       "func lambda",     "a function without a name, as a value: f.(5) calls it. lambda is the same. It keeps the outside variables it uses, as they are now" },
     { "language", "try do ... rescue problem ... end", "try rescue", "an error in the first part runs the second, and problem is the message; short: try do: f() rescue: 0" },
     { "language", "return x",                      "return",          "leaves the function with x" },
-    { "language", "address.(x, y)",                NULL,              "calls the machine code at an address" },
+    { "language", "address.(x, y)",                NULL,              "calls the function at an address: a func, code_address(:f), or one of a C library" },
     { "language", "__file__",                      "__file__",        "the path of the file this code is in; nil (0) at the prompt" },
     { "language", "__line__",                      "__line__",        "the number of the line it's on" },
     { "language", "__function__",                  "__function__",    "the name of the function it's in, as a text; nil in top-level code" },
@@ -57,16 +60,16 @@ static const HelpEntry ENTRIES[] = {
     { "language", "__machine__",                   "__machine__",     "\"x86-64\" or \"ARM64\": the machine code edit_lang makes here" },
     { "language", "__loaded__",                    "__loaded__",      "true in a program run with edit_lang FILE, false in the interpreter" },
     { "language", "__pwd__",                       "__pwd__",         "the folder edit_lang is running in" },
-    { "language", "__builtins__",                   "__builtins__",    "a text of every builtin name: keywords, functions and variables" },
+    { "language", "__builtins__",                   "__builtins__",    "a text of every builtin name: keywords, functions and variables. list_find(string_split(__builtins__, \" \"), \"range\") >= 0 asks for one" },
     { "language", "__debug__",                      "__debug__",       "the last error and what you typed; nil until one happens: print_string(__debug__)" },
-    { "language", "__debug__length__",              "__debug__length__", "how many lines __debug__ keeps (16); you may set it: __debug__length__ = 40" },
+    { "language", "__debug__length__",              "__debug__length__", "how many lines __debug__ keeps (16); you may set it, from 1 to 1000: __debug__length__ = 40" },
     { "language", "# text",                        "comment",         "a comment, up to the end of the line" },
 
     { "program", "argument(n)",          NULL, "word n after the file name on the command line (0 is the first), or 0" },
     { "program", "argument_count()",     NULL, "how many words there are after the file name" },
     { "program", "exit(code)",           NULL, "ends the program with this code, 0 to 255; at the prompt it only leaves edit when you type it there yourself" },
     { "program", "load_file(path)",      NULL, "runs another file here: its functions and @attributes stay" },
-    { "program", "raise(text)",          NULL, "stops with this error, or goes to the rescue of the try around it" },
+    { "program", "raise(text)",          NULL, "stops with this error, or goes to the rescue of the try around it. A number becomes its text" },
 
     { "print", "print(x)",               NULL, "a number; for a text use print_string" },
     { "print", "print_hex(x)",           NULL, "a number in hex" },
@@ -91,7 +94,9 @@ static const HelpEntry ENTRIES[] = {
     { "text", "hex_to_string(x)",        NULL, "a number as a text in hex, with 0x" },
     { "text", "string_to_integer(text)", NULL, "the number at the start of a text (0x is hex)" },
 
-    { "lists", "range(min, max)",        NULL, "a list of the numbers from min to max - 1; in a for it only counts, and makes no list" },
+    { "lists", "range(max)",             NULL, "a list of the numbers from 0 to max - 1; in a for it only counts, and makes no list" },
+    { "lists", "range(min, max)",        NULL, "the same from min" },
+    { "lists", "range(min, max, step)",  NULL, "in steps: range(0, 10, 5) is 0, 5; range(3, 0, -1) is 3, 2, 1" },
     { "lists", "list_length(list)",      NULL, "how many items it has" },
     { "lists", "list_get(list, n)",      NULL, "item n; 0 is the first" },
     { "lists", "list_set(list, n, x)",   NULL, "puts x there instead" },
@@ -99,6 +104,10 @@ static const HelpEntry ENTRIES[] = {
     { "lists", "list_remove(list, n)",   NULL, "takes item n out, and gives it" },
     { "lists", "list_find(list, x)",     NULL, "where x is, or -1; texts are compared as text" },
     { "lists", "list_sort(list)",        NULL, "sorts it in place: numbers, then texts" },
+    { "lists", "list_sort(list, function)", NULL, "in your own order: list_sort(x, func a, b -> a > b end) puts the highest first" },
+    { "lists", "list_map(list, function)", NULL, "a new list of what the function gives for each item: list_map(x, func n -> n * 2 end)" },
+    { "lists", "list_filter(list, function)", NULL, "a new list of the items for which it gives true" },
+    { "lists", "list_reduce(list, start, function)", NULL, "one value from all of them: list_reduce(x, 0, func sum, n -> sum + n end)" },
     { "lists", "list_join(list, separator)", NULL, "one new text: list_join([\"a\", 5], \", \") is \"a, 5\"" },
     { "lists", "map_length(map)",        NULL, "how many keys it has" },
     { "lists", "map_get(map, key)",      NULL, "the key's value, or nil (0) without one" },
@@ -110,6 +119,7 @@ static const HelpEntry ENTRIES[] = {
 
     { "memory", "allocate(bytes)",         NULL, "new memory, filled with 0: gives its address" },
     { "memory", "free(address)",           NULL, "gives it back" },
+    { "memory", "bytes_at(address, length)", NULL, "a new binary with the bytes that are there" },
     { "memory", "load_word(address)",      NULL, "reads 8 bytes" },
     { "memory", "load_32(address)",        NULL, "reads 4 bytes" },
     { "memory", "load_16(address)",        NULL, "reads 2 bytes" },
@@ -162,6 +172,11 @@ static const HelpEntry ENTRIES[] = {
     { "change", "versions(:f)",            NULL, "how many versions it has" },
     { "change", "rename(:f, :old, :new)",  NULL, "renames a variable inside it" },
     { "change", "snapshot(path)",          NULL, "writes the program as it is now to a file" },
+
+    { "library", "library_open(path)",     NULL, "opens one, like \"libm.so.6\" or \"./mine.so\"; \"\" is the C library that's always there" },
+    { "library", "library_function(library, name)", NULL, "the address of a function in it: strlen = library_function(c, \"strlen\"); strlen.(\"hi\")" },
+    { "library", "library_close(library)", NULL, "closes it; its functions can't be called anymore" },
+    { "library", "signed_32(x)",           NULL, "for a C function that gives an int: makes a number of it that can be below 0" },
 
     { "machine", "inspect_ast(:f)",        NULL, "shows its source" },
     { "machine", "inspect_asm(:f)",        NULL, "shows its instructions" },
@@ -227,6 +242,8 @@ int64_t rt_builtins_text(Runtime *rt) {
 void help_each_name(void (*visit)(void *context, const char *name), void *context) {
     for (size_t i = 0; i < ENTRY_COUNT; i++) {
         if (strcmp(ENTRIES[i].topic, "language") == 0) continue;
+        size_t same = strcspn(ENTRIES[i].usage, "(") + 1;   /* range(max), range(min, max): one name */
+        if (i > 0 && strncmp(ENTRIES[i].usage, ENTRIES[i - 1].usage, same) == 0) continue;
         const char *word = ENTRIES[i].words ? ENTRIES[i].words : ENTRIES[i].usage;
         while (*word) {
             char name[EDIT_MAX_NAME];
@@ -320,6 +337,9 @@ static const char *keyword_description(const char *word) {
         { "for",       "run a block for each item of a list (for x in list do ... end)" },
         { "in",        "stands between the name and the list of a for" },
         { "break",     "leave the nearest while or for" },
+        { "continue",  "go on with its next round" },
+        { "func",      "a function without a name, as a value (f = func x -> x * 2 end, f.(5))" },
+        { "lambda",    "another word for func" },
         { "return",    "leave a function with a value" },
         { "try",       "run a block, and catch an error in it" },
         { "rescue",    "what to do after an error in a try" },
@@ -596,7 +616,8 @@ void hint_for_call(Runtime *rt, const char *name, char *buffer, size_t size) {
     buffer[0] = '\0';
     Closest closest = { .wanted = name };
     offer_functions(rt, &closest, false);
-    if (closest.name[0]) snprintf(buffer, size, " (did you mean %s?)", closest.name);
+    if (rt_find_variable(rt, name)) snprintf(buffer, size, " (%s is a variable: %s.(...) calls the function in it)", name, name);
+    else if (closest.name[0]) snprintf(buffer, size, " (did you mean %s?)", closest.name);
 }
 
 /* The same for a :name given to a builtin that wants one of the program's own functions. */
@@ -613,6 +634,16 @@ void hint_for_function_name(Runtime *rt, const char *name, char *buffer, size_t 
 
 /* "print(x) takes 1 argument, but got 0" */
 void describe_argument_count(const char *name, size_t got, char *buffer, size_t size) {
+    size_t least = 0, most = EDIT_MAX_ARGS;
+    while (least <= most && !find_builtin_call(name, least)) least++;
+    while (most > least && !find_builtin_call(name, most)) most--;
+    if (least < most) {   /* range takes 1 to 3 arguments, but got 4: range(max), range(min, max), ... */
+        size_t used = (size_t)snprintf(buffer, size, "%s takes %zu %s %zu arguments, but got %zu:", name, least, most - least == 1 ? "or" : "to", most, got);
+        for (size_t i = 0; i < ENTRY_COUNT && used < size; i++) {
+            if (entry_is(&ENTRIES[i], name)) used += (size_t)snprintf(buffer + used, size - used, " %s", ENTRIES[i].usage);
+        }
+        return;
+    }
     const HelpEntry *entry = find_entry(name);
     const char *arguments = entry ? strchr(entry->usage, '(') : "()";
     bool or_more = strstr(arguments, ", ...") != NULL;

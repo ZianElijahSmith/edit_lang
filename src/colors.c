@@ -53,6 +53,7 @@ static const struct { const char *word; Color color; } WORDS[] = {
     { "def", COLOR_MACRO },     { "defmodule", COLOR_MACRO }, { "alter", COLOR_MACRO },  { "unquote", COLOR_MACRO },
     { "bake", COLOR_MACRO },    { "once", COLOR_MACRO },      { "if", COLOR_MACRO },     { "unless", COLOR_MACRO },
     { "cond", COLOR_MACRO },    { "case", COLOR_MACRO },      { "while", COLOR_MACRO },  { "break", COLOR_MACRO },
+    { "continue", COLOR_MACRO }, { "func", COLOR_MACRO },     { "lambda", COLOR_MACRO },
     { "for", COLOR_MACRO },     { "in", COLOR_KEYWORD },
     { "try", COLOR_MACRO },     { "rescue", COLOR_KEYWORD },
     { "return", COLOR_MACRO },  { "do", COLOR_KEYWORD },      { "end", COLOR_KEYWORD },  { "else", COLOR_KEYWORD },
@@ -80,6 +81,21 @@ static Color word_color(const char *word, size_t length) {
 
 static size_t color_part(const char *code, size_t at, size_t end, unsigned char *colors, int depth);
 
+/* Where the } of a #{ is, or "end": the same way as skip_interpolation in syntax_elixir.c, past braces and texts inside it */
+static size_t inserted_end(const char *code, size_t at, size_t end, int depth) {
+    for (int braces = 1; at < end; at++) {
+        if (code[at] == '{') braces++;
+        else if (code[at] == '}' && --braces == 0) return at;
+        else if (code[at] == '"') {
+            for (at++; at < end && code[at] != '"'; at++) {
+                if (code[at] == '\\') at++;
+                else if (code[at] == '#' && at + 1 < end && code[at + 1] == '{' && depth < MAX_TEXTS_IN_TEXTS) at = inserted_end(code, at + 2, end, depth + 1);
+            }
+        }
+    }
+    return end;
+}
+
 /* A text, from its first quote. Gives the place after it, and sets *unfinished if it has no end. */
 static size_t color_text(const char *code, size_t at, size_t end, unsigned char *colors, int depth, bool *unfinished) {
     colors[at++] = COLOR_STRING;
@@ -93,12 +109,7 @@ static size_t color_text(const char *code, size_t at, size_t end, unsigned char 
         } else if (code[at] == '#' && at + 1 < end && code[at + 1] == '{' && depth < MAX_TEXTS_IN_TEXTS) {
             colors[at] = colors[at + 1] = COLOR_INSERTED;
             size_t start = at + 2;
-            int braces = 1;
-            /* the same way as elixir_tokenize: every brace counts, also one inside a text */
-            for (at = start; at < end; at++) {
-                if (code[at] == '{') braces++;
-                else if (code[at] == '}' && --braces == 0) break;
-            }
+            at = inserted_end(code, start, end, 0);
             color_part(code, start, at, colors, depth + 1);
             if (at < end) colors[at++] = COLOR_INSERTED;
         } else {
@@ -176,8 +187,9 @@ size_t block_indent(const char *code, size_t length) {
         size_t start = at++;
         if (!starts_name(code[start])) continue;
         while (at < length && in_name(code[at])) at++;
-        if (colors[start] != COLOR_KEYWORD) continue;
-        if (at - start == 2 && memcmp(code + start, "do", 2) == 0) {
+        bool func = colors[start] == COLOR_MACRO && ((at - start == 4 && memcmp(code + start, "func", 4) == 0) || (at - start == 6 && memcmp(code + start, "lambda", 6) == 0));
+        if (colors[start] != COLOR_KEYWORD && !func) continue;
+        if (func || (at - start == 2 && memcmp(code + start, "do", 2) == 0)) {
             size_t indent = 0;
             while (code[line + indent] == ' ') indent++;
             if (depth < 256) indents[depth] = indent;

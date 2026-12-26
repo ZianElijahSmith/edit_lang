@@ -202,6 +202,17 @@ def blocks(s):
 
 
 @session
+def funcs_and_long_lines(s):
+    s.typed("f = func x ->\ry = x * 2\ry + 1\rend", ["In [1]: f = func x ->", "   ...:   y = x * 2", "   ...:   y + 1", "   ...: end"])
+    s.press("\r"); s.ready()
+    same(s.line("f.(5)"), "=> 11")
+    same(s.line("list_map([1, 2], func x -> x + 1 end)").split("  ")[1], "[2, 3]")   # one line, so nothing waits
+    s.typed("1 +\r", ["In [4]: 1 +", "   ...:"])
+    same(s.line("2"), "=> 3")
+    s.typed('x = "a#{"}"}b\r', ["In [5]: x = \"a#{\"}\"}b", "error: line 1:5: unterminated string", "In [6]:"])
+
+
+@session
 def numbers(s):
     """Only code is counted, not commands or empty lines."""
     s.line("7"); s.line(""); s.line(":history variables")
@@ -565,7 +576,7 @@ def ctrl_c_at_random_moments(body, seed, count=60):
 def main():
     tests = [(f.__name__, f, ()) for f in (arrow_keys, leaving_an_unfinished_block, the_program_gets_a_normal_terminal, ctrl_c_while_it_waits, ctrl_c_gets_past_a_rescue, a_try_while_typing, ctrl_c_right_after_enter,
              output_without_a_new_line, blocks, numbers, undo_and_yank, finding_earlier_ones, tab, tab_and_files, history_is_kept, colors,
-             another_window_size, a_paste_of_many_lines, a_long_paste, stopped_from_outside, a_terminal_without_cursor_keys)]
+             funcs_and_long_lines, another_window_size, a_paste_of_many_lines, a_long_paste, stopped_from_outside, a_terminal_without_cursor_keys)]
     tests += [(f"typing at random, {columns} columns, {height} rows", typing, (columns, height, SEED + columns + height)) for columns, height in ((11, 24), (20, 24), (80, 24), (20, 4), (11, 2), (60, 5))]
     tests += [(f"Ctrl+C at random in {body}", ctrl_c_at_random_moments, (body, SEED + number)) for number, body in enumerate(LOOPS)]
     tests = [test for test in tests if ONLY in test[0]]

@@ -161,6 +161,13 @@ typedef struct { bool whole, map; size_t count; int level; } Shown;
 
 static void show_part(int64_t value, bool whole, int level);
 
+/* func x -> x + n end  (n = 5) */
+static void show_captured(const char *name, int64_t value, size_t index) {
+    printf("%s%s = ", index == 0 ? "  (" : ", ", name);
+    if (rt_func_cell(value)) fputs("a func", stdout);
+    else show_part(value, false, SHOWN_LEVELS);
+}
+
 static void show_item(void *context, int64_t key, int64_t value) {
     Shown *shown = context;
     if (!shown->whole && shown->count >= SHOWN_ITEMS) return;
@@ -188,6 +195,10 @@ static void show_part(int64_t value, bool whole, int level) {
         if (level < SHOWN_LEVELS && shown.count < count) printf(", ...%s  (%zu items)", map ? "}" : "]", count);
         else fputs(map ? "}" : "]", stdout);
     }
+    else if (kind == HANDED_FUNCTION) {
+        rt_show_func(value, whole, stdout, whole || level == 0 ? show_captured : NULL);
+        if ((whole || level == 0) && rt_func_cell(value)->ast->captures.count > 0) putchar(')');
+    }
     else printf("%s%lld%s", color(COLOR_NUMBER), (long long)value, color_end());
 }
 
@@ -196,7 +207,7 @@ void show_value(int64_t value, bool whole) { show_part(value, whole, 0); }
 /* Is there more to see at this address than a number? */
 static bool has_contents(int64_t value) {
     HandedKind kind = rt_kind_of(value);
-    return rt_known_text(value) || kind == HANDED_BYTES || kind == HANDED_LIST || kind == HANDED_MAP;
+    return rt_known_text(value) || kind == HANDED_BYTES || kind == HANDED_LIST || kind == HANDED_MAP || kind == HANDED_FUNCTION;
 }
 
 /* "5", or "94705781874736  "hello"" when that's the address of something edit made */
@@ -325,6 +336,8 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
         return;
     }
     char *name = plain_name(argument);
+    const TopVariable *variable = rt_find_cell_by_name(rt, name) ? NULL : rt_find_variable(rt, name);
+    if (variable && rt_func_cell(variable->value)) name = (char *)(uintptr_t)variable->value;   /* f = func x -> x end, and :source f */
     CodeCell *cell = rt_resolve_cell(rt, name, NULL, error, sizeof(error));
     if (!cell) {
         size_t used = strlen(error);
@@ -479,7 +492,8 @@ static void show_result(Runtime *rt, const Expr *last, int64_t value) {
             fputs("(that's the address of ", stdout);
             show_value(value, false);
             printf(": %s shows the %s)\n", rt_known_text(value) ? "print_string" : "print_value",
-                   rt_known_text(value) ? "text" : rt_kind_of(value) == HANDED_LIST ? "list" : rt_kind_of(value) == HANDED_MAP ? "map" : "bytes");
+                   rt_known_text(value) ? "text" : rt_kind_of(value) == HANDED_LIST ? "list" : rt_kind_of(value) == HANDED_MAP ? "map" :
+                   rt_kind_of(value) == HANDED_FUNCTION ? "function" : "bytes");
         }
         return;
     }

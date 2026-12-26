@@ -71,6 +71,7 @@ static const char *describe_word(int64_t word, char *buffer, size_t size) {
         case HANDED_LIST:   return "a list";
         case HANDED_MAP:    return "a map";
         case HANDED_MEMORY: return "memory from allocate";
+        case HANDED_FUNCTION: return "a function";
         default: snprintf(buffer, size, "%lld", (long long)word); return buffer;
     }
 }
@@ -148,6 +149,85 @@ int64_t rt_builtin_list_sort(Runtime *rt, int64_t word) {
     return word;
 }
 
+/* ---------- Lists and functions ---------- */
+
+typedef int64_t (*Function1)(int64_t);
+typedef int64_t (*Function2)(int64_t, int64_t);
+
+/* The function may change the list, or even free it, so every round looks at it again. */
+static bool next_item(int64_t word, size_t i, int64_t *item) {
+    if (rt_kind_of(word) != HANDED_LIST) return false;
+    const List *list = (const List *)(uintptr_t)word;
+    if (i >= list->count) return false;
+    *item = list->items[i];
+    return true;
+}
+
+/* A new list of what the function gives for each item */
+int64_t rt_builtin_list_map(Runtime *rt, int64_t word, int64_t function) {
+    if (!need_list(rt, CALLER, "list_map", word)) return 0;
+    Function1 call = (Function1)(uintptr_t)rt_need_function(rt, CALLER, "list_map", function, 1);
+    if (!call) return 0;
+    int64_t made = rt_list_new(), item;
+    for (size_t i = 0; next_item(word, i, &item); i++) list_push((List *)(uintptr_t)made, call(item));
+    return made;
+}
+
+/* A new list of the items for which the function gives true */
+int64_t rt_builtin_list_filter(Runtime *rt, int64_t word, int64_t function) {
+    if (!need_list(rt, CALLER, "list_filter", word)) return 0;
+    Function1 call = (Function1)(uintptr_t)rt_need_function(rt, CALLER, "list_filter", function, 1);
+    if (!call) return 0;
+    int64_t made = rt_list_new(), item;
+    for (size_t i = 0; next_item(word, i, &item); i++) if (call(item)) list_push((List *)(uintptr_t)made, item);
+    return made;
+}
+
+/* start, then f.(start, item 0), then f.(that, item 1), ... */
+int64_t rt_builtin_list_reduce(Runtime *rt, int64_t word, int64_t start, int64_t function) {
+    if (!need_list(rt, CALLER, "list_reduce", word)) return 0;
+    Function2 call = (Function2)(uintptr_t)rt_need_function(rt, CALLER, "list_reduce", function, 2);
+    if (!call) return 0;
+    int64_t total = start, item;
+    for (size_t i = 0; next_item(word, i, &item); i++) total = call(total, item);
+    return total;
+}
+
+/* Merge sort: items that go in either order stay as they were, and a function that contradicts itself does no harm. */
+static void merge_sort(int64_t *items, int64_t *spare, size_t count, Function2 goes_first) {
+    if (count < 2) return;
+    size_t half = count / 2, left = 0, right = half;
+    merge_sort(items, spare, half, goes_first);
+    merge_sort(items + half, spare, count - half, goes_first);
+    for (size_t i = 0; i < count; i++) {
+        bool take_right = left == half || (right < count && goes_first(items[right], items[left]));
+        spare[i] = take_right ? items[right++] : items[left++];
+    }
+    memcpy(items, spare, count * sizeof(int64_t));
+}
+
+/* Sorts it in place: the function says whether its first value goes before its second. */
+int64_t rt_builtin_list_sort_by(Runtime *rt, int64_t word, int64_t function) {
+    List *list = need_list(rt, CALLER, "list_sort", word);
+    if (!list) return 0;
+    Function2 goes_first = (Function2)(uintptr_t)rt_need_function(rt, CALLER, "list_sort", function, 2);
+    if (!goes_first || list->count < 2) return word;
+    /* on a copy: the function could do anything to the list. An error in it leaves the list as it was */
+    size_t count = list->count;
+    int64_t copy = rt_list_new();
+    List *work = (List *)(uintptr_t)copy;
+    work->items = grow(NULL, 2 * count * sizeof(int64_t));
+    work->count = count;
+    work->capacity = 2 * count;
+    memcpy(work->items, list->items, count * sizeof(int64_t));
+    merge_sort(work->items, work->items + count, count, goes_first);
+    if (rt_kind_of(word) == HANDED_LIST && list->count == count) memcpy(list->items, work->items, count * sizeof(int64_t));
+    rt_collection_release(HANDED_LIST, work);
+    rt_take_back(copy);
+    free(work);
+    return word;
+}
+
 /* The next item of a for. The list may have changed since the last one, so everything is checked again. */
 int64_t rt_for_item(Runtime *rt, int64_t word, int64_t n) {
     HandedKind kind = rt_kind_of(word);
@@ -160,17 +240,25 @@ int64_t rt_for_item(Runtime *rt, int64_t word, int64_t n) {
     if (n > 0) rt_error(rt, CALLER, "for: the list was freed while for went through it");
     else if (kind == HANDED_MAP) rt_error(rt, CALLER, "for goes through a list, and this is a map (map_keys(x) is a list of its keys)");
     else if (rt_is_text(word)) rt_error(rt, CALLER, "for goes through a list, and this is %s (string_split(x, \"\") is a list of its letters)", what);
-    else rt_error(rt, CALLER, "for goes through a list, and this is %s (for x in range(0, 5) counts from 0 to 4)", what);
+    else rt_error(rt, CALLER, "for goes through a list, and this is %s (for x in range(5) counts from 0 to 4)", what);
     return 0;
 }
 
 #define RANGE_MOST 100000000   /* 800 MB: more is surely a mistake, and could fill the computer's memory */
 
+static int64_t range_count(Runtime *rt, void *caller, int64_t min, int64_t max, int64_t step) {
+    if (step == 0) { rt_error(rt, caller, "range: a step of 0 never gets anywhere"); return 0; }
+    uint64_t distance = step > 0 ? (max > min ? (uint64_t)max - (uint64_t)min : 0) : (min > max ? (uint64_t)min - (uint64_t)max : 0);
+    uint64_t size = step > 0 ? (uint64_t)step : 0 - (uint64_t)step;
+    return (int64_t)(distance / size + (distance % size != 0));   /* as an unsigned number */
+}
+int64_t rt_range_count(Runtime *rt, int64_t min, int64_t max, int64_t step) { return range_count(rt, CALLER, min, max, step); }
+
 /* The numbers from min up to, but not with, max. A for with range(...) in it never comes here: it counts by itself. */
-int64_t rt_builtin_range(Runtime *rt, int64_t min, int64_t max) {
-    uint64_t count = max > min ? (uint64_t)max - (uint64_t)min : 0;
+static int64_t range_list(Runtime *rt, void *caller, int64_t min, int64_t max, int64_t step) {
+    uint64_t count = (uint64_t)range_count(rt, caller, min, max, step);
     if (count > RANGE_MOST) {
-        rt_error(rt, CALLER, "range: a list of %llu numbers is too long (for x in range(...) can count that far, because it makes no list)",
+        rt_error(rt, caller, "range: a list of %llu numbers is too long (for x in range(...) can count that far, because it makes no list)",
                  (unsigned long long)count);
         return 0;
     }
@@ -179,9 +267,12 @@ int64_t rt_builtin_range(Runtime *rt, int64_t min, int64_t max) {
     List *list = (List *)(uintptr_t)word;
     list->items = grow(NULL, count * sizeof(int64_t));
     list->count = list->capacity = count;
-    for (uint64_t i = 0; i < count; i++) list->items[i] = min + (int64_t)i;
+    for (uint64_t i = 0; i < count; i++) list->items[i] = (int64_t)((uint64_t)min + i * (uint64_t)step);
     return word;
 }
+int64_t rt_builtin_range(Runtime *rt, int64_t min, int64_t max) { return range_list(rt, CALLER, min, max, 1); }
+int64_t rt_builtin_range_to(Runtime *rt, int64_t max) { return range_list(rt, CALLER, 0, max, 1); }
+int64_t rt_builtin_range_step(Runtime *rt, int64_t min, int64_t max, int64_t step) { return range_list(rt, CALLER, min, max, step); }
 
 /* ---------- Text that grows ---------- */
 
@@ -219,6 +310,164 @@ int64_t rt_builtin_list_join(Runtime *rt, int64_t word, const char *separator) {
         text_add(&text, part, rt_text_length(part));
     }
     return text_done(&text);
+}
+
+/* "a #{x} b" is one new text. What's between its parts leaves nothing behind that the program would have to free. */
+int64_t rt_text_start(void) {
+    Text *text = rt_take_memory(sizeof(Text));
+    memset(text, 0, sizeof(*text));
+    return (int64_t)(uintptr_t)text;
+}
+
+void rt_text_add(Runtime *rt, int64_t builder, int64_t value) {
+    Text *text = (Text *)(uintptr_t)builder;
+    HandedKind kind = rt_kind_of(value);
+    if (rt_is_text(value)) {
+        const char *part = (const char *)(uintptr_t)value;
+        if (kind == HANDED_BYTES) text->bytes = true;
+        text_add(text, part, rt_text_length(part));
+    } else if (kind == HANDED_LIST || kind == HANDED_MAP || kind == HANDED_FUNCTION) {
+        free(text->text);
+        free(text);
+        rt_error(rt, CALLER, "#{...} puts a number or a text in, and this is %s", kind == HANDED_LIST ? "a list (list_join(x, \", \") makes a text of it)" :
+                 kind == HANDED_MAP ? "a map (print_value shows it)" : "a function (f.(...) calls it)");
+    } else {
+        char number[24];
+        text_add(text, number, (size_t)snprintf(number, sizeof(number), "%lld", (long long)value));
+    }
+}
+
+int64_t rt_text_end(int64_t builder) {
+    Text text = *(Text *)(uintptr_t)builder;
+    free((void *)(uintptr_t)builder);
+    return text_done(&text);
+}
+
+/* ---------- Taking a binary apart ---------- */
+
+typedef enum { PART_SKIP, PART_NAME, PART_NUMBER, PART_TEXT } PartKind;
+typedef struct {
+    PartKind    kind;
+    uint16_t    format;
+    size_t      size_slot;   /* BYTES_SIZED: where the number of bytes is */
+    int64_t     number;      /* PART_NUMBER: what has to be there */
+    const char *text;        /* PART_TEXT: this has to be there; PART_NAME: its name */
+} BytesPart;
+struct BytesPattern { size_t count; BytesPart parts[]; };
+
+const BytesPattern *rt_make_bytes_pattern(Runtime *rt, const Expr *pattern) {
+    size_t count = pattern->as.bytes.items.count;
+    BytesPattern *made = grow(NULL, sizeof(BytesPattern) + count * sizeof(BytesPart));
+    made->count = count;
+    for (size_t i = 0; i < count; i++) {
+        const Expr *item = pattern->as.bytes.items.items[i], *size = pattern->as.bytes.sizes[i];
+        BytesPart *part = &made->parts[i];
+        *part = (BytesPart){ .format = pattern->as.bytes.formats[i], .size_slot = i };
+        if (item->kind == EXPR_INT) { part->kind = PART_NUMBER; part->number = item->as.int_value; }
+        else if (item->kind == EXPR_STRING) { part->kind = PART_TEXT; part->text = (const char *)(uintptr_t)rt_intern_string(rt, item->as.string_value); }
+        else if (strcmp(item->as.var.name, "_") != 0) { part->kind = PART_NAME; part->text = (const char *)(uintptr_t)rt_intern_string(rt, item->as.var.name); }
+        int earlier = size && size->kind == EXPR_VAR ? bytes_name_index(pattern, i, size->as.var.name) : -1;
+        if (earlier >= 0) part->size_slot = (size_t)earlier;
+    }
+    rt->patterns = grow(rt->patterns, (rt->pattern_count + 1) * sizeof(BytesPattern *));
+    rt->patterns[rt->pattern_count++] = made;
+    return made;
+}
+
+/* A number of "bits" bits that starts at bit "at" */
+static int64_t read_bits(const unsigned char *bytes, size_t at, uint16_t format) {
+    int bits = format & BYTES_BITS;
+    uint64_t value = 0;
+    if (at % 8 == 0 && bits % 8 == 0) {
+        for (int i = 0; i < bits / 8; i++) {
+            if (format & BYTES_LITTLE) value |= (uint64_t)bytes[at / 8 + (size_t)i] << (i * 8);
+            else value = value << 8 | bytes[at / 8 + (size_t)i];
+        }
+    } else {
+        for (int i = 0; i < bits; i++) {   /* the same order as in <<x::12>> */
+            int to = format & BYTES_LITTLE ? (i / 8) * 8 + 7 - i % 8 : bits - 1 - i;
+            size_t from = at + (size_t)i;
+            value |= (uint64_t)((bytes[from / 8] >> (7 - from % 8)) & 1) << to;
+        }
+    }
+    if ((format & BYTES_SIGNED) && bits < 64 && (value >> (bits - 1) & 1)) value |= ~0ull << bits;
+    return (int64_t)value;
+}
+
+static int64_t no_match(Runtime *rt, void *caller, int64_t must, const char *format, long long a, long long b) {
+    if (!must) return 0;
+    char why[200];
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+    snprintf(why, sizeof(why), format, a, b);
+#pragma GCC diagnostic pop
+    rt_error(rt, caller, "<<...>> = x doesn't fit: %s", why);
+    return 0;
+}
+
+/* First everything is compared, and only then the parts get their memory: a pattern that doesn't fit leaves nothing behind. */
+int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots, int64_t value, int64_t must) {
+    if (!rt_is_text(value)) {
+        char number[24];
+        if (must) rt_error(rt, CALLER, "<<...>> = x takes a text or a binary apart, and this is %s (bytes_at(address, length) makes a binary from memory)",
+                           describe_word(value, number, sizeof(number)));
+        return 0;
+    }
+    const char *source = (const char *)(uintptr_t)value;
+    const unsigned char *bytes = (const unsigned char *)source;
+    size_t total = rt_text_length(source) * 8, at = 0;
+    size_t starts[pattern->count + 1], lengths[pattern->count + 1];
+    for (size_t i = 0; i < pattern->count; i++) {
+        const BytesPart *part = &pattern->parts[i];
+        size_t left = total - at;
+        if (part->format & BYTES_BINARY) {
+            size_t length = left / 8;
+            if (part->kind == PART_TEXT) {
+                length = strlen(part->text);
+                if (length > left / 8 || memcmp(bytes + at / 8, part->text, length) != 0) return no_match(rt, CALLER, must, "at byte %lld there isn't the text that has to be there", (long long)(at / 8), 0);
+            } else if (part->format & BYTES_SIZED) {
+                int64_t size = slots[part->size_slot];
+                if (size < 0 || (uint64_t)size > left / 8) return no_match(rt, CALLER, must, "it wants %lld bytes, and there are %lld left", (long long)size, (long long)(left / 8));
+                length = (size_t)size;
+            }
+            starts[i] = at / 8;
+            lengths[i] = length;
+            at += length * 8;
+            continue;
+        }
+        size_t bits = part->format & BYTES_BITS;
+        if (bits > left) return no_match(rt, CALLER, must, "it's too short, only %lld bytes", (long long)(total / 8), 0);
+        int64_t number = read_bits(bytes, at, part->format);
+        if (part->kind == PART_NUMBER) {
+            uint64_t mask = bits == 64 ? ~0ull : (1ull << bits) - 1;
+            if (((uint64_t)number & mask) != ((uint64_t)part->number & mask)) return no_match(rt, CALLER, must, "there's a %lld where %lld has to be", (long long)number, (long long)part->number);
+        } else if (part->kind == PART_NAME) slots[i] = number;
+        at += bits;
+    }
+    if (at != total) {
+        return no_match(rt, CALLER, must, total - at == 8 ? "1 byte is left over (rest::binary at the end takes it, or _::binary)" :
+                        "%lld bytes are left over (rest::binary at the end takes them, or _::binary)", (long long)((total - at) / 8), 0);
+    }
+    for (size_t i = 0; i < pattern->count; i++) {
+        if (pattern->parts[i].kind != PART_NAME || !(pattern->parts[i].format & BYTES_BINARY)) continue;
+        char *copy = rt_take_memory(lengths[i] + 1);
+        memcpy(copy, source + starts[i], lengths[i]);
+        copy[lengths[i]] = '\0';
+        slots[i] = rt_hand_out_like(source, copy, lengths[i]);
+    }
+    return 1;
+}
+
+/* A new binary with the bytes that are in memory there */
+int64_t rt_builtin_bytes_at(Runtime *rt, int64_t address, int64_t length) {
+    if (address == 0 || length < 0) {
+        rt_error(rt, CALLER, address ? "bytes_at: the length can't be %lld" : "bytes_at: there's no memory at address %lld", (long long)(address ? length : address));
+        return 0;
+    }
+    char *copy = rt_take_memory((size_t)length + 1);
+    memcpy(copy, (const void *)(uintptr_t)address, (size_t)length);
+    copy[length] = '\0';
+    return rt_hand_out(copy, HANDED_BYTES, (size_t)length);
 }
 
 /* ---------- Maps ---------- */
@@ -372,7 +621,7 @@ void rt_visit_collection(int64_t word, void (*visit)(void *context, int64_t key,
 
 /* free_all(x): x, and if it's a list or map, everything in it. The work list keeps this flat, however deep x is;
  * what's in there twice, or not from edit, is left alone. */
-int64_t rt_builtin_free_all(int64_t word) {
+int64_t rt_builtin_free_all(Runtime *rt, int64_t word) {
     List work = { 0 };
     list_push(&work, word);
     while (work.count > 0) {
@@ -388,6 +637,10 @@ int64_t rt_builtin_free_all(int64_t word) {
             for (size_t i = 0; i < map->pair_count; i++) if (map->pairs[i].used) list_push(&work, map->pairs[i].value);
         }
         if (kind == HANDED_LIST || kind == HANDED_MAP) rt_collection_release(kind, memory);
+        if (kind == HANDED_FUNCTION) {
+            if (rt_func_release(rt, rt_func_value(next))) rt_take_back(next);
+            continue;
+        }
         rt_take_back(next);
         free(memory);
     }

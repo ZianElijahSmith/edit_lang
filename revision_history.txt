@@ -1,6 +1,7 @@
 Edit_lang revision history
 ==========================
-Newest last. Commit ids are in brackets; "not committed yet" means it's in the folder but not in git.
+Newest last. Commit ids are in brackets. The newest entry has none yet: it can't know the id
+of the commit it's part of, so it gets it with the next one.
 
 
 2026-12-23: Edit splits off from Alter  [d743ed6]
@@ -621,8 +622,8 @@ tests now
   prompt at a terminal: 41. AddressSanitizer finds nothing. Not run on the phone yet.
 
 
-2026-12-26: exit at the prompt  [not committed yet]
----------------------------------------------------
+2026-12-26: exit at the prompt  [39d5cf6]
+-----------------------------------------
 
 fixed
 - :load of a file that calls exit closed the prompt too, without a word, which looked like
@@ -633,3 +634,48 @@ fixed
 
 tests now
 - edit: 203 (3 new). melbox: 100. prompt at a terminal: 41. Not run on the phone yet.
+
+
+2026-12-26: func, C libraries, and taking binaries apart
+--------------------------------------------------------
+
+new
+- func x -> x * 2 end is a function without a name, as a value: f.(5) calls it. lambda is
+  the same word. It keeps the values of the outside variables it uses. The prompt shows
+  its code, and source(f), :source f and :asm f work on it.
+- list_map, list_filter, list_reduce, and list_sort(list, function) for your own order.
+- <<magic::16, n, name::binary-size(n), rest::binary>> = x takes a binary or a text apart,
+  also in case, def and func. Edit could read bytes before (load_16, string_byte,
+  hex_dump, ...); this is the short way. x::16-signed can be below 0.
+- bytes_at(address, length) makes a binary of any memory.
+- C libraries: library_open, library_function, library_close, and signed_32 for an int.
+  C can call a func too.
+- EXTENDING.txt: how to call C, write a library, and add a builtin to edit_lang itself.
+  Example 09 has a C half and an edit half.
+- continue goes on with the next round of a while or a for.
+- range(max) and range(min, max, step).
+
+changed
+- "#{x}" puts in the text when x is a text or a binary, and not its address. A list, map
+  or func in it is an error that says what to do.
+- A line that ends in an operator or an = goes on in the next one. The prompt waits for it.
+- "#{...}" can have texts with quotes and braces in it.
+- read_file and tcp_recv give a binary when there are 0 bytes in it, so string_length
+  is right. Before, a text ended at the first one.
+- continue, func and lambda are words of the language now, so they can't be names.
+- melbox check lists library_open, and looks inside funcs.
+
+fixed (three of these are from Nova's review of 39d5cf6)
+- __debug__length__ took anything, like "x" and -1. It takes 1 to 1000 now, and says so.
+- The README asked for builtin names with string_contains, which also found "load" (in
+  load_file). list_find(string_split(__builtins__, " "), "load") is right.
+- The newest entry in this file said "not committed yet", also after it was committed.
+- raise(5) is in the reference now: a number becomes its text.
+- An error inside "#{...}" names the right line.
+
+on purpose
+- Edit_lang will never clean up memory by itself. The README and LANGUAGE.txt say why.
+
+tests now
+- edit: 235 (32 new). melbox: 105 (5 new). prompt at a terminal: 42. The suites take about
+  two thirds of the time they took. Not run on the phone yet.

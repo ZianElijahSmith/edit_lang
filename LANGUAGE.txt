@@ -3,6 +3,7 @@ EDIT_LANG: A SHORT LANGUAGE REFERENCE
 
 Edit compiles straight to machine code for x86-64 and ARM64 Linux.
 README.md explains why it exists; this file is what to look things up in.
+EXTENDING.txt shows how to call C libraries, and how to add to edit_lang in C.
 
 Contents
    1. Running a program       7. Changing code while it runs
@@ -26,9 +27,13 @@ A file's functions are defined first, then its top-level code runs from top to
 bottom. A file with functions and no top-level code runs main(), if it has one.
 
 A comment starts with # and goes to the end of the line. A new line ends a
-statement, and so does a semicolon. To carry a statement over to the next line,
-break it after a ( or a comma in a call, or after |>. The items of a list or map can
-be on lines of their own.
+statement, and so does a semicolon. A line that ends in an operator or an = goes on
+in the next one, and so does one that ends in a ( or a comma in a call. The items of
+a list or map can be on lines of their own.
+
+    print(1 +                           # 6
+      2 +
+      3)
 
 
 2. VALUES
@@ -47,7 +52,8 @@ the code that uses it.
     print("one and two is #{1 + 2}")    # an address, whatever it is this time
     print_string("1 + 2 is #{1 + 2}")   # 1 + 2 is 3
 
-In a string, #{...} puts in a value as a decimal number. The escapes are \n \t
+In a string, #{...} puts in a value: a text or a binary as it is, and a number in
+decimal. It's an error for a list, a map or a func. The escapes are \n \t
 \r \e \" \\ \# and \xNN (a byte in hex, but not 00, which would end the string).
 
 A binary is new memory with the bytes you write between << and >>:
@@ -67,7 +73,31 @@ A binary is new memory with the bytes you write between << and >>:
 
 It's an address, like a text, but it can hold 0 bytes: edit remembers its length.
 <> and the functions for strings work on it, and so do print_string and tcp_send.
-Give it back with free. (Elixir can also take one apart with =. Edit can't.)
+Give it back with free.
+
+The same, on the left of =, takes a binary or a text apart:
+
+    header = <<0xcafe::16, 2, 5, "hello", 9, 9>>
+    <<magic::16, version, size, name::binary-size(size), rest::binary>> = header
+    print(magic)                        # 51966
+    print(version)                      # 2
+    print_string(name)                  # hello
+    print(string_length(rest))          # 2
+
+  a  a::16  a::32-little     a number, as above
+  a::16-signed               a number that can be below 0
+  a::binary-size(n)          the next n bytes, as a new binary; n is a number, or a
+                             name from further left (or one you have already)
+  rest::binary               all the bytes that are left. It comes last
+  5  5::16  "text"           this has to be there
+  _  _::4  _::binary         anything; it gets no name
+
+It has to fit to the last byte, or it stops with an error that says what's wrong.
+"case" and the parameters of a function take it too, and go on to the next one if it
+doesn't fit (section 5). bytes_at(address, length) makes a binary of any memory.
+
+There are more ways to read bytes, which make no new memory: load_byte, load_16,
+load_32 and load_word (section 9), and string_byte.
 
 A list and a map:
 
@@ -144,7 +174,7 @@ A name is letters, digits and _, and can end in ? or !. It starts with a letter
 or _. An assignment gives its value. These words are taken:
 
   def defmodule do end if unless else cond case when while break return once
-  for in try rescue alter unquote bake and or not true false nil
+  for in try rescue continue func lambda alter unquote bake and or not true false nil
 
 These have a value that edit gives them, everywhere, also inside functions:
 
@@ -158,16 +188,17 @@ These have a value that edit gives them, everywhere, also inside functions:
                 loads. False in the interpreter: the prompt, :load, -i and -e
   __pwd__       the folder edit_lang is running in
   __builtins__  a text of every builtin name: keywords, functions and variables,
-                separated by spaces (like Python's __builtins__)
+                separated by spaces (like Python's __builtins__). To ask for one:
+                list_find(string_split(__builtins__, " "), "range") >= 0
   __debug__     the last error: what you typed, then "last error: ...", up to
                 __debug__length__ lines. nil until one happens. (In Python,
                 __debug__ is something else: True or False)
   __debug__length__   how many lines __debug__ keeps (16). This one you may set:
-                __debug__length__ = 40
+                __debug__length__ = 40 (1 to 1000)
 
     if __loaded__ do: main()            # main() runs in a program, and not when you
                                         # open the file with "edit_lang -i FILE"
-    print_string(__pwd__ <> "/notes")   # join texts with <>: #{} makes a number
+    print_string("#{__pwd__}/notes")
 
 A function keeps its __file__ when it's changed with alter, rewrite or revert.
 Only __debug__length__ can be assigned; the others get their value from edit.
@@ -235,19 +266,20 @@ Everything gives a value: a block gives its last one.
     end
     print(sum)                          # 18
 
-    for i in range(0, 3) do
+    for i in range(3) do
       print(i * 10)                     # 0, 10, 20 on three lines
     end
 
-- range(min, max) goes up to max but not with it, as in Python: range(0, 3) is 0, 1
-  and 2. When max isn't above min, it's empty.
-- In a for, range(min, max) only counts, and makes no list. Anywhere else it's a new
-  list: print_value(range(0, 3)) shows [0, 1, 2].
+- range(max) goes from 0 up to max but not with it, as in Python: range(3) is 0, 1 and
+  2. range(min, max) starts at min, and range(min, max, step) takes steps:
+  range(0, 10, 5) is 0 and 5, and range(3, 0, -1) is 3, 2 and 1.
+- In a for, range only counts, and makes no list. Anywhere else it's a new list:
+  print_value(range(3)) shows [0, 1, 2].
 - for x in list_folder(".") leaves you no name to free that list with. When that
   matters: names = list_folder("."), then the for, then free_all(names).
 - What the list gets while the for runs, the for goes through too.
 - After the for, the name still has the last item.
-- "for _ in range(0, 3) do" when you don't need the number.
+- "for _ in range(3) do" when you don't need the number.
 
 "do:" and "else:" take one expression and no "end". There's no comma before them.
 They work the same way after def, if, unless, while, for, alter and once. "rescue:" does
@@ -265,10 +297,20 @@ too, after try do:.
     end
     print(n)                            # 8
 
+"continue" leaves out the rest of this round, and goes on with the next one:
+
+    sum = 0
+    for i in range(10) do
+      if i % 2 == 0 do: continue
+      sum = sum + i
+    end
+    print(sum)                          # 25
+
 Patterns, for case and for a function's parameters:
 
   5  -5  true  nil  :name    that word
   "text"                     a string with that text (compared as text)
+  <<a, b::16, "x">>          a text or binary with these parts (section 2)
   _                          anything
   name                       anything, and name is its value from here on
 
@@ -316,6 +358,32 @@ inside loops too, and "return" alone gives 0:
   call itself that way for as long as it likes.
 - A function can't have a builtin's name.
 - "defmodule Name do ... end" around functions is allowed. The name isn't used.
+
+A function without a name is a value. func and lambda are the same word:
+
+    double = func x -> x * 2 end
+    print(double.(21))                  # 42
+    add = lambda x, y -> x + y end
+    print(add.(1, 2))                   # 3
+
+    print_value(list_map([1, 2, 3], func x -> x * 10 end))      # [10, 20, 30]
+
+- The dot calls the function that a variable holds: double(21) would call a function
+  named double.
+- The code between -> and end can be several lines, and "return" works in it. A "when"
+  goes before the ->.
+- It can use the variables around it. It gets a copy of their values, as they are when
+  the func is made:
+
+    def adder(n) do: func x -> x + n end
+    add_five = adder(5)
+    print(add_five.(1))                 # 6
+    free(add_five)
+
+- A func that uses outside variables is new memory: free it when you're done. One that
+  uses none is only code, and takes nothing, however often it's made.
+- An alter, rewrite or revert doesn't change the funcs that were made before it.
+- source(f), inspect_asm(f) and :source f work on one too.
 
 
 7. CHANGING CODE WHILE IT RUNS
@@ -370,7 +438,7 @@ given to another one:
     def both(g, a, b) do: g.(a) + g.(b)
     print(both(code_address(:double), 3, 4))      # 14
 
-- The dot is what makes it an address: g(x) calls a function named g.
+- The dot is what makes it an address (a func is one too): g(x) calls a function named g.
 - An address stays with the version it was taken from. code_address(:f).(x)
   looks it up again, so it always runs the newest one.
 - Nothing checks the number of arguments, or that the code there is a function.
@@ -392,7 +460,7 @@ The program
                               At the prompt, a file or function that calls it
                               ends, and the prompt goes on
   raise(text)                 stops with this error, or goes to the rescue around
-                              it (section 10)
+                              it (section 10). A number becomes its text
   load_file(path)             runs another file and shares its functions and
                               @attributes; gives its last value. A relative path
                               starts from the folder of the file that's running
@@ -434,7 +502,8 @@ Strings
                               12, "ab" is 0)
 
 Lists
-  range(min, max)             a list of the numbers from min to max - 1
+  range(max)                  a list of the numbers from 0 to max - 1. Also
+                              range(min, max) and range(min, max, step)
   list_length(list)           how many items
   list_get(list, n)           item n (0 is the first). Without an item n, it stops
                               with an error, and so do the next two
@@ -445,6 +514,16 @@ Lists
                               text
   list_sort(list)             sorts the list itself: numbers from low to high, then
                               texts by their bytes; gives the list
+  list_sort(list, function)   the same in your own order. The function gets two
+                              items, and gives true if the first one goes first:
+                              list_sort(x, func a, b -> a > b end)
+  list_map(list, function)    a new list of what the function gives for each item.
+                              A function is a func, or :name for one of yours
+  list_filter(list, function) a new list of the items for which it gives true
+  list_reduce(list, start, function)
+                              one value from all the items: the function gets the
+                              value so far (start at first) and an item, and gives
+                              the next value
   list_join(list, separator)  one new text; numbers become decimal
 
 Maps
@@ -461,7 +540,8 @@ Maps
 
 Memory
   allocate(bytes)             new memory, filled with 0
-  free(address)               gives it back
+  free(address)               gives it back. Also a text, binary, list, map or func
+  bytes_at(address, length)   a new binary with the bytes that are there
   load_byte(address)          reads 1 byte; load_16, load_32 and load_word read
                               2, 4 and 8. The rest of the word is 0
   store_byte(address, x)      writes 1 byte; store_16, store_32 and store_word
@@ -472,7 +552,8 @@ Memory
 
 Files and devices
   read_file(path)             the whole file in new memory, with a 0 byte after
-                              it. Stops with an error if it can't
+                              it: a text, or a binary if there are 0 bytes in it.
+                              Stops with an error if it can't
   write_file(path, address, length)
                               creates or replaces the file; gives the bytes
                               written, or an error code
@@ -520,8 +601,18 @@ Network (TCP over IPv4)
   tcp_accept(fd)              waits for a connection: its fd, or -1
   tcp_send(fd, text)          the bytes sent, or -1
   tcp_recv(fd, most)          what came in, up to "most" bytes (at most 65536),
-                              as new text; "" at the end or on an error
+                              as new text (a binary, if there's a 0 byte in it); ""
+                              at the end or on an error
   tcp_close(fd)               0, or -1
+
+C libraries (EXTENDING.txt explains them)
+  library_open(path)          opens "libm.so.6" or "./mine.so"; "" is the C library.
+                              Stops with an error if it can't, and so does the next
+  library_function(library, name)
+                              the address of a function in it. address.(...) calls it
+  library_close(library)      closes it
+  signed_32(x)                the low 32 bits as a number that can be below 0: for a C
+                              function that gives an int
 
 Changing code
   source(:f)                  its source, as new text
@@ -645,6 +736,10 @@ In a pipe there are no colors, the prompt is "edit>", and a result starts with "
 
 12. LIMITS
 ----------
+
+edit_lang never cleans up memory by itself, on purpose: you see where memory comes
+from, who has it, and when it goes back. Everything this file calls new is yours to
+free, and Linux takes back the rest when the program ends.
 
   parameters and arguments of a function     6
   characters in a name                       63

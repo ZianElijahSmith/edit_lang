@@ -44,6 +44,7 @@
 #define EDIT_CODE_CHUNK_SIZE     (4 * 1024 * 1024) /* code memory grows in chunks */
 #define EDIT_TRAMPOLINE_CHUNK_SIZE (64 * 1024)
 #define EDIT_TRAMPOLINE_SIZE     16
+#define EDIT_FUNC_STUB_SIZE      32
 
 /* The machine code edit makes on this machine (the Makefile picks the backend to match). */
 #if defined(__aarch64__)
@@ -95,7 +96,11 @@ typedef enum {
     EXPR_MAP,            /* %{"a" => 1}: its items are key, value, key, value, ... */
     EXPR_TRY,            /* try do ... rescue problem ... end */
     EXPR_RETURN,         /* return, return value: leaves the function */
-    EXPR_BREAK,          /* leaves the innermost while */
+    EXPR_BREAK,          /* leaves the innermost while or for */
+    EXPR_CONTINUE,       /* goes on with its next round */
+    EXPR_JOIN,           /* "a #{x} b": new text made of these parts */
+    EXPR_MATCH,          /* <<a::16, rest::binary>> = x: takes a binary apart */
+    EXPR_FUNC,           /* func x -> x * 2 end, or lambda x -> x * 2 end: a function without a name */
     EXPR_IF,
     EXPR_COND,
     EXPR_CASE,
@@ -117,6 +122,9 @@ typedef struct Expr Expr;
 #define BYTES_BITS   0x00ff   /* x::12 */
 #define BYTES_LITTLE 0x0100   /* x::32-little: the lowest byte comes first */
 #define BYTES_BINARY 0x0200   /* x::binary: the bytes at this address, all of them */
+/* ... and, only where a binary is taken apart: */
+#define BYTES_SIGNED 0x0400   /* x::16-signed: the highest bit makes it negative */
+#define BYTES_SIZED  0x0800   /* x::binary-size(n): the next n bytes */
 
 typedef struct {
     Expr **items;
@@ -165,9 +173,14 @@ struct Expr {
         struct {
             ExprList  items;
             uint16_t *formats;  /* for each item: its bits (1 to 64), and BYTES_LITTLE; or only BYTES_BINARY */
+            Expr    **sizes;    /* for each item: the n of size(n), or NULL */
         } bytes;
         struct {
-            ExprList items;     /* EXPR_LIST and EXPR_MAP */
+            Expr *pattern;      /* an EXPR_BYTES: its items are names, numbers and texts */
+            Expr *value;
+        } match;
+        struct {
+            ExprList items;     /* EXPR_LIST, EXPR_MAP and EXPR_JOIN */
         } collection;
         struct {
             Expr *body;
@@ -221,7 +234,7 @@ struct Expr {
             int    param_count;
             Expr  *guard;
             Expr  *body; /* template containing optional EXPR_BAKE */
-        } alter_expr;
+        } alter_expr;            /* EXPR_FUNC too: its target_name is the word "func" or "lambda" */
         struct {
             Expr *inner;
         } bake_expr;
@@ -244,6 +257,8 @@ typedef struct {
     FnClause  *clauses;
     size_t     clause_count;
     size_t     clause_capacity;
+    bool       is_func;       /* a func without a name; "name" is the word it was written with */
+    ExprList   captures;      /* EXPR_VAR: the variables outside it that it uses */
 } FnDef;
 
 typedef struct {
@@ -275,7 +290,12 @@ Expr   *expr_new(ExprKind kind, int line);
 void    expr_list_push(ExprList *list, Expr *item);
 void    expr_list_prepend(ExprList *list, Expr *item);
 Expr   *expr_clone(const Expr *expr);
-void    expr_bytes_push(Expr *bytes, Expr *item, uint16_t format);
+void    expr_bytes_push(Expr *bytes, Expr *item, uint16_t format, Expr *size);
+int     bytes_name_index(const Expr *pattern, size_t before, const char *name);   /* the item with this name, or -1 */
+FnDef  *fndef_from_func(const Expr *func, const char *file, const char *path);
+/* Calls visit(context, name) for every variable a func uses that it doesn't make itself. */
+void    expr_visit_outside_names(const Expr *func, void (*visit)(void *context, const char *name), void *context);
+void    expr_each_child(const Expr *expr, void (*visit)(void *context, const Expr *child), void *context);
 bool    expr_is_text(const Expr *expr);      /* "a", "a" <> b, <<1>>: inside <<...>> it needs no ::binary */
 void    expr_free(Expr *expr);
 FnDef  *fndef_clone(const FnDef *fn);
@@ -294,7 +314,7 @@ int     fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, 
  * (not inside case and cond arms: those keep their variables to themselves). */
 typedef void (*AssignVisitor)(void *context, const char *name);
 void    expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context);
-bool     expr_is_range(const Expr *expr);
+bool    expr_is_range(const Expr *expr);
 
 const char *op_symbol(OpKind op);
 char   *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn);
@@ -351,6 +371,8 @@ typedef struct {
     CodeVersion *history;
     size_t       history_count;
     size_t       history_capacity;
+
+    bool         named_like_variable;   /* called as f(3) somewhere where f is a variable: for the hint, if there's no such function */
 } CodeCell;
 
 /* An @attribute: table[0] = site count, table[1] = current value,
@@ -420,6 +442,16 @@ typedef struct {
     CodeCell **cells;
     int        cell_count;
     int        cell_capacity;
+
+    CodeCell **funcs;          /* the code of every func: they have no name, so nothing looks for them in "cells" */
+    size_t     func_count;
+    size_t     func_capacity;
+    uint8_t  **resting;        /* the stubs of freed funcs, the oldest first */
+    size_t     resting_count;
+    size_t     resting_capacity;
+
+    struct BytesPattern **patterns;   /* what the code that takes binaries apart looks for */
+    size_t     pattern_count;
 
     AttrEntry **attrs;
     int         attr_count;
@@ -501,6 +533,9 @@ void      rt_print_history(Runtime *rt, const char *name);
 bool      codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size);
 bool      codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
                                 InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size);
+/* The stub of a func: "word" goes in the register where the code looks for its outside variables (or, as_argument, in
+ * that of the first argument), and it jumps to target. */
+void      codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument);
 void      codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target);
 bool      codegen_install_undefined_stub(Runtime *rt, CodeCell *cell);
 bool      codegen_patch_bytes(Runtime *rt, CodeCell *cell, size_t offset, const uint8_t *bytes, size_t count, const char *note, char *error, size_t error_size);
@@ -526,7 +561,7 @@ int64_t   rt_builtin_raise(Runtime *rt, int64_t reason);
 /* ---------- What library.c needs from runtime.c ---------- */
 
 /* What's at an address edit gave the program */
-typedef enum { HANDED_NONE = 0, HANDED_MEMORY, HANDED_TEXT, HANDED_BYTES, HANDED_LIST, HANDED_MAP, HANDED_LITERAL } HandedKind;
+typedef enum { HANDED_NONE = 0, HANDED_MEMORY, HANDED_TEXT, HANDED_BYTES, HANDED_LIST, HANDED_MAP, HANDED_LITERAL, HANDED_FUNCTION } HandedKind;
 
 HandedKind rt_kind_of(int64_t word);
 bool       rt_is_text(int64_t word);                         /* a text, a literal or a <<...>> */
@@ -538,18 +573,54 @@ size_t     rt_text_length(const char *text);
 void      *rt_take_memory(size_t size);
 bool       rt_stop_wanted(void);                             /* Ctrl+C was pressed: come back soon */
 void       rt_line_ended(void);                              /* what was printed last ended its line */
+CodeCell  *rt_cell_at(Runtime *rt, uintptr_t address);       /* whose machine code this is, or NULL */
 void       rt_error(Runtime *rt, void *return_address, const char *format, ...) __attribute__((format(printf, 3, 4)));
+
+/* ---------- Functions as values, and C libraries (functions.c) ---------- */
+
+typedef struct FuncValue FuncValue;
+CodeCell  *rt_compile_func(Runtime *rt, FnDef *fn, char *error, size_t error_size);   /* takes fn, also when it fails */
+int64_t    rt_func_new(Runtime *rt, CodeCell *cell, const int64_t *values);
+FuncValue *rt_func_value(int64_t word);                      /* NULL if it isn't a func */
+bool       rt_func_release(Runtime *rt, FuncValue *value);   /* for free; false if there's nothing to give back */
+void       rt_func_forget(FuncValue *value);
+CodeCell  *rt_func_cell(int64_t word);
+void       rt_show_func(int64_t word, bool whole, FILE *out, void (*show_captured)(const char *name, int64_t value, size_t index));
+void      *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word, int arguments);
+int64_t    rt_set_debug_length(Runtime *rt, int64_t lines);   /* __debug__length__ = lines */
+bool       rt_describe_c_address(uintptr_t address, char *buffer, size_t size);
+int64_t    rt_builtin_library_open(Runtime *rt, const char *path);
+int64_t    rt_builtin_library_function(Runtime *rt, int64_t library, const char *name);
+int64_t    rt_builtin_library_close(Runtime *rt, int64_t library);
+int64_t    rt_builtin_signed_32(int64_t value);
 
 /* ---------- Lists, maps, text, time and the system (library.c) ---------- */
 
+int64_t rt_text_start(void);                                        /* "a #{x} b": start, add every part, end */
+void    rt_text_add(Runtime *rt, int64_t builder, int64_t value);
+int64_t rt_text_end(int64_t builder);
+
+/* <<...>> = x. slots: one for each item, for its value; before the call a size that isn't in the pattern itself is there. */
+typedef struct BytesPattern BytesPattern;
+const BytesPattern *rt_make_bytes_pattern(Runtime *rt, const Expr *pattern);
+int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots, int64_t value, int64_t must);
+int64_t rt_builtin_bytes_at(Runtime *rt, int64_t address, int64_t length);
+
 int64_t rt_list_new(void);
 int64_t rt_for_item(Runtime *rt, int64_t list, int64_t n);          /* where item n is, or 0 past the end */
+int64_t rt_range_count(Runtime *rt, int64_t min, int64_t max, int64_t step);   /* how many numbers there are in it */
 int64_t rt_builtin_range(Runtime *rt, int64_t min, int64_t max);
+int64_t rt_builtin_range_to(Runtime *rt, int64_t max);
+int64_t rt_builtin_range_step(Runtime *rt, int64_t min, int64_t max, int64_t step);
+int64_t rt_builtin_list_map(Runtime *rt, int64_t list, int64_t function);
+int64_t rt_builtin_list_filter(Runtime *rt, int64_t list, int64_t function);
+int64_t rt_builtin_list_reduce(Runtime *rt, int64_t list, int64_t start, int64_t function);
+int64_t rt_builtin_list_sort_by(Runtime *rt, int64_t list, int64_t function);
 int64_t rt_map_new(void);
 void    rt_collection_release(HandedKind kind, void *collection);   /* what a list or map holds itself, not its items */
 void    rt_visit_collection(int64_t word, void (*visit)(void *context, int64_t key, int64_t value), void *context);
 size_t  rt_collection_count(int64_t word);
-int64_t rt_builtin_free_all(int64_t word);
+int64_t rt_builtin_free_all(Runtime *rt, int64_t word);
 int64_t rt_builtin_list_add(Runtime *rt, int64_t list, int64_t value);
 int64_t rt_builtin_list_get(Runtime *rt, int64_t list, int64_t n);
 int64_t rt_builtin_list_set(Runtime *rt, int64_t list, int64_t n, int64_t value);

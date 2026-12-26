@@ -3,3 +3,4 @@ src/*.o
 *.edit.tmp
 /sandbox/edit_sandbox
 /sandbox/melbox
+*.so

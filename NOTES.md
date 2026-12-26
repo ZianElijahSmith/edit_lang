@@ -166,6 +166,15 @@ What a script needs before it's a tool:
 - **Words stay raw.** Lists and maps are addresses. The table of what `free` accepts now also says what is at each address (text, binary, list, map), and that's all `print_value` and the error messages use.
 - **A map** is an array of pairs in the order they came, with an open-addressing index. It copies text keys, so the program can free or change its own.
 
+## 2026-12-26: func, C libraries, and taking binaries apart
+
+- **A `func` without outside variables is only code.** It's compiled once, with the function it's in, and its address is the value. One with outside variables is a small stub (it loads the address of the values and jumps) plus the copied values. So the code is compiled once however many funcs a loop makes, and a million of them that are freed stay at 25 MB. Freed stubs are kept for a while with code that raises "this func was freed", so a late call is an error and not a crash.
+- **Copies, not the variables themselves.** `n = 1000` after `func x -> x + n end` doesn't change the func, as in Elixir. Sharing them would need variables that outlive their function, and then somebody has to clean them up.
+- **The dot.** `f.(5)` was already the call to an address, so a func, `code_address(:f)` and a C function are all called the same way, with C's calling convention. That's also why C can call a func (`qsort`), and why there's no check on the number of arguments.
+- **`<<...>> = x`** is the same pattern as in `case` and `def`. The compiler puts a table of its parts in the runtime, and one C function reads the bits. The names come from Elixir (`binary-size(n)`, `signed`).
+- **Memory stays by hand, for good.** Automatic cleanup will never be part of Edit: it would hide what this language wants to show, and people who learn Edit learn how memory works without learning C first.
+- **`"#{x}"`** puts in a text now, because Edit knows which addresses are its texts. A C text is only a number to it: `"" <> address` copies it.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

@@ -19,9 +19,9 @@ You can rewrite functions at the language level while they run **at runtime**, o
 
 Edit_lang is the bare-metal sibling to **Alter**:
 - **Alter** uses 63-bit tagged values, built-in lists/tuples, and its own `def`/`cell`/`$` syntax.
-- **Edit** uses raw 64-bit words and Elixir-like syntax, keeping a 1-to-1 match between the numbers you write and the bytes sitting in x86-64 memory.
+- **Edit** uses raw 64-bit words and Elixir-like syntax, keeping a one-to-one match between the numbers you write and the bytes sitting in x86-64 memory.
 
-Neither approach is "better", they make different trade offs for different kinds of work.
+Neither approach is "better", they make different trade-offs for different kinds of work.
 
 ## What Edit_lang is useful for
 
@@ -48,6 +48,10 @@ To run code you don't trust or haven't checked, use the separate program `melbox
 
 Melbox needs more auditing and testing.
 
+## Memory is yours, on purpose
+
+Edit_lang never cleans up memory behind your back, and it never will. You see where memory comes from (`allocate`, a new text, a list), who has it, and when it goes back (`free`, `free_all`). That's what C asks of you too, so Edit_lang is a way to learn it without learning C first: freeing something twice, or something that was never yours, is an error with a line number instead of a silent bug.
+
 ## Build and run
 
 Needs `gcc` (or `clang`) and `make` on Linux x86-64 or ARM64, and no libraries besides the C library. The tests also need `bash`, and `python3` for the ones that type at a terminal (without it they are skipped). The binary is named `edit_lang` because Debian already ships a system `/usr/bin/edit` command.
@@ -67,7 +71,7 @@ make install                 # build, run both test suites, and install if every
 To check Edit's own C code with AddressSanitizer, leave the signals to Edit and turn off the leak report: a program's texts are given back when it ends, so they would all count as leaks.
 
 ```sh
-clang -std=c11 -O1 -g -D_GNU_SOURCE -fsanitize=address,undefined -o edit_asan $(ls src/*.c | grep -v arm64.c)   # on ARM64: grep -v codegen.c
+clang -std=c11 -O1 -g -D_GNU_SOURCE -fsanitize=address,undefined -o edit_asan $(ls src/*.c | grep -v arm64.c) -ldl   # on ARM64: grep -v codegen.c
 export ASAN_OPTIONS=detect_leaks=0:handle_segv=0:handle_abort=0:handle_sigfpe=0:handle_sigill=0:handle_sigbus=0:allow_user_segv_handler=1:use_sigaltstack=0
 EDIT_BIN=$PWD/edit_asan bash tests/run_tests.sh
 ```
@@ -104,7 +108,7 @@ Every value in a CPU register is one untagged 64-bit word:
   - Escapes: `\n`, `\t`, `\r`, `\e`, `\"`, `\\`, `\#`, and `\xNN` for any other byte except `0`, which ends a string. An unknown one, like `\q`, is an error.
   
 - **Atoms:** An atom like `:ok` is an interned address (one unique address per name), so `==` works directly on atoms.
-- **String interpolation:** `"#{x}"` formats the word `x` as a decimal integer.
+- **String interpolation:** `"#{x}"` puts in `x`: a text as it is, a number in decimal.
 - **Lists and maps:** `[1, "two", 3]` and `%{"a" => 1}` make them, and `list_get`, `map_set` and the others work on them. The value is an address, like a text. They change in place, and `free_all(x)` gives back one with everything in it.
 - **By hand:** you can also build your own out of raw memory blocks. See [02_lists_by_hand.edit](02_lists_by_hand.edit) and [03_tuples_by_hand.edit](03_tuples_by_hand.edit) for working examples.
 
@@ -112,7 +116,7 @@ The words themselves carry no type. Edit remembers which addresses it handed out
 
 ## Syntax overview
 
-[LANGUAGE.txt](LANGUAGE.txt) is a short reference for the whole language: every operator, pattern and builtin, with what it gives back.
+[LANGUAGE.txt](LANGUAGE.txt) is a short reference for the whole language: every operator, pattern and builtin, with what it gives back. [EXTENDING.txt](EXTENDING.txt) shows how to call C libraries, write your own, and add a builtin to Edit_lang itself.
 
 ```elixir
 def add(x, y) do: x + y                  # one-line function
@@ -129,9 +133,14 @@ cond do
   x < 0 -> -1
   true -> 1
 end
-while i < 10 do ... end                  # break leaves it; return x leaves the function
+while i < 10 do ... end                  # break leaves it; continue starts the next round
 for x in list do ... end                 # once for each item
-for i in range(0, 10) do: print(i)       # 0 to 9, like Python's range; makes no list
+for i in range(10) do: print(i)          # 0 to 9, like Python's range; also range(min, max, step)
+double = func x -> x * 2 end             # a function as a value; lambda is the same word
+double.(21)                              # the dot calls it
+list_map([1, 2, 3], func x -> x + n end) # it can use the variables around it
+<<magic::16, size, rest::binary>> = data # takes a binary apart; also in case and def
+strlen = library_function(library_open(""), "strlen")   # a C function: strlen.("hello")
 try do ... rescue problem ... end        # an error in the first part runs the second
 raise("no money left")                   # an error of your own
 [1, "two", 3]                            # a list
@@ -151,10 +160,11 @@ address.(x, y)                           # call the machine code at an address: 
 | Category | Functions |
 |---|---|
 | Program | `argument(index)`, `argument_count()`, `exit(code)`, `load_file(path)`, `raise(text)` |
-| Memory | `allocate(bytes)`, `free(address)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
+| Memory | `allocate(bytes)`, `free(address)`, `bytes_at(address, length)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
 | Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `>>>` (shifts in zeros; `>>` keeps the sign) |
 | Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, address, length)`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
-| Lists | `range(min, max)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_remove(list, n)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
+| C libraries | `library_open(path)`, `library_function(library, name)`, `library_close(library)`, `signed_32(value)` |
+| Lists | `range(max)`, `range(min, max)`, `range(min, max, step)`, `list_map(list, function)`, `list_filter(list, function)`, `list_reduce(list, start, function)`, `list_sort(list, function)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_remove(list, n)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
 | Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys` |
 | Time and chance | `time()`, `time_milliseconds()`, `sleep(milliseconds)`, `random(limit)` |
 | Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)` |
@@ -305,9 +315,9 @@ if __loaded__ do: main()
 - `__pwd__` is the folder `edit_lang` is running in.
 - `__line__` is the number of the line it's on, and `__function__` the name of the function it's in (`nil` in top-level code): `raise(__function__ <> " needs a number")`.
 - `__version__` is the version of `edit_lang`, and `__machine__` is `"x86-64"` or `"ARM64"`.
-- `__builtins__` is a text of every builtin name (keywords, functions, variables), space-separated, like Python's `__builtins__`. `string_contains(__builtins__, "while")` asks whether a name is built in.
-- `<<1, x::16, y::32-little, "text", name::binary>>` makes a binary, as in Elixir: new memory with exactly those bytes. It can hold 0 bytes, because edit remembers its length, and `<>` and the `string_...` functions work on it.
-- `__debug__` is the text of the last error: what you typed, then `last error: ...` (up to `__debug__length__` lines); `nil` until one happens. `print_string(__debug__)` shows it. `__debug__length__` is the one special name you can set: `__debug__length__ = 40`.
+- `__builtins__` is a text of every builtin name (keywords, functions, variables), space-separated, like Python's `__builtins__`. `list_find(string_split(__builtins__, " "), "while") >= 0` asks whether a name is built in (`string_contains` would also find `load` in `load_file`).
+- `<<1, x::16, y::32-little, "text", name::binary>>` makes a binary, as in Elixir: new memory with exactly those bytes. It can hold 0 bytes, because edit remembers its length, and `<>` and the `string_...` functions work on it. On the left of `=`, in `case` and in `def`, the same takes one apart: `<<magic::16, n, name::binary-size(n), rest::binary>> = header`. Edit reads binaries in other ways too: `load_16` and the others, `string_byte`, `hex_dump`, and `inspect_hex` for its own code.
+- `__debug__` is the text of the last error: what you typed, then `last error: ...` (up to `__debug__length__` lines); `nil` until one happens. `print_string(__debug__)` shows it. `__debug__length__` is the one special name you can set: `__debug__length__ = 40` (1 to 1000).
 
 `__file__` and `__loaded__` are constants in the machine code. `__pwd__`, `__builtins__` and `__debug__` are asked for each time. At the prompt, `:builtins` prints the keywords (with what each does), the functions, and the variables in one list.
 
@@ -392,6 +402,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `06_elf_header.edit` | Maps `/bin/ls` and reads its ELF header and section table by hand (`map_file`, `load_16`/`load_32`, `hex_dump`); compare with `readelf -h -S -W /bin/ls` |
 | `07_hex_tool.edit` | A command-line tool: arguments, a usage message, exit codes (`./edit_lang 07_hex_tool.edit edit_lang 0x10 32`) |
 | `08_memory_scan.edit` | Finds a text in another process's memory through `/proc/PID/maps` and `/proc/PID/mem` (`open`/`seek`/`read`), then reads it back (`./edit_lang 08_memory_scan.edit PID WORD`) |
+| `09_c_library.edit`, `09_c_library.c` | Calls functions written in C: numbers, texts, memory, a struct, and C calling back into Edit (build the C half first: `cc -shared -fPIC -O2 -o 09_c_library.so 09_c_library.c`) |
 
 ## Project layout
 
@@ -405,6 +416,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/library.c` | Lists, maps, and the builtins for text, time and other programs |
+| `src/functions.c` | `func` values, and C libraries |
 | `src/main.c` | The command line |
 | `src/prompt.c`, `src/prompt.h` | The interactive prompt: its commands, and what it shows |
 | `src/line_editor.c` | Typing at the prompt: blocks, arrow keys, undo, search, pasted text |
@@ -414,6 +426,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `tests/run_tests.sh`, `tests/prompt.py` | Test suite (`make test` runs it and the sandbox's); `prompt.py` types at a real terminal |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `LANGUAGE.txt` | A short language reference |
+| `EXTENDING.txt` | How to call C libraries, write your own, and add a builtin |
 | `NOTES.md` | Design notes, benchmarks, and open questions |
 | `LICENSE` | The GNU General Public License, version 2 |
 

@@ -25,8 +25,15 @@ static const Builtin BUILTINS[] = {
     BUILTIN("string_to_integer", 1, false, rt_builtin_string_to_integer),
     BUILTIN("print_value",       1, false, rt_builtin_print_value),
     BUILTIN("raise",             1, true,  rt_builtin_raise),
-    BUILTIN("free_all",          1, false, rt_builtin_free_all),
+    BUILTIN("free_all",          1, true,  rt_builtin_free_all),
+    BUILTIN("bytes_at",          2, true,  rt_builtin_bytes_at),
+    BUILTIN("library_open",      1, true,  rt_builtin_library_open),
+    BUILTIN("library_function",  2, true,  rt_builtin_library_function),
+    BUILTIN("library_close",     1, true,  rt_builtin_library_close),
+    BUILTIN("signed_32",         1, false, rt_builtin_signed_32),
     BUILTIN("range",             2, true,  rt_builtin_range),
+    BUILTIN("range",             1, true,  rt_builtin_range_to),
+    BUILTIN("range",             3, true,  rt_builtin_range_step),
     BUILTIN("list_length",       1, true,  rt_builtin_list_length),
     BUILTIN("list_get",          2, true,  rt_builtin_list_get),
     BUILTIN("list_set",          3, true,  rt_builtin_list_set),
@@ -34,6 +41,10 @@ static const Builtin BUILTINS[] = {
     BUILTIN("list_remove",       2, true,  rt_builtin_list_remove),
     BUILTIN("list_find",         2, true,  rt_builtin_list_find),
     BUILTIN("list_sort",         1, true,  rt_builtin_list_sort),
+    BUILTIN("list_sort",         2, true,  rt_builtin_list_sort_by),
+    BUILTIN("list_map",          2, true,  rt_builtin_list_map),
+    BUILTIN("list_filter",       2, true,  rt_builtin_list_filter),
+    BUILTIN("list_reduce",       3, true,  rt_builtin_list_reduce),
     BUILTIN("list_join",         2, true,  rt_builtin_list_join),
     BUILTIN("map_length",        1, true,  rt_builtin_map_length),
     BUILTIN("map_get",           2, true,  rt_builtin_map_get),
@@ -103,7 +114,7 @@ static const Builtin BUILTINS[] = {
 /* Old short names: edit writes out every word of 6 letters or fewer. */
 static const struct { const char *short_name; const char *full_name; } SHORT_NAMES[] = {
     { "puts",        "print_string (text) or print (a number)" },
-    { "to_string",   "integer_to_string (a word has no type to guess from)" },
+    { "to_string",   "\"#{x}\" (a text of any number or text)" },
     { "write_str",   "write_string" },
     { "str_len",     "string_length" },
     { "str_length",  "string_length" },
@@ -130,6 +141,13 @@ const char *codegen_full_name(const char *short_name) {
 const Builtin *find_builtin(const char *name) {
     for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) {
         if (strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
+    }
+    return NULL;
+}
+
+const Builtin *find_builtin_call(const char *name, size_t argument_count) {
+    for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) {
+        if (BUILTINS[i].arity == argument_count && strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
     }
     return NULL;
 }

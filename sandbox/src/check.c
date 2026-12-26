@@ -15,6 +15,7 @@ typedef enum {
     KIND_SYSTEM_CALLS,
     KIND_NETWORK,
     KIND_PROGRAMS,
+    KIND_LIBRARIES,
     KIND_MEMORY_STORES,
     KIND_CODE_CHANGES,
     KIND_ADDRESS_CALLS,
@@ -27,6 +28,7 @@ static const char *const KIND_TITLES[KIND_COUNT] = {
     "raw system calls",
     "network",
     "other programs, and the shell's settings",
+    "C libraries",
     "raw memory stores",
     "code changes while running",
     "calls to an address",
@@ -56,6 +58,7 @@ static const Rule RULES[] = {
     { "run_command", KIND_PROGRAMS, "runs a shell command" },
     { "command_output", KIND_PROGRAMS, "runs a shell command and reads what it prints" },
     { "environment", KIND_PROGRAMS, "reads a setting of your shell" },
+    { "library_open", KIND_LIBRARIES, "opens a C library (this check can't see what its functions do)" },
     { "store_word",  KIND_MEMORY_STORES, "writes 8 bytes at an address it computes" },
     { "store_32",    KIND_MEMORY_STORES, "writes 4 bytes at an address it computes" },
     { "store_16",    KIND_MEMORY_STORES, "writes 2 bytes at an address it computes" },
@@ -70,7 +73,7 @@ static const Rule RULES[] = {
 };
 
 /* A variable that is only ever given one string ("path = \"/bin/ls\"") is shown by value. */
-typedef struct { char *name; const char *text; bool varies; } KnownText;
+typedef struct { char *name; const char *text; bool varies, func; } KnownText;   /* func: every value it gets is a func from this file */
 
 typedef struct {
     KnownText *known;
@@ -86,6 +89,7 @@ static void note_text(Checker *checker, const char *name, const Expr *value) {
     for (size_t i = 0; i < checker->known_count; i++) {
         KnownText *known = &checker->known[i];
         if (strcmp(known->name, name) != 0) continue;
+        if (!value || value->kind != EXPR_FUNC) known->func = false;
         if (!value || value->kind != EXPR_STRING || !known->text || strcmp(known->text, value->as.string_value) != 0) known->varies = true;
         return;
     }
@@ -98,6 +102,7 @@ static void note_text(Checker *checker, const char *name, const Expr *value) {
         .name = copy_string(name),
         .text = value && value->kind == EXPR_STRING ? value->as.string_value : NULL,
         .varies = !value || value->kind != EXPR_STRING,
+        .func = value && value->kind == EXPR_FUNC,
     };
 }
 
@@ -115,61 +120,18 @@ static const char *text_of(const Checker *checker, const Expr *expr) {
 
 typedef void (*Visit)(Checker *checker, const Expr *expr);
 
+typedef struct { Checker *checker; Visit visit; } Walk;
+static void walk(Checker *checker, const Expr *expr, Visit visit);
+static void walk_child(void *context, const Expr *child) {
+    const Walk *inside = context;
+    walk(inside->checker, child, inside->visit);
+}
+
 static void walk(Checker *checker, const Expr *expr, Visit visit) {
     if (!expr) return;
     visit(checker, expr);
-    switch (expr->kind) {
-        case EXPR_UNARY:  walk(checker, expr->as.unary.operand, visit); break;
-        case EXPR_BINARY: walk(checker, expr->as.binary.left, visit); walk(checker, expr->as.binary.right, visit); break;
-        case EXPR_CALL:
-            for (size_t i = 0; i < expr->as.call.args.count; i++) walk(checker, expr->as.call.args.items[i], visit);
-            break;
-        case EXPR_CALL_ADDRESS:
-            walk(checker, expr->as.call_address.target, visit);
-            for (size_t i = 0; i < expr->as.call_address.args.count; i++) walk(checker, expr->as.call_address.args.items[i], visit);
-            break;
-        case EXPR_LIST:
-        case EXPR_MAP:
-            for (size_t i = 0; i < expr->as.collection.items.count; i++) walk(checker, expr->as.collection.items.items[i], visit);
-            break;
-        case EXPR_TRY: walk(checker, expr->as.try_expr.body, visit); walk(checker, expr->as.try_expr.rescue, visit); break;
-        case EXPR_BYTES:
-            for (size_t i = 0; i < expr->as.bytes.items.count; i++) walk(checker, expr->as.bytes.items.items[i], visit);
-            break;
-        case EXPR_RETURN: walk(checker, expr->as.return_expr.value, visit); break;
-        case EXPR_IF:
-            walk(checker, expr->as.if_expr.cond, visit);
-            walk(checker, expr->as.if_expr.then_branch, visit);
-            walk(checker, expr->as.if_expr.else_branch, visit);
-            break;
-        case EXPR_COND:
-            for (size_t i = 0; i < expr->as.cond_expr.count; i++) {
-                walk(checker, expr->as.cond_expr.clauses[i].test, visit);
-                walk(checker, expr->as.cond_expr.clauses[i].body, visit);
-            }
-            break;
-        case EXPR_CASE:
-            walk(checker, expr->as.case_expr.subject, visit);
-            for (size_t i = 0; i < expr->as.case_expr.count; i++) {
-                walk(checker, expr->as.case_expr.clauses[i].guard, visit);
-                walk(checker, expr->as.case_expr.clauses[i].body, visit);
-            }
-            break;
-        case EXPR_FOR:      walk(checker, expr->as.for_expr.list, visit); walk(checker, expr->as.for_expr.body, visit); break;
-        case EXPR_WHILE:    walk(checker, expr->as.while_expr.cond, visit); walk(checker, expr->as.while_expr.body, visit); break;
-        case EXPR_ONCE:     walk(checker, expr->as.once_expr.body, visit); break;
-        case EXPR_ATTR_SET: walk(checker, expr->as.attr_set.value, visit); break;
-        case EXPR_ASSIGN:   walk(checker, expr->as.assign.value, visit); break;
-        case EXPR_BLOCK:
-            for (size_t i = 0; i < expr->as.block.stmts.count; i++) walk(checker, expr->as.block.stmts.items[i], visit);
-            break;
-        case EXPR_ALTER:
-            walk(checker, expr->as.alter_expr.guard, visit);
-            walk(checker, expr->as.alter_expr.body, visit);
-            break;
-        case EXPR_BAKE: walk(checker, expr->as.bake_expr.inner, visit); break;
-        default: break;
-    }
+    Walk inside = { .checker = checker, .visit = visit };
+    expr_each_child(expr, walk_child, &inside);
 }
 
 static void walk_program(Checker *checker, const Program *program, Visit visit) {
@@ -183,8 +145,30 @@ static void walk_program(Checker *checker, const Program *program, Visit visit) 
     for (size_t i = 0; i < program->top_stmts.count; i++) walk(checker, program->top_stmts.items[i], visit);
 }
 
+/* A parameter, or a name in a pattern: its value could be anything. */
+static void note_names(Checker *checker, const Expr *pattern) {
+    if (pattern->kind == EXPR_VAR) note_text(checker, pattern->as.var.name, NULL);
+    else if (pattern->kind == EXPR_BYTES) for (size_t i = 0; i < pattern->as.bytes.items.count; i++) note_names(checker, pattern->as.bytes.items.items[i]);
+}
+
 static void collect_texts(Checker *checker, const Expr *expr) {
     if (expr->kind == EXPR_ASSIGN) note_text(checker, expr->as.assign.name, expr->as.assign.value);
+    else if (expr->kind == EXPR_FOR) note_text(checker, expr->as.for_expr.name, NULL);
+    else if (expr->kind == EXPR_TRY && expr->as.try_expr.name) note_text(checker, expr->as.try_expr.name, NULL);
+    else if (expr->kind == EXPR_MATCH) note_names(checker, expr->as.match.pattern);
+    else if (expr->kind == EXPR_FUNC || expr->kind == EXPR_ALTER) {
+        for (int i = 0; i < expr->as.alter_expr.param_count; i++) note_names(checker, expr->as.alter_expr.patterns[i]);
+    } else if (expr->kind == EXPR_CASE) {
+        for (size_t i = 0; i < expr->as.case_expr.count; i++) note_names(checker, expr->as.case_expr.clauses[i].pattern);
+    }
+}
+
+/* f.(3), where f can only be a func that's in this file: what it does is in the list already */
+static bool calls_own_func(const Checker *checker, const Expr *target) {
+    if (target->kind == EXPR_FUNC) return true;
+    if (target->kind != EXPR_VAR) return false;
+    for (size_t i = 0; i < checker->known_count; i++) if (strcmp(checker->known[i].name, target->as.var.name) == 0) return checker->known[i].func;
+    return false;
 }
 
 static void add_line(Checker *checker, Kind kind, int line, const char *format, ...) __attribute__((format(printf, 4, 5)));
@@ -211,6 +195,7 @@ static void describe_call(Checker *checker, const Expr *expr) {
         return;
     }
     if (expr->kind == EXPR_CALL_ADDRESS) {
+        if (calls_own_func(checker, expr->as.call_address.target)) return;
         add_line(checker, KIND_ADDRESS_CALLS, expr->line, "%-38s runs whatever machine code is there (this check can't see it)", "address.(...)");
         return;
     }
@@ -232,11 +217,11 @@ static void describe_call(Checker *checker, const Expr *expr) {
         } else {
             snprintf(detail, sizeof(detail), "system_call(a number decided while running, ...)");
         }
-    } else if (rule->kind == KIND_FILES || rule->kind == KIND_NETWORK || rule->kind == KIND_PROGRAMS) {
+    } else if (rule->kind == KIND_FILES || rule->kind == KIND_NETWORK || rule->kind == KIND_PROGRAMS || rule->kind == KIND_LIBRARIES) {
         const char *text = args->count > 0 ? text_of(checker, args->items[0]) : NULL;
         bool takes_path = strcmp(name, "open") == 0 || strcmp(name, "file_size") == 0 || strcmp(name, "read_file") == 0 ||
                           strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0 || strcmp(name, "load_file") == 0 ||
-                          strcmp(name, "list_folder") == 0;
+                          strcmp(name, "list_folder") == 0 || strcmp(name, "library_open") == 0;
         bool takes_command = rule->kind == KIND_PROGRAMS;
         bool takes_host = strcmp(name, "tcp_connect") == 0 || strcmp(name, "tcp_listen") == 0;
         if (takes_command && text) {
@@ -279,6 +264,12 @@ int check_file(const char *path) {
     }
 
     Checker checker = {0};
+    for (size_t d = 0; d < program.def_count; d++) {
+        const FnDef *function = program.defs[d];
+        for (size_t c = 0; c < function->clause_count; c++) {
+            for (int i = 0; i < function->param_count; i++) note_names(&checker, function->clauses[c].patterns[i]);
+        }
+    }
     walk_program(&checker, &program, collect_texts);
     walk_program(&checker, &program, describe_call);
 
@@ -304,8 +295,8 @@ int check_file(const char *path) {
         }
         printf("\n");
         if (checker.touches_device_path) printf("note: it names a path in /dev, /sys or /proc (hardware or the kernel)\n");
-        if (checker.counts[KIND_MEMORY_STORES] || checker.counts[KIND_SYSTEM_CALLS] || checker.counts[KIND_CODE_CHANGES] || checker.counts[KIND_ADDRESS_CALLS]) {
-            printf("note: raw stores, raw system calls, code changes and calls to an address can do things a reading can't predict;\n"
+        if (checker.counts[KIND_MEMORY_STORES] || checker.counts[KIND_SYSTEM_CALLS] || checker.counts[KIND_CODE_CHANGES] || checker.counts[KIND_ADDRESS_CALLS] || checker.counts[KIND_LIBRARIES]) {
+            printf("note: raw stores, raw system calls, code changes, C libraries and calls to an address can do things a reading can't predict;\n"
                    "      `%s run %s` shows what it really does, inside the sandbox\n", program_name, path);
         }
     }

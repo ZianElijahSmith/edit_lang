@@ -55,9 +55,12 @@ typedef struct {
 typedef struct Scope {
     bool          is_loop;
     bool          is_try;
-    size_t       *sites;         /* while: the jumps of its breaks. once: every place that marks it as done */
+    size_t       *sites;         /* a loop: the jumps of its breaks. once: every place that marks it as done */
     size_t        site_count;
     size_t        site_capacity;
+    size_t       *continues;     /* a loop: the jumps of its continues */
+    size_t        continue_count;
+    size_t        continue_capacity;
     size_t        jump_offset;   /* once: the jump that gets rewritten */
     struct Scope *outer;
 } Scope;
@@ -297,6 +300,7 @@ static void x64_patch_rel32(Emitter *e, size_t insn_index, size_t target_offset,
 /* ---------- Expression Compilation ---------- */
 
 static void emit_expr(Emitter *e, const Expr *expr, bool tail);
+static int emit_bytes_match(Emitter *e, const Expr *pattern, int value_slot, bool must);
 
 /* The builtin table (names, arities, C functions) is shared by every backend: builtins.c */
 
@@ -417,7 +421,8 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
 
     const Builtin *builtin = find_builtin(name);
     if (!builtin) { emit_error(e, "line %d: unknown builtin '%s'", expr->line, name); return; }
-    if (argc != builtin->arity) {
+    builtin = find_builtin_call(name, argc);
+    if (!builtin) {
         emit_argument_count(e, expr);
         return;
     }
@@ -468,6 +473,18 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jz_placeholder(e);
         return;
     }
+    if (pat->kind == EXPR_BYTES) {
+        int base = emit_bytes_match(e, pat, value_slot, false);
+        if (e->failed) return;
+        uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+        emit_insn(e, test_aa, 3, "test rax, rax");
+        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jz_placeholder(e);
+        for (size_t i = 0; i < pat->as.bytes.items.count; i++) {
+            const Expr *item = pat->as.bytes.items.items[i];
+            if (item->kind == EXPR_VAR && strcmp(item->as.var.name, "_") != 0) bind_local_to_slot(e, item->as.var.name, base - (int)i * 8);
+        }
+        return;
+    }
     emit_error(e, "unsupported pattern kind");
 }
 
@@ -507,14 +524,16 @@ static void store_variable(Emitter *e, const char *name) {
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
 
 /* Every instruction remembers the source line it came from (for error messages). */
-static void add_site(Scope *scope, size_t site) {
-    if (scope->site_count == scope->site_capacity) {
-        scope->site_capacity = scope->site_capacity ? scope->site_capacity * 2 : 4;
-        scope->sites = realloc(scope->sites, scope->site_capacity * sizeof(size_t));
-        if (!scope->sites) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+static void add_to(size_t **sites, size_t *count, size_t *capacity, size_t site) {
+    if (*count == *capacity) {
+        *capacity = *capacity ? *capacity * 2 : 4;
+        *sites = realloc(*sites, *capacity * sizeof(size_t));
+        if (!*sites) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     }
-    scope->sites[scope->site_count++] = site;
+    (*sites)[(*count)++] = site;
 }
+static void add_site(Scope *scope, size_t site) { add_to(&scope->sites, &scope->site_count, &scope->site_capacity, site); }
+static void free_scope(Scope *scope) { free(scope->sites); free(scope->continues); }
 
 /* A once has to be marked as done and a try has to be closed, so there is work left after the last call. */
 static bool inside_once_or_try(const Emitter *e) {
@@ -551,12 +570,14 @@ static void emit_leave(Emitter *e, Scope *scope) {
     else emit_once_done(e, scope);
 }
 
-static void emit_break(Emitter *e, const Expr *expr) {
+static void emit_break(Emitter *e, const Expr *expr) {   /* and continue */
+    bool goes_on = expr->kind == EXPR_CONTINUE;
     Scope *loop = e->scope;
     while (loop && !loop->is_loop) loop = loop->outer;
-    if (!loop) { emit_error(e, "line %d: break only works inside a while", expr->line); return; }
+    if (!loop) { emit_error(e, "line %d: %s only works inside a while or a for", expr->line, goes_on ? "continue" : "break"); return; }
     for (Scope *scope = e->scope; scope != loop; scope = scope->outer) emit_leave(e, scope);
-    add_site(loop, x64_emit_jump_placeholder(e));
+    if (goes_on) add_to(&loop->continues, &loop->continue_count, &loop->continue_capacity, x64_emit_jump_placeholder(e));
+    else add_site(loop, x64_emit_jump_placeholder(e));
 }
 
 static void emit_return(Emitter *e, const Expr *expr) {
@@ -569,6 +590,63 @@ static void emit_return(Emitter *e, const Expr *expr) {
     if (e->failed) return;
     for (Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) emit_leave(e, scope);
     x64_epilogue(e);
+}
+
+/* The variables outside a func that it uses become its captures, if they're there. */
+typedef struct { Emitter *e; FnDef *fn; } CaptureSearch;
+static void capture_name(void *context, const char *name) {
+    CaptureSearch *search = context;
+    Emitter *e = search->e;
+    if (find_local(e, name) < 0 && !(e->top_level && rt_find_variable(e->rt, name))) return;   /* not there: an error in its own code */
+    ExprList *captures = &search->fn->captures;
+    for (size_t i = 0; i < captures->count; i++) if (strcmp(captures->items[i]->as.var.name, name) == 0) return;
+    Expr *variable = expr_new(EXPR_VAR, e->current_line);
+    variable->as.var.name = copy_string(name);
+    expr_list_push(captures, variable);
+}
+
+static void emit_func(Emitter *e, const Expr *expr) {
+    FnDef *fn = fndef_from_func(expr, e->file, e->path);
+    CaptureSearch search = { .e = e, .fn = fn };
+    expr_visit_outside_names(expr, capture_name, &search);
+    CodeCell *cell = rt_compile_func(e->rt, fn, e->error, e->error_size);
+    if (!cell) { e->failed = true; return; }
+    const ExprList *captures = &cell->ast->captures;
+    if (captures->count == 0) {
+        x64_mov_reg_imm64(e, REG_RAX, (uint64_t)(uintptr_t)cell->trampoline, "a func");
+        return;
+    }
+    int base = alloc_slots_contiguous(e, (int)captures->count);
+    for (size_t i = 0; i < captures->count; i++) {
+        emit_expr(e, captures->items[i], false);
+        if (e->failed) return;
+        x64_mov_rbp_from_reg(e, base - (int)i * 8, REG_RAX);
+    }
+    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+    x64_mov_reg_imm64(e, REG_RSI, (uint64_t)(uintptr_t)cell, "a func");
+    x64_lea_rdx_rbp(e, base);
+    x64_call_abs(e, (void *)(uintptr_t)rt_func_new, "rt_func_new  ; the func, with the variables it uses");
+}
+
+/* Takes the binary in value_slot apart: rax is 1 if it fits, and then every item has its value in slot base - i * 8.
+ * must: an error if it doesn't fit. */
+static int emit_bytes_match(Emitter *e, const Expr *pattern, int value_slot, bool must) {
+    size_t count = pattern->as.bytes.items.count;
+    int base = alloc_slots_contiguous(e, count ? (int)count : 1);
+    for (size_t i = 0; i < count; i++) {
+        const Expr *size = pattern->as.bytes.sizes[i];
+        if (!size || (size->kind == EXPR_VAR && bytes_name_index(pattern, i, size->as.var.name) >= 0)) continue;
+        emit_expr(e, size, false);
+        if (e->failed) return base;
+        x64_mov_rbp_from_reg(e, base - (int)i * 8, REG_RAX);
+    }
+    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+    x64_mov_reg_imm64(e, REG_RSI, (uint64_t)(uintptr_t)rt_make_bytes_pattern(e->rt, pattern), "<<...>> as a pattern");
+    x64_lea_rdx_rbp(e, base);
+    x64_mov_reg_from_rbp(e, REG_RCX, value_slot);
+    x64_mov_reg_imm64(e, REG_R8, must, must ? "it has to fit" : "it may not fit");
+    x64_call_abs(e, (void *)(uintptr_t)rt_bytes_match, "rt_bytes_match");
+    return base;
 }
 
 static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
@@ -626,7 +704,45 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         }
 
         case EXPR_RETURN: emit_return(e, expr); break;
-        case EXPR_BREAK:  emit_break(e, expr);  break;
+        case EXPR_BREAK:
+        case EXPR_CONTINUE: emit_break(e, expr); break;
+        case EXPR_FUNC:   emit_func(e, expr);   break;
+
+        case EXPR_MATCH: {
+            const Expr *pattern = expr->as.match.pattern;
+            emit_expr(e, expr->as.match.value, false);
+            if (e->failed) return;
+            int value_slot = alloc_slot(e);
+            x64_mov_rbp_from_reg(e, value_slot, REG_RAX);
+            int base = emit_bytes_match(e, pattern, value_slot, true);
+            if (e->failed) return;
+            for (size_t i = 0; i < pattern->as.bytes.items.count; i++) {
+                const Expr *item = pattern->as.bytes.items.items[i];
+                if (item->kind != EXPR_VAR || strcmp(item->as.var.name, "_") == 0) continue;
+                x64_mov_reg_from_rbp(e, REG_RAX, base - (int)i * 8);
+                store_variable(e, item->as.var.name);
+            }
+            x64_mov_reg_from_rbp(e, REG_RAX, value_slot);
+            break;
+        }
+
+        case EXPR_JOIN: {
+            x64_call_abs(e, (void *)(uintptr_t)rt_text_start, "rt_text_start  ; \"");
+            int builder_slot = alloc_slot(e), value_slot = alloc_slot(e);
+            x64_mov_rbp_from_reg(e, builder_slot, REG_RAX);
+            for (size_t i = 0; i < expr->as.collection.items.count; i++) {
+                emit_expr(e, expr->as.collection.items.items[i], false);
+                if (e->failed) return;
+                x64_mov_rbp_from_reg(e, value_slot, REG_RAX);
+                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_mov_reg_from_rbp(e, REG_RSI, builder_slot);
+                x64_mov_reg_from_rbp(e, REG_RDX, value_slot);
+                x64_call_abs(e, (void *)(uintptr_t)rt_text_add, "rt_text_add");
+            }
+            x64_mov_reg_from_rbp(e, REG_RDI, builder_slot);
+            x64_call_abs(e, (void *)(uintptr_t)rt_text_end, "rt_text_end  ; \"");
+            break;
+        }
 
         case EXPR_CALL_ADDRESS: {
             const Expr *target = expr->as.call_address.target;
@@ -650,6 +766,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             }
             for (size_t i = 0; i < argc; i++) x64_mov_reg_from_rbp(e, ARG_REGS[i], arg_slots[i]);
             x64_mov_reg_from_rbp(e, REG_R10, target_slot);
+            uint8_t no_floats[2] = { 0x31, 0xc0 };
+            emit_insn(e, no_floats, 2, "xor eax, eax  ; for C functions like printf: no floats");
             if (tail) {
                 uint8_t mov_sp_bp[3] = { 0x48, 0x89, 0xec };
                 uint8_t pop_rbp[1]   = { 0x5d };
@@ -806,9 +924,10 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             emit_expr(e, expr->as.assign.value, false);
             if (e->failed) return;
             if (is_settable_special_name(expr->as.assign.name)) {
-                x64_mov_reg_imm64(e, REG_RCX, (uint64_t)(uintptr_t)&e->rt->debug_length, expr->as.assign.name);
-                uint8_t store[3] = { 0x48, 0x89, 0x01 };
-                emit_insn(e, store, 3, "mov [rcx], rax  ; __debug__length__");
+                const uint8_t mov_rsi_rax[3] = { 0x48, 0x89, 0xc6 };
+                emit_insn(e, mov_rsi_rax, 3, "mov rsi, rax");
+                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_call_abs(e, (void *)(uintptr_t)rt_set_debug_length, "rt_set_debug_length");
                 break;
             }
             store_variable(e, expr->as.assign.name);
@@ -954,6 +1073,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 x64_mov_reg_from_rbp(e, ARG_REGS[i], arg_slots[i]);
             }
             CodeCell *target = rt_get_or_create_cell(e->rt, expr->as.call.callee, (int)argc);
+            if (target && find_local(e, target->name) >= 0) target->named_like_variable = true;
             if (!target) { emit_error(e, "cannot map memory for %s/%zu", expr->as.call.callee, argc); return; }
             if (tail) {
                 x64_mov_reg_imm64(e, REG_R10, (uint64_t)(uintptr_t)target->trampoline, target->name);
@@ -1051,16 +1171,31 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
-        /* Two slots: the count, and the list. For range(a, b) no list is made: they are the number and its end. */
+        /* Two slots: the count, and the list. For range(...) no list is made: they are the number and its end,
+         * or with a step the number and how many are left. */
         case EXPR_FOR: {
             const Expr *list = expr->as.for_expr.list;
             bool counts = expr_is_range(list);
-            int at = alloc_slot(e), end = alloc_slot(e);
+            size_t bounds = counts ? list->as.call.args.count : 0;
+            bool steps = bounds == 3;
+            int at = alloc_slot(e), end = alloc_slot(e), step = steps ? alloc_slot(e) : 0;
             if (counts) {
-                emit_expr(e, list->as.call.args.items[0], false);
+                Expr *const *arguments = list->as.call.args.items;
+                if (bounds == 1) x64_mov_rax_imm(e, 0);
+                else emit_expr(e, arguments[0], false);
                 x64_mov_rbp_from_reg(e, at, REG_RAX);
-                emit_expr(e, list->as.call.args.items[1], false);
+                emit_expr(e, arguments[bounds == 1 ? 0 : 1], false);
                 x64_mov_rbp_from_reg(e, end, REG_RAX);
+                if (steps) {
+                    emit_expr(e, arguments[2], false);
+                    x64_mov_rbp_from_reg(e, step, REG_RAX);
+                    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                    x64_mov_reg_from_rbp(e, REG_RSI, at);
+                    x64_mov_reg_from_rbp(e, REG_RDX, end);
+                    x64_mov_reg_from_rbp(e, REG_RCX, step);
+                    x64_call_abs(e, (void *)(uintptr_t)rt_range_count, "rt_range_count  ; how many rounds");
+                    x64_mov_rbp_from_reg(e, end, REG_RAX);
+                }
             } else {
                 emit_expr(e, list, false);
                 x64_mov_rbp_from_reg(e, end, REG_RAX);
@@ -1070,7 +1205,13 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (e->failed) return;
             expr_visit_assigns(expr, start_at_zero, e);
             size_t loop_start = e->length, to_done;
-            if (counts) {
+            if (steps) {
+                x64_mov_reg_from_rbp(e, REG_RAX, end);
+                uint8_t test[3] = { 0x48, 0x85, 0xc0 };
+                emit_insn(e, test, 3, "test rax, rax");
+                to_done = x64_emit_jz_placeholder(e);
+                x64_mov_reg_from_rbp(e, REG_RAX, at);
+            } else if (counts) {
                 x64_mov_reg_from_rbp(e, REG_RAX, at);
                 x64_mov_reg_from_rbp(e, REG_RCX, end);
                 uint8_t compare[3] = { 0x48, 0x39, 0xc8 };
@@ -1092,16 +1233,27 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             e->scope = &scope;
             emit_expr(e, expr->as.for_expr.body, false);
             e->scope = scope.outer;
-            if (e->failed) { free(scope.sites); return; }
+            if (e->failed) { free_scope(&scope); return; }
+            for (size_t i = 0; i < scope.continue_count; i++) x64_patch_rel32(e, scope.continues[i], e->length, "jmp");
             x64_mov_reg_from_rbp(e, REG_RAX, at);
-            uint8_t next[3] = { 0x48, 0xff, 0xc0 };
-            emit_insn(e, next, 3, "inc rax");
-            x64_mov_rbp_from_reg(e, at, REG_RAX);
+            if (steps) {
+                x64_mov_reg_from_rbp(e, REG_RCX, step);
+                uint8_t add[3] = { 0x48, 0x01, 0xc8 }, less[3] = { 0x48, 0xff, 0xc8 };
+                emit_insn(e, add, 3, "add rax, rcx");
+                x64_mov_rbp_from_reg(e, at, REG_RAX);
+                x64_mov_reg_from_rbp(e, REG_RAX, end);
+                emit_insn(e, less, 3, "dec rax");
+                x64_mov_rbp_from_reg(e, end, REG_RAX);
+            } else {
+                uint8_t next[3] = { 0x48, 0xff, 0xc0 };
+                emit_insn(e, next, 3, "inc rax");
+                x64_mov_rbp_from_reg(e, at, REG_RAX);
+            }
             size_t jump_back = x64_emit_jump_placeholder(e);
             x64_patch_rel32(e, jump_back, loop_start, "jmp");
-            x64_patch_rel32(e, to_done, e->length, counts ? "jge" : "jz");
+            x64_patch_rel32(e, to_done, e->length, counts && !steps ? "jge" : "jz");
             for (size_t i = 0; i < scope.site_count; i++) x64_patch_rel32(e, scope.sites[i], e->length, "jmp");
-            free(scope.sites);
+            free_scope(&scope);
             x64_mov_rax_imm(e, 0);
             break;
         }
@@ -1118,13 +1270,14 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             e->scope = &scope;
             emit_expr(e, expr->as.while_expr.body, false);
             e->scope = scope.outer;
-            if (e->failed) { free(scope.sites); return; }
+            if (e->failed) { free_scope(&scope); return; }
             size_t jump_back = x64_emit_jump_placeholder(e);
             x64_patch_rel32(e, jump_back, loop_start, "jmp");
+            for (size_t i = 0; i < scope.continue_count; i++) x64_patch_rel32(e, scope.continues[i], loop_start, "jmp");
 
             x64_patch_rel32(e, jz_done, e->length, "jz");
             for (size_t i = 0; i < scope.site_count; i++) x64_patch_rel32(e, scope.sites[i], e->length, "jmp");
-            free(scope.sites);
+            free_scope(&scope);
             x64_mov_rax_imm(e, 0);
             break;
         }
@@ -1273,6 +1426,33 @@ static bool block_ends_with_return(const Expr *expr) {
     return false;
 }
 
+void codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
+    uint8_t code[EDIT_FUNC_STUB_SIZE];
+    memset(code, 0x90, sizeof(code));
+    code[0] = 0x48; code[1] = as_argument ? 0xbf : 0xb8;   /* mov rdi, word or mov rax, word */
+    put_u64(code + 2, word);
+    code[10] = 0x49; code[11] = 0xbb;                      /* mov r11, target */
+    put_u64(code + 12, (uint64_t)(uintptr_t)target);
+    code[20] = 0x41; code[21] = 0xff; code[22] = 0xe3;     /* jmp r11 */
+    arena_write_begin(rt, &rt->trampolines, stub, sizeof(code));
+    memcpy(writable, code, sizeof(code));
+    arena_write_end(rt, &rt->trampolines, stub, sizeof(code));
+}
+
+/* A func starts with the address of its captures in rax: each one goes into a slot, and is a variable from then on. */
+static void emit_load_captures(Emitter *e, const FnDef *fn, int *slots) {
+    for (size_t i = 0; i < fn->captures.count; i++) {
+        uint8_t load[7] = { 0x4c, 0x8b, 0x98, 0, 0, 0, 0 };
+        put_u32(load + 3, (uint32_t)(i * 8));
+        emit_insn(e, load, 7, "mov r11, [rax + %zu]  ; %s", i * 8, fn->captures.items[i]->as.var.name);
+        slots[i] = alloc_slot(e);
+        x64_mov_rbp_from_reg(e, slots[i], REG_R11);
+    }
+}
+static void bind_captures(Emitter *e, const FnDef *fn, const int *slots) {
+    for (size_t i = 0; i < fn->captures.count; i++) bind_local_to_slot(e, fn->captures.items[i]->as.var.name, slots[i]);
+}
+
 void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
     uint8_t stub[EDIT_TRAMPOLINE_SIZE];
     stub[0] = 0x49; stub[1] = 0xbb;                     /* mov r11, target */
@@ -1343,8 +1523,13 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
     if (fn->clause_count > 0 && fn->clauses[0].body) e.current_line = fn->clauses[0].body->line;
     size_t sub_index = 0;
     emit_prologue(&e, &sub_index);
+    int capture_slots[EDIT_MAX_LOCALS];
+    if (fn->captures.count > EDIT_MAX_LOCALS) emit_error(&e, "too many local variables (max %d)", EDIT_MAX_LOCALS);
+    else emit_load_captures(&e, fn, capture_slots);
 
-    if (is_simple_single_clause(fn)) {
+    if (e.failed) {
+    } else if (is_simple_single_clause(fn)) {
+        bind_captures(&e, fn, capture_slots);
         const FnClause *clause = &fn->clauses[0];
         for (int i = 0; i < clause->param_count; i++) {
             int offset = get_or_alloc_local(&e, clause->patterns[i]->as.var.name);
@@ -1361,6 +1546,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
         for (size_t c = 0; c < fn->clause_count && !e.failed; c++) {
             const FnClause *clause = &fn->clauses[c];
             e.local_count = e.waiting_count = e.waiting_base = 0;
+            bind_captures(&e, fn, capture_slots);
             size_t fail_jumps[16];
             size_t fail_count = 0;
             for (int i = 0; i < clause->param_count; i++) {

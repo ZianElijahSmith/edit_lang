@@ -353,6 +353,24 @@ while true do
   if g.(1) == 2 do: break
 end')
 has "check lists a call to an address, inside a loop too" "line 4    address.(...)" "$("$BIN" check "$f")"
+library=$(edit_file libraries 'c = library_open("")
+strlen = library_function(c, "strlen")
+print(strlen.("four"))
+f = func x -> x + 1 end
+print(f.(1))
+def call(g) do: g.(1)
+print(call(func x -> write_file("/tmp/x", x, 1) end))')
+listed=$("$BIN" check "$library")
+has "check lists a C library, and calls into it" "C libraries 1, calls to an address 2" "$listed"
+has "check looks inside a func" 'write_file("/tmp/x")' "$listed"
+assert_eq "check: calling a func of the file itself is no call to an unknown address" "0" "$(grep -c 'line 5 ' <<< "$listed")"
+has "C functions run inside the fences" "4" "$("$BIN" run "$library")"
+library=$(edit_file library_escape 'c = library_open("")
+print(signed_32(library_function(c, "open").("/etc/hostname", 0)))
+print(signed_32(library_function(c, "system").("echo out > /tmp/escaped_through_c")))')
+rm -f /tmp/escaped_through_c
+escape=$("$BIN" run "$library")
+assert_eq "C functions can't open or start anything outside" "-1 no" "$(grep -x -- '-1' <<< "$escape" | head -1) $([ -e /tmp/escaped_through_c ] && echo yes || echo no)"
 has "a call to an address runs in the sandbox" "stayed inside the sandbox" "$(run "$f")"
 assert_eq "--version: the same as edit_lang's" "$("$(dirname "$BIN")/../edit_lang" --version | cut -d' ' -f2)" "$("$BIN" --version | cut -d' ' -f2)"
 

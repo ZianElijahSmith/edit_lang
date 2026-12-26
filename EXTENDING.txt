@@ -1,0 +1,258 @@
+EXTENDING EDIT_LANG WITH C
+==========================
+
+There are two ways:
+
+  A. Call a C library from an edit program. Nothing in edit_lang changes, and you
+     don't build it again. This is the way for almost everything: a library that is
+     on your computer already, or a few C functions of your own.
+  B. Add a builtin function to edit_lang itself. Every program has it then, with help,
+     Tab and good error messages. It means changing edit_lang's own C code.
+
+Contents
+  1. Calling a library that's already there     5. What can go wrong
+  2. Writing your own library                   6. Adding a builtin to edit_lang
+  3. What C sees: words, texts, structs         7. Memory is yours, on purpose
+  4. C calling edit
+
+
+1. CALLING A LIBRARY THAT'S ALREADY THERE
+-----------------------------------------
+
+    c = library_open("")                          # the C library
+    strlen = library_function(c, "strlen")
+    print(strlen.("hello"))                       # 5
+    library_close(c)
+
+library_open takes
+  ""               the C library, which every program has already
+  "libm.so.6"      a name without a slash: Linux looks in the system's folders
+  "./mine.so"      a path: this one file. "./" is the folder you're in (__pwd__)
+
+If tools.so is next to your program tools.edit, this finds it from every folder:
+
+    mine = library_open(string_replace(__file__, ".edit", ".so"))
+
+library_function gives the address of a function, and f.(...) calls it. That is the
+same dot that calls a func or code_address(:f).
+
+A library that isn't there and a function that isn't in it are errors that say so.
+
+
+2. WRITING YOUR OWN LIBRARY
+---------------------------
+
+Write a C file. Take and give int64_t for numbers, and pointers for addresses:
+
+    #include <stdint.h>
+
+    int64_t add(int64_t a, int64_t b) { return a + b; }
+
+Build it as a shared library, open it, and call it:
+
+    cc -shared -fPIC -O2 -o mine.so mine.c
+
+    mine = library_open("./mine.so")
+    add = library_function(mine, "add")
+    print(add.(40, 2))
+
+09_c_library.c and 09_c_library.edit are a whole example, with everything that
+section 3 and 4 explain. Try it:
+
+    cc -shared -fPIC -O2 -o 09_c_library.so 09_c_library.c
+    edit_lang 09_c_library.edit
+
+After you change the C file: build it again, then library_close and library_open (or
+start the program again).
+
+For C++, put extern "C" in front of each function, or its name is changed.
+
+
+3. WHAT C SEES: WORDS, TEXTS, STRUCTS
+-------------------------------------
+
+Every value in edit is one word of 64 bits. C gets that word, and gives one back.
+
+  in edit                  in C
+  5                        int64_t
+  true false nil           int64_t: 1, 0 and 0. nil is NULL for a pointer
+  "text"                   const char *, ending in a 0 byte
+  allocate(100)            void *, or a pointer to whatever you keep there
+  <<1, 2::16>>             const uint8_t *. Its length isn't in it: give that too
+  func x -> x end          int64_t (*)(int64_t)
+  [1, 2] and %{...}        nothing that C can use: give C a binary, or allocate
+
+At most 6 words go in, and one comes out. If a function needs more, give it the
+address of a struct.
+
+NUMBERS SMALLER THAN A WORD. Many C functions give an int, which has 32 bits. The
+other 32 bits of the word can be anything, and a number below 0 looks like a big
+one. signed_32 makes a right number of it:
+
+    atoi = library_function(library_open(""), "atoi")
+    print(signed_32(atoi.("-7")))                 # -7
+
+In your own C, give int64_t and you never need it.
+
+NUMBERS WITH A POINT. C takes a double in other registers than a word, so edit can't
+call a function with a double in it. Write a small C function around it:
+
+    int64_t root_in_thousandths(int64_t x) { return (int64_t)(sqrt((double)x) * 1000); }
+
+A TEXT FROM C is only an address to edit, because edit didn't make it. "" <> address
+copies it into a text of your own, up to its 0 byte, and bytes_at(address, length)
+copies any bytes into a binary:
+
+    getenv = library_function(library_open(""), "getenv")
+    home = "" <> getenv.("HOME")
+
+If the address may be 0 (NULL), look at that first.
+
+WHO GIVES MEMORY BACK. Whoever made it:
+- What edit made (a text, <<...>>, allocate): free(x). C may use it during the call. If
+  C keeps the address for later, free it only when C is done with it.
+- What C made with malloc: C gives it back. Write a function for it, as forget() in
+  09_c_library.c, or call C's own: library_function(library_open(""), "free").
+  edit's free(x) refuses memory that edit didn't hand out.
+
+A STRUCT is bytes. Make one as a binary, let C change it, and take it apart:
+
+    struct point { int32_t x, y; };               /* in C */
+
+    point = <<10::32-little, 20::32-little>>
+    move_point.(point, 5, -30)
+    <<x::32-little-signed, y::32-little-signed>> = point
+
+C puts empty bytes in a struct, so that each member starts at a multiple of its own
+size. struct { char a; int32_t b; } is <<a, 0::24, b::32-little>>. offsetof in C tells
+you where a member is.
+
+
+4. C CALLING EDIT
+-----------------
+
+A func is the address of machine code that is called the way C calls a function, so C
+can call it: to sort, to go through things, to tell you something happened.
+
+    qsort = library_function(library_open(""), "qsort")
+    numbers = <<30::64-little, 10::64-little, 20::64-little>>
+    qsort.(numbers, 3, 8, func a, b -> load_word(a) - load_word(b) end)
+    <<first::64-little, _::binary>> = numbers
+    print(first)                                  # 10
+
+- code_address(:name) works too, for a function you made with def.
+- A func that uses outside variables is memory: free it when C won't call it anymore,
+  and not before.
+- C has to call it in the same thread. edit_lang knows only one.
+- What C gives it are words: an int from C needs signed_32.
+
+
+5. WHAT CAN GO WRONG
+--------------------
+
+edit doesn't know how many arguments a C function takes or what they mean. C believes
+what it gets.
+
+- A wrong address is an error that a try can catch:
+  segmentation fault (...) in strlen, called from top level, line 3
+  But C that writes past the end of its memory breaks things that show up later.
+- An error in a func that C called, and Ctrl+C, leave the C function in the middle. What
+  it had open or had taken stays that way.
+- After library_close, don't call the functions of that library anymore: their code may
+  be gone.
+- melbox runs a program with C libraries inside its fences, C code too. For a library
+  of your own it needs --read FOLDER, and the whole path in library_open (the program
+  runs in a scratch folder there, so "./" is that one; __file__, as in section 1, is
+  right). "melbox check" can only tell you that a library is opened: it can't read C.
+
+
+6. ADDING A BUILTIN TO EDIT_LANG
+--------------------------------
+
+As an example, string_repeat(text, times). Words of 6 letters or fewer are written out
+in names (string_repeat, not str_repeat).
+
+STEP 1. The function, at the end of src/library.c:
+
+    /* string_repeat("ab", 3) is a new "ababab" */
+    int64_t rt_builtin_string_repeat(Runtime *rt, const char *text, int64_t times) {
+        if (times < 0 || times > 1000000) {
+            rt_error(rt, CALLER, "string_repeat: 0 to 1000000 times, not %lld", (long long)times);
+            return 0;
+        }
+        size_t length = rt_text_length(text);
+        char *made = rt_take_memory(length * (size_t)times + 1);
+        for (int64_t i = 0; i < times; i++) memcpy(made + (size_t)i * length, text, length);
+        made[length * (size_t)times] = '\0';
+        return rt_hand_out_like(text, made, length * (size_t)times);
+    }
+
+STEP 2. Its declaration, in src/edit.h, next to rt_builtin_string_upper:
+
+    int64_t rt_builtin_string_repeat(Runtime *rt, const char *text, int64_t times);
+
+STEP 3. Its name, in the table BUILTINS in src/builtins.c. The number is how many
+arguments it takes in edit, and true means that the C function gets the Runtime first
+(it needs that for rt_error). Without one, write false:
+
+    BUILTIN("string_repeat",     2, true,  rt_builtin_string_repeat),
+
+Both machines, x86-64 and ARM64, use this table: there's no machine code to write.
+
+STEP 4. Its help, in the table ENTRIES in src/help.c, next to the other "text" ones.
+Tab, :functions and the messages about a wrong number of arguments use it too:
+
+    { "text", "string_repeat(text, times)", NULL, "a new text: this one, so many times" },
+
+STEP 5. A test, in tests/run_tests.sh, before the part that prints how many passed. Test
+the mistakes too:
+
+    assert_eq "string_repeat" "ababab" "$(code 'print_string(string_repeat("ab", 3))')"
+
+STEP 6. Describe it in LANGUAGE.txt, section 9.
+
+STEP 7. If it reaches outside the program (files, devices, the network, other programs),
+add it to RULES in sandbox/src/check.c, so that "melbox check" tells people. If it makes
+a system call that no other builtin makes, try it with "melbox run" too.
+
+STEP 8. make test. Then make install.
+
+What there is for you in src/edit.h:
+
+  rt_error(rt, CALLER, "...", ...)   an error with the function and line that called it.
+                                     It doesn't come back, so free your memory first.
+                                     Write a return after it all the same
+  rt_take_memory(size)               malloc that never gives NULL
+  rt_hand_out(memory, HANDED_TEXT, 0)
+                                     gives the memory to the program: free(x) takes it,
+                                     and the prompt shows it. HANDED_BYTES with the
+                                     length for a binary, HANDED_MEMORY for the rest
+  rt_hand_out_like(text, made, length)
+                                     a text, or a binary if the first one is a binary
+  rt_text_length(text)               the length, also of a binary with 0 bytes in it
+  rt_is_text(word)                   did edit make a text here?
+  rt_need_function(rt, CALLER, "name", word, count)
+                                     the code of a func or :name with so many
+                                     parameters, or NULL after an error
+  rt_stop_wanted()                   true after Ctrl+C: a long loop looks at it now and
+                                     then, and goes back
+
+- The arguments can be anything: a program can write string_repeat(5, 5), and address 5
+  is a segmentation fault that names your builtin. For a nicer message, ask rt_is_text.
+- At most 6 words go in, and the Runtime is one of them.
+- "Give 0" or "give an error"? edit gives an error when going on would hide a mistake
+  (item 9 of a list with 3), and a number when the program can expect it (a file that
+  isn't there).
+
+
+7. MEMORY IS YOURS, ON PURPOSE
+------------------------------
+
+edit_lang doesn't clean up memory behind your back, and it never will. In edit you see
+where memory comes from, who has it, and when it goes back, which is what you need to
+know for C too. A new text, binary, list, map, func with outside variables or allocate
+is yours until free(x), or free_all(x) for a list with everything in it. When the
+program ends, Linux takes all of it back.
+
+What edit does for you is tell you about mistakes: free something twice, or something
+that edit didn't hand out, and you get an error with the line.
