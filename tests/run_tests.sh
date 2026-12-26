@@ -766,6 +766,13 @@ assert_eq ":builtins has keywords, functions and variables" $'1\n1\n1' \
      prompt ':builtins' | grep -c 'Variables (__vars__)')"
 assert_eq ":help knows the new names" "0 0 0" \
   "$(for n in __builtins__ __debug__ __debug__length__; do prompt ":help $n" | grep -c '^error'; done | paste -sd' ')"
+
+assert_eq "source/versions/code_address of a builtin say it's written in C, not a blank" $'3\n2' \
+  "$(for c in 'source(:print)' 'versions(:code_address)' 'code_address(:print)'; do code "$c"; done | grep -c "written in C"
+     for c in 'code_length(:print)' 'read_byte(:print, 0)' 'source(:while)'; do code "$c"; done | grep -c 'written in C\|^=> ')"
+assert_eq "source still works on your functions, and stays lenient for unknown names" $'def f(x) do\n  (x + 1)\nend\n\n0' \
+  "$(code $'def f(x) do: x + 1\nprint_string(source(:f))'
+     code 'print(versions(:nope))')"
 assert_eq ":history lets you choose" $'(1)|(2)\nx = 5|@limit = 7\n2|functions/1' \
   "$(prompt "$ADD" 'x = 5' '@limit = 7' ':history' | grep -oE '\([0-9]+\)$' | paste -sd'|'
      prompt 'x = 5' '@limit = 7' 'history variables' | sed -n 's/^  //p' | paste -sd'|'

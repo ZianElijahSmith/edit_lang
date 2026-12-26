@@ -486,5 +486,11 @@ also
 - :variables, :help NAME and Tab know the three new names; the colors do too.
 - both backends (x86-64 and ARM64).
 
+fixed
+- source(:f), versions(:f), code_address(:f), code_length(:f) and read_byte(:f, n) on one of
+  edit's own builtins used to answer "" / 0 / -1 in silence, as if the builtin had no code.
+  Now they say it's written in C, so there's no edit code -- the same message inspect_asm and
+  the others already gave. Unknown names still answer the quiet default, for use in code.
+
 tests now
-- edit: 141 (8 new). melbox: 100. prompt at a terminal: 33. Not run on the phone yet.
+- edit: 143 (10 new). melbox: 100. prompt at a terminal: 33. Not run on the phone yet.

@@ -1719,6 +1719,18 @@ static CodeCell *look_up_cell(Runtime *rt, const char *name) {
     return cell;
 }
 
+/* source, versions, code_address and the like, of one of edit's own builtins: it is written
+ * in C, so there is no edit code to show. Say so and stop, as the inspect_* functions do,
+ * instead of quietly answering "" or 0 as if the function had none. */
+static void need_not_builtin(Runtime *rt, const char *name) {
+    if (!name || (uint64_t)(uintptr_t)name < 4096 || (uint64_t)(uintptr_t)name >> 48) return;
+    if (!is_builtin_name(name)) return;
+    char why[320];
+    rt_resolve_cell(rt, name, NULL, why, sizeof(why));
+    snprintf(g_runtime_error, sizeof(g_runtime_error), "%s", why);
+    raise_runtime_error();
+}
+
 int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
     CodeCell *cell = need_cell(rt, name, false);
     if (!cell) return 0;
@@ -1803,6 +1815,7 @@ int64_t rt_builtin_inspect_all(Runtime *rt, const char *name) {
 }
 
 int64_t rt_builtin_source(Runtime *rt, const char *name) {
+    need_not_builtin(rt, name);
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->ast) return hand_out_text(copy_string(""));
     return hand_out_text(syntax_fndef_to_string(rt->syntax, cell->ast));
@@ -1872,6 +1885,7 @@ int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var,
 }
 
 int64_t rt_builtin_versions(Runtime *rt, const char *name) {
+    need_not_builtin(rt, name);
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell) return 0;
     return (int64_t)(cell->history_count + (cell->code ? 1 : 0));
@@ -1888,16 +1902,19 @@ int64_t rt_builtin_revert(Runtime *rt, const char *name) {
 }
 
 int64_t rt_builtin_code_length(Runtime *rt, const char *name) {
+    need_not_builtin(rt, name);
     CodeCell *cell = look_up_cell(rt, name);
     return (cell && cell->code) ? (int64_t)cell->code_length : -1;
 }
 
 int64_t rt_builtin_code_address(Runtime *rt, const char *name) {
+    need_not_builtin(rt, name);
     CodeCell *cell = look_up_cell(rt, name);
     return (cell && cell->code) ? (int64_t)(uintptr_t)cell->code : 0;
 }
 
 int64_t rt_builtin_read_byte(Runtime *rt, const char *name, int64_t offset) {
+    need_not_builtin(rt, name);
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || offset < 0 || (size_t)offset >= cell->code_length) return -1;
     return (int64_t)cell->code[offset];
