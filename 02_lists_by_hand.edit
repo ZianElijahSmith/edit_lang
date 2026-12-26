@@ -14,24 +14,24 @@ def cons(head, tail) do
   cell
 end
 
-def head(list), do: load_word(list)
-def tail(list), do: load_word(list + 8)
+def head(list) do: load_word(list)
+def tail(list) do: load_word(list + 8)
 
-def length(0), do: 0
-def length(list), do: 1 + length(tail(list))
+def length(0) do: 0
+def length(list) do: 1 + length(tail(list))
 
-def sum(0), do: 0
-def sum(list), do: head(list) + sum(tail(list))
+def sum(0) do: 0
+def sum(list) do: head(list) + sum(tail(list))
 
 # reverse/1 and reverse/2 are two functions: edit keys functions by name and arity.
-def reverse(list), do: reverse(list, 0)
-def reverse(0, done), do: done
-def reverse(list, done), do: reverse(tail(list), cons(head(list), done))
+def reverse(list) do: reverse(list, 0)
+def reverse(0, done) do: done
+def reverse(list, done) do: reverse(tail(list), cons(head(list), done))
 
-def double_all(0), do: 0
-def double_all(list), do: cons(head(list) * 2, double_all(tail(list)))
+def double_all(0) do: 0
+def double_all(list) do: cons(head(list) * 2, double_all(tail(list)))
 
-def print_items(0), do: 0
+def print_items(0) do: 0
 def print_items(list) do
   text = integer_to_string(head(list))
   write_string(text)
@@ -48,7 +48,7 @@ def print_list(list) do
   print_string("]")
 end
 
-def free_list(0), do: 0
+def free_list(0) do: 0
 def free_list(list) do
   next = tail(list)
   free(list)

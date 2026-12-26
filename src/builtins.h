@@ -24,4 +24,15 @@ bool                is_memory_name(const char *name);      /* load_* / store_* *
 bool                is_byte_swap_name(const char *name);   /* byte_swap, byte_swap_32, byte_swap_16 */
 bool                is_builtin_name(const char *name);
 
+/* ---------- Hints for error messages (help.c) ---------- */
+
+typedef struct { const char *wanted; char name[EDIT_MAX_NAME]; int distance; } Closest;
+
+void closest_offer(Closest *closest, const char *candidate);   /* keeps the candidate that's the closest to "wanted" */
+void describe_call(const CodeCell *cell, char *buffer, size_t size);
+void describe_argument_count(const char *name, size_t got, char *buffer, size_t size);
+void hint_for_variable(Runtime *rt, const char *name, bool top_level, char *buffer, size_t size);
+void hint_for_call(Runtime *rt, const char *name, char *buffer, size_t size);
+void hint_for_function_name(Runtime *rt, const char *name, char *buffer, size_t size);
+
 #endif

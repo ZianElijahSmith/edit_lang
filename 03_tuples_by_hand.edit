@@ -13,9 +13,9 @@ def tuple_new(size) do
   tuple
 end
 
-def tuple_size(tuple), do: load_word(tuple)
-def tuple_get(tuple, index), do: load_word(tuple + 8 * (index + 1))
-def tuple_put(tuple, index, value), do: store_word(tuple + 8 * (index + 1), value)
+def tuple_size(tuple) do: load_word(tuple)
+def tuple_get(tuple, index) do: load_word(tuple + 8 * (index + 1))
+def tuple_put(tuple, index, value) do: store_word(tuple + 8 * (index + 1), value)
 
 def pair(first, second) do
   tuple = tuple_new(2)
@@ -50,7 +50,7 @@ def print_tuple(tuple) do
 end
 
 # Two results from one function: quotient and remainder.
-def divide(left, right), do: pair(left / right, left % right)
+def divide(left, right) do: pair(left / right, left % right)
 
 result = divide(17, 5)
 print_tuple(result)                # (3, 2)

@@ -104,6 +104,13 @@ static void emit_error(Emitter *emitter, const char *format, ...) {
     emitter->failed = true;
 }
 
+/* "line 1: print(x) takes 1 argument, but got 0" */
+static void emit_argument_count(Emitter *emitter, const Expr *call) {
+    char message[200];
+    describe_argument_count(call->as.call.callee, call->as.call.args.count, message, sizeof(message));
+    emit_error(emitter, "line %d: %s", call->line, message);
+}
+
 static void emit_reserve(Emitter *emitter, size_t extra) {
     if (emitter->length + extra <= emitter->capacity) return;
     size_t next = emitter->capacity ? emitter->capacity * 2 : 256;
@@ -297,7 +304,7 @@ static void emit_memory_builtin(Emitter *e, const Expr *expr) {
     const MemoryAccess *access = find_memory_access(name);
     bool is_load = access->is_load;
     if (argc != (is_load ? 1u : 2u)) {
-        emit_error(e, "line %d: %s expects %s", expr->line, name, is_load ? "(address)" : "(address, value)");
+        emit_argument_count(e, expr);
         return;
     }
     emit_expr(e, expr->as.call.args.items[0], false);
@@ -353,7 +360,7 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
 
     if (is_memory_name(name)) { emit_memory_builtin(e, expr); return; }
     if (is_byte_swap_name(name)) {
-        if (argc != 1) { emit_error(e, "line %d: %s expects (value)", expr->line, name); return; }
+        if (argc != 1) { emit_argument_count(e, expr); return; }
         emit_expr(e, expr->as.call.args.items[0], false);
         if (e->failed) return;
         if (strcmp(name, "byte_swap") == 0) {
@@ -368,7 +375,7 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
     }
 
     if (strcmp(name, "patch_byte") == 0 || strcmp(name, "patch_hex") == 0 || strcmp(name, "poke") == 0) {
-        if (argc < 3) { emit_error(e, "%s expects (:target, offset, byte0, ...)", name); return; }
+        if (argc < 3) { emit_argument_count(e, expr); return; }
         int s_fn = alloc_slot(e);
         int s_offset = alloc_slot(e);
         emit_expr(e, expr->as.call.args.items[0], false);
@@ -407,7 +414,7 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
     const Builtin *builtin = find_builtin(name);
     if (!builtin) { emit_error(e, "line %d: unknown builtin '%s'", expr->line, name); return; }
     if (argc != builtin->arity) {
-        emit_error(e, "line %d: %s expects %zu argument(s), got %zu", expr->line, name, builtin->arity, argc);
+        emit_argument_count(e, expr);
         return;
     }
     emit_c_call(e, builtin->pass_rt, (void *)(uintptr_t)builtin->function, builtin->label, &expr->as.call.args);
@@ -563,7 +570,9 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             }
             TopVariable *variable = e->top_level ? rt_find_variable(e->rt, expr->as.var.name) : NULL;
             if (!variable) {
-                emit_error(e, "line %d: undefined variable '%s'", expr->line, expr->as.var.name);
+                char hint[256];
+                hint_for_variable(e->rt, expr->as.var.name, e->top_level, hint, sizeof(hint));
+                emit_error(e, "line %d: undefined variable '%s'%s", expr->line, expr->as.var.name, hint);
                 return;
             }
             /* a top-level variable: load it from its fixed address */

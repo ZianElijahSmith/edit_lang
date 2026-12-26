@@ -2,7 +2,7 @@
 # Run: ./edit_lang 05_self_rewrite.edit
 
 # 1. alter + unquote: bake a value into new machine code.
-def price(x), do: x
+def price(x) do: x
 
 def set_fee(fee) do
   alter price(x) do
@@ -17,7 +17,7 @@ write_string(source(:price))       # the new source: x + 5
 print(versions(:price))            # 2
 
 # 2. @attributes: a value stored inside the machine code itself.
-def limit(), do: @limit
+def limit() do: @limit
 @limit = 10
 print(limit())                     # 10
 @limit = 99                        # rewrites the 8 bytes inside limit's mov instruction

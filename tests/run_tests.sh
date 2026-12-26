@@ -22,9 +22,9 @@ assert_eq "words" $'-9223372036854775808\n0xff\n2\n6 * 7 = 42' \
 
 # 2: 10 is the byte 0a in the machine code (x86-64: inside the mov; ARM64: its 8-byte literal slot)
 if [ "$MACHINE" = aarch64 ]; then
-  assert_eq "10 is 0x0a" "1" "$("$BIN" -e $'def f(x), do: x + 10\ninspect_asm(:f)' | grep -c '0a 00 00 00 00 00 00 00 .*\.quad 0xa')"
+  assert_eq "10 is 0x0a" "1" "$("$BIN" -e $'def f(x) do: x + 10\ninspect_asm(:f)' | grep -c '0a 00 00 00 00 00 00 00 .*\.quad 0xa')"
 else
-  assert_eq "10 is 0x0a" "1" "$("$BIN" -e $'def f(x), do: x + 10\ninspect_asm(:f)' | grep -c 'c7 c0 0a 00 00 00')"
+  assert_eq "10 is 0x0a" "1" "$("$BIN" -e $'def f(x) do: x + 10\ninspect_asm(:f)' | grep -c 'c7 c0 0a 00 00 00')"
 fi
 
 # 3: strings are addresses: == compares addresses, string_equal compares bytes
@@ -35,9 +35,9 @@ assert_eq "strings are addresses" $'0\n1\n104' \
 assert_eq "memory" $'16\n65\n1' \
   "$(code $'cell = allocate(16)\nstore_word(cell, 7)\nstore_word(cell + 8, 9)\nprint(load_word(cell) + load_word(cell + 8))\nstore_byte(cell, 0x41)\nprint(load_byte(cell))\nfree(cell)\nprint(1)')"
 if [ "$MACHINE" = aarch64 ]; then
-  assert_eq "load_word is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_word(a)\ninspect_asm(:get)' | grep -c '00 00 40 f9 .*load_word')"
+  assert_eq "load_word is one instruction" "1" "$("$BIN" -e $'def get(a) do: load_word(a)\ninspect_asm(:get)' | grep -c '00 00 40 f9 .*load_word')"
 else
-  assert_eq "load_word is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_word(a)\ninspect_asm(:get)' | grep -c '48 8b 00 .*load_word')"
+  assert_eq "load_word is one instruction" "1" "$("$BIN" -e $'def get(a) do: load_word(a)\ninspect_asm(:get)' | grep -c '48 8b 00 .*load_word')"
 fi
 
 # 5-9: the examples
@@ -53,23 +53,23 @@ fi
 assert_eq "example 05 (self-rewrite)" $'100\n105\ndef price(x) do\n  (x + 5)\nend\n2\n10\n99\nhello (only on the first call)\n100' "$(run 05_self_rewrite.edit)"
 
 # 10: functions are keyed by name and arity
-assert_eq "name/arity" $'1\n3' "$(code $'def f(x), do: x\ndef f(x, y), do: x + y\nprint(f(1))\nprint(f(1, 2))')"
+assert_eq "name/arity" $'1\n3' "$(code $'def f(x) do: x\ndef f(x, y) do: x + y\nprint(f(1))\nprint(f(1, 2))')"
 
 # 11: undefined function and wrong arity are errors, not crashes
 assert_eq "undefined function" "edit: undefined function ghost/1, called from top level, line 2" \
   "$(code $'x = 1\nghost(1)')"
 assert_eq "wrong arity names what exists" "edit: undefined function f/2, called from top level, line 2 (defined: f/1)" \
-  "$(code $'def f(x), do: x\nf(1, 2)')"
+  "$(code $'def f(x) do: x\nf(1, 2)')"
 
 # 12: errors name the function and line
 assert_eq "division by zero" "edit: arithmetic fault (division by zero, or the smallest integer divided by -1) in d/1, line 3" \
   "$(code $'def d(x) do\n  y = x + 1\n  y / 0\nend\nd(5)')"
 assert_eq "bad address" "edit: segmentation fault (a word was used as an address that is not readable or writable) in bad/0, line 2" \
   "$(code $'def bad() do\n  load_word(16)\nend\nbad()')"
-assert_eq "crash inside a builtin" "edit: segmentation fault (a word was used as an address that is not readable or writable) in a builtin called from show/0, line 1" \
-  "$(code $'def show(), do: print_string(12345)\nx = 1\nshow()')"
+assert_eq "crash inside a builtin" "edit: segmentation fault (a word was used as an address that is not readable or writable) in print_string, called from show/0, line 1" \
+  "$(code $'def show() do: print_string(12345)\nx = 1\nshow()')"
 assert_eq "no clause matched" "edit: no clause of only_one/1 matched its arguments (it starts at line 1)" \
-  "$(code $'def only_one(1), do: 1\nonly_one(2)')"
+  "$(code $'def only_one(1) do: 1\nonly_one(2)')"
 
 # 13: the six-letter rule
 assert_eq "puts is not a word" "edit: line 1: edit writes out words of 6 letters or fewer: use print_string (text) or print (a number), not puts" "$(code 'puts("x")')"
@@ -77,8 +77,8 @@ assert_eq "str_len is not a word" "edit: line 1: edit writes out words of 6 lett
 
 # 14: old limits: @attr sites (was 1,020), rewrites (was ~65,500), functions (was 256)
 cat > "$TMP/attr.edit" << 'EOF'
-def get(), do: @k
-def loop(0), do: 0
+def get() do: @k
+def loop(0) do: 0
 def loop(n) do
   alter get() do @k end
   loop(n - 1)
@@ -91,8 +91,8 @@ print(versions(:get))
 EOF
 assert_eq "@k after 3000 recompiles; history capped" $'100\n257' "$(run "$TMP/attr.edit")"
 cat > "$TMP/many.edit" << 'EOF'
-def next(n), do: n + 1
-def spin(0, total), do: total
+def next(n) do: n + 1
+def spin(0, total) do: total
 def spin(n, total) do
   alter next(n) do n + unquote(n) end
   spin(n - 1, total + next(1))
@@ -102,9 +102,9 @@ print(next(1))
 EOF
 assert_eq "100,000 live rewrites" $'5000150000\n2' "$(run "$TMP/many.edit")"
 cat > "$TMP/functions.edit" << 'EOF'
-def make(0), do: 0
+def make(0) do: 0
 def make(n) do
-  rewrite("def f_" <> integer_to_string(n) <> "(), do: " <> integer_to_string(n * 10))
+  rewrite("def f_" <> integer_to_string(n) <> "() do: " <> integer_to_string(n * 10))
   make(n - 1)
 end
 make(600)
@@ -118,16 +118,16 @@ if [ "$MACHINE" = aarch64 ]; then
   assert_eq "patching setup code warns; crash gives a hint" \
     "$(for b in 0 1 2 3; do echo "edit: warning: raw patch at +0x$b changes the setup code of f/1 (stp x29, x30, [sp, #-16]!)"; done)
 edit: breakpoint trap (brk) in f/1, line 1 (raw-patched code) (hint: revert(:f) or :revert f goes back to the previous version)" \
-    "$(code $'def f(x), do: x + 1\npatch_hex(:f, 0, 0x00, 0x00, 0x20, 0xd4)\nf(1)')"
+    "$(code $'def f(x) do: x + 1\npatch_hex(:f, 0, 0x00, 0x00, 0x20, 0xd4)\nf(1)')"
   TEN_AT=56
 else
   assert_eq "patching setup code warns; crash gives a hint" \
     $'edit: warning: raw patch at +0x0 changes the setup code of f/1 (push rbp)\nedit: breakpoint trap (int3 / 0xcc) in f/1, line 1 (raw-patched code) (hint: revert(:f) or :revert f goes back to the previous version)' \
-    "$(code $'def f(x), do: x + 1\npatch_hex(:f, 0, 0xcc)\nf(1)')"
+    "$(code $'def f(x) do: x + 1\npatch_hex(:f, 0, 0xcc)\nf(1)')"
   TEN_AT=35
 fi
 assert_eq "revert after patch and after alter" $'15\n47\n15\n1005\n15' \
-  "$(code "def add_ten(x), do: x + 10
+  "$(code "def add_ten(x) do: x + 10
 print(add_ten(5))
 patch_hex(:add_ten, $TEN_AT, 0x2a)
 print(add_ten(5))
@@ -140,10 +140,10 @@ print(add_ten(5))")"
 
 # 16: control flow
 assert_eq "guards, case, cond, once" $'600\n60\n99\nonce\n7' \
-  "$(code $'def kind(0), do: 100\ndef kind(n) when n < 0, do: 200\ndef kind(_), do: 300\nprint(kind(0) + kind(-5) + kind(9))\ndef pick(x) do\n  case x do\n    1 -> 10\n    :two -> 20\n    _ -> 30\n  end\nend\nprint(pick(1) + pick(:two) + pick(7))\ndef sign(x) do\n  cond do\n    x < 0 -> -1\n    x == 0 -> 0\n    true -> 1\n  end\nend\nprint(sign(-4) + sign(0) * 10 + sign(8) * 100)\ndef tick() do\n  once do\n    print_string("once")\n  end\n  7\nend\ntick()\nprint(tick())')"
+  "$(code $'def kind(0) do: 100\ndef kind(n) when n < 0 do: 200\ndef kind(_) do: 300\nprint(kind(0) + kind(-5) + kind(9))\ndef pick(x) do\n  case x do\n    1 -> 10\n    :two -> 20\n    _ -> 30\n  end\nend\nprint(pick(1) + pick(:two) + pick(7))\ndef sign(x) do\n  cond do\n    x < 0 -> -1\n    x == 0 -> 0\n    true -> 1\n  end\nend\nprint(sign(-4) + sign(0) * 10 + sign(8) * 100)\ndef tick() do\n  once do\n    print_string("once")\n  end\n  7\nend\ntick()\nprint(tick())')"
 
 # 17: the prompt
-assert_eq "prompt" $'=> 81\n  sq/1\nerror: unknown command :bin (try :help)' \
+assert_eq "prompt" $'sq(x) is defined\n=> 81\n  sq/1\nerror: unknown command :bin (did you mean :binary?)' \
   "$(printf 'def sq(x) do\n  x * x\nend\nsq(9)\n:functions\n:bin sq\n:quit\n' | "$BIN" 2>&1 | sed 's/ *v1 .*//')"
 
 # top-level variables keep their values between prompt inputs
@@ -151,15 +151,15 @@ assert_eq "prompt keeps variables" $'=> 5\n=> 6\n=> 10\n=> 100\n=> 110' \
   "$(printf 'x = 5\nx + 1\ny = x * 2\nx = 100\nx + y\n' | "$BIN" 2>&1)"
 assert_eq "a failed input leaves no variable" $'error: line 1: undefined variable \'nosuch\'\nerror: line 1: undefined variable \'z\'' \
   "$(printf 'z = nosuch + 1\nz\n' | "$BIN" 2>&1)"
-assert_eq "functions don't see top-level variables" "error: line 1: undefined variable 'x'" \
-  "$(printf 'x = 1\ndef f(), do: x\n' | "$BIN" 2>&1 | grep error)"
+assert_eq "functions don't see top-level variables" "error: line 1: undefined variable 'x' (functions don't see the variables outside them: use a parameter or an @attribute)" \
+  "$(printf 'x = 1\ndef f() do: x\n' | "$BIN" 2>&1 | grep error)"
 assert_eq "a case clause variable shadows a top-level one" $'=> 7\n=> 30\n=> 7' \
   "$(printf 'x = 7\ncase 3 do\n  x -> x * 10\nend\nx\n' | "$BIN" 2>&1)"
 printf 'number = 41\n' > "$TMP/vars.edit"
 assert_eq "-i hands a file's variables to the prompt" "=> 42" "$(printf 'number + 1\n' | "$BIN" -i "$TMP/vars.edit" 2>&1)"
 
 # :f/2 names one function when several share a name; a plain :f is then an error, never a guess
-TWO_F=$'def f(x), do: x\ndef f(x, y), do: x + y\nrewrite("def f(x, y), do: x * y")\n'
+TWO_F=$'def f(x) do: x\ndef f(x, y) do: x + y\nrewrite("def f(x, y) do: x * y")\n'
 WHICH="edit: more than one function is named f: say which one (:f/1, :f/2)"
 assert_eq "revert(:f/2) reverts f/2" $'12\n2\n7\n1\n3' \
   "$(code "$TWO_F"$'print(f(3, 4))\nprint(versions(:f/2))\nrevert(:f/2)\nprint(f(3, 4))\nprint(versions(:f/1))\nprint(f(3))')"
@@ -170,14 +170,14 @@ assert_eq "source, rename, code_address, read_byte take :f/2" $'def f(left, y) d
   "$(code "$TWO_F"$'rename(:f/2, :x, :left)\nprint_string(source(:f/2))\nprint(load_byte(code_address(:f/2)) == read_byte(:f/2, 0))\nprint(code_address(:f/1) != code_address(:f/2))')"
 assert_eq "a plain :f still works for the only f; an unknown one is an error" \
   $'2\nedit: revert: unknown function :f/3\n0\n2' \
-  "$(code $'def f(x), do: x\nalter f(x) do x + 1 end\nprint(versions(:f))\nprint(revert(:f/3))\nprint(f(1))')"
+  "$(code $'def f(x) do: x\nalter f(x) do x + 1 end\nprint(versions(:f))\nprint(revert(:f/3))\nprint(f(1))')"
 assert_eq ":f / 2 with spaces is still a division" "1" "$(code 'print(:f / 2 == :f >>> 1)')"
-assert_eq "the prompt takes f/2" $'=> 2\nreverted f/2 to v1\n=> 7' \
-  "$(printf 'def f(x), do: x\ndef f(x, y), do: x + y\nrewrite("def f(x, y), do: x * y")\n:revert f/2\nf(3, 4)\n' | "$BIN" 2>&1)"
+assert_eq "the prompt takes f/2" $'f(x) is defined\nf(x, y) is defined\n=> 2\nreverted f/2 to v1\n=> 7' \
+  "$(printf 'def f(x) do: x\ndef f(x, y) do: x + y\nrewrite("def f(x, y) do: x * y")\n:revert f/2\nf(3, 4)\n' | "$BIN" 2>&1)"
 # snapshot names the arity of a patched function, so its patches go back into the right one
 assert_eq "snapshot keeps a patch on f/2" $'305419823\n305419823\n5' \
-  "$(code "def f(x), do: x
-def f(x, y), do: x + 0x12345678
+  "$(code "def f(x) do: x
+def f(x, y) do: x + 0x12345678
 at = 0
 while load_32(code_address(:f/2) + at) != 0x12345678 do
   at = at + 1
@@ -188,7 +188,7 @@ snapshot(\"$TMP/two.edit\")"; printf 'print(f(5, 0))\nprint(f(5))\n' >> "$TMP/tw
 
 # a variable first set in code that didn't run is 0, never what was left on the stack
 assert_eq "set only in an if, while, once, and, or, else" $'10\n0\n1\n0\n5\n0\n5\n0\n0\n5\n0\n6' \
-  "$(code $'def noise(a, b, c, d, e, g), do: ((a * b) + (c * d)) * ((e * g) + (a * c)) + 987654321
+  "$(code $'def noise(a, b, c, d, e, g) do: ((a * b) + (c * d)) * ((e * g) + (a * c)) + 987654321
 def in_if(x) do
   if x > 0 do
     y = 10
@@ -224,7 +224,7 @@ def in_else(x) do
   end
   y
 end
-def dirty(), do: noise(1234567, 7654321, 1111111, 2222222, 3333333, 4444444)
+def dirty() do: noise(1234567, 7654321, 1111111, 2222222, 3333333, 4444444)
 dirty()
 print(in_if(1))\ndirty()\nprint(in_if(0))\ndirty()\nprint(in_while(3))\ndirty()\nprint(in_while(0))
 dirty()\nprint(in_once())\ndirty()\nprint(in_once())\ndirty()\nprint(in_and(1))\ndirty()\nprint(in_and(0))
@@ -263,7 +263,7 @@ end')"
 
 # what source prints reads back as the same program
 assert_eq "source keeps \\#{ as text" $'#{x} 7\n#{x} 7\n1' \
-  "$(code $'def f(x), do: "\\#{x} #{x}"\nprint_string(f(7))\nbefore = source(:f)\nrewrite(before)\nprint_string(f(7))\nprint(string_equal(before, source(:f)))')"
+  "$(code $'def f(x) do: "\\#{x} #{x}"\nprint_string(f(7))\nbefore = source(:f)\nrewrite(before)\nprint_string(f(7))\nprint(string_equal(before, source(:f)))')"
 
 # nothing you write is quietly changed: it's kept, or it's an error
 assert_eq "a number that fits in 64 bits is kept" $'-1\n-1\n-9223372036854775808' \
@@ -282,13 +282,13 @@ NO_ZERO="a string ends at its first 0 byte, so it can't hold one (store_byte can
 assert_eq "a 0 byte in a string is an error" "edit: line 1:9: $NO_ZERO"$'\n'"edit: line 1:9: $NO_ZERO" \
   "$(code $'print("a\\0b")'; code $'print("a\\x00b")')"
 assert_eq "source writes control bytes as escapes, and they read back" $'def f() do\n  "\\e[1m\\t\\x07\\x7f"\nend\n\n1' \
-  "$(code $'def f(), do: "\\e[1m\\t\\x07\\x7f"\nprint_string(source(:f))\nbefore = f()\nrewrite(source(:f))\nprint(string_equal(before, f()))')"
+  "$(code $'def f() do: "\\e[1m\\t\\x07\\x7f"\nprint_string(source(:f))\nbefore = f()\nrewrite(source(:f))\nprint(string_equal(before, f()))')"
 NAME_63=$(printf 'n%.0s' $(seq 63))
 assert_eq "names: 63 characters work, 64 are an error" $'7\nedit: line 1:5: this name is 64 characters long (at most 63)' \
-  "$(code "def $NAME_63(x), do: x
-print($NAME_63(7))"; code "def n$NAME_63(x), do: x")"
+  "$(code "def $NAME_63(x) do: x
+print($NAME_63(7))"; code "def n$NAME_63(x) do: x")"
 assert_eq "rename to a name that's too long changes nothing" $'edit: rename: a name can be at most 63 characters long\n5' \
-  "$(code "def f(x), do: x
+  "$(code "def f(x) do: x
 rename(:f, :x, :n$NAME_63)
 print(f(5))")"
 
@@ -300,7 +300,7 @@ assert_eq "free names the function it was called from" \
   "edit: free(0x5): that memory is already free, or edit never handed it out, called from drop/1, line 2" \
   "$(code $'def drop(x) do\n  free(x)\n  1\nend\ndrop(5)')"
 assert_eq "free takes everything edit hands out" "0" \
-  "$(code "def f(x), do: x
+  "$(code "def f(x) do: x
 free(allocate(8))
 free(\"a\" <> \"b\")
 free(string_slice(\"abc\", 1, 1))
@@ -323,7 +323,7 @@ result = while true do
   i = i + 1
   j = 0
   while j < 10 do
-    if j == 2, do: break
+    if j == 2 do: break
     j = j + 1
     total = total + 1
   end
@@ -340,17 +340,17 @@ assert_eq "return leaves the function from inside loops, case and arguments" $'4
   while true do
     j = 0
     while j < 10 do
-      if i * 10 + j == n, do: return i * 100 + j
+      if i * 10 + j == n do: return i * 100 + j
       j = j + 1
     end
     i = i + 1
-    if i > 9, do: return
+    if i > 9 do: return
   end
 end
 def early(x) do
   y = 1 + case x do
     1 -> return 7
-    _ -> print_string(if x == 2, do: return(1), else: "no")
+    _ -> print_string(if x == 2 do: return(1) else: "no")
   end
   y
 end
@@ -360,7 +360,7 @@ print(early(1))
 print(early(2))')"
 assert_eq "return f(x) takes no stack" "5" "$(code 'def down(n) do
   while true do
-    if n == 0, do: return 5
+    if n == 0 do: return 5
     return down(n - 1)
   end
 end
@@ -369,7 +369,7 @@ assert_eq "break and return out of once: it still runs one time" $'1\n7\n9\n100\
   once do
     print(1)
     while true do
-      if x, do: return 3 + 4
+      if x do: return 3 + 4
     end
   end
   9
@@ -385,13 +385,13 @@ while i < 3 do
   end
 end
 print(i)
-def g(), do: once do return end
+def g() do: once do return end
 print(g())')"
 assert_eq "break and return where they have no place" "edit: line 2: break only works inside a while
 edit: line 1: break only works inside a while
 edit: line 1: return only works inside a function (exit(code) ends the program)
 edit: alter f/0 failed: line 3: break only works inside a while" \
-  "$(code $'x = 1\nbreak'; code 'def f() do break end'; code 'return 5'; code $'def f(), do: 1\nwhile f() do\n  alter f() do break end\nend')"
+  "$(code $'x = 1\nbreak'; code 'def f() do break end'; code 'return 5'; code $'def f() do: 1\nwhile f() do\n  alter f() do break end\nend')"
 assert_eq "source keeps break, return, and the parentheses around x = 5" 'def f(x) do
   while 1 do
     if ((y = x) > 3) do
@@ -405,7 +405,7 @@ end
 2
 8 8' "$(code 'def f(x) do
   while true do
-    if (y = x) > 3, do: break
+    if (y = x) > 3 do: break
     return
   end
   return 1 + (z = y * 2) + -(@k = 1)
@@ -416,10 +416,10 @@ print(rewrite(source(:f)))
 print_string("#{before} #{f(4)}")')"
 
 # calling the machine code at an address
-assert_eq "address.(arguments)" $'42\n10\n14\n61\n8' "$(code 'def twice(x), do: x * 2
-def six(a, b, c, d, e, f), do: a + b * 2 + c * 3 + d * 4 + e * 5 - f
-def both(g, a), do: g.(a) + g.(a + 1)
-def pick(n), do: if n, do: code_address(:twice), else: code_address(:six)
+assert_eq "address.(arguments)" $'42\n10\n14\n61\n8' "$(code 'def twice(x) do: x * 2
+def six(a, b, c, d, e, f) do: a + b * 2 + c * 3 + d * 4 + e * 5 - f
+def both(g, a) do: g.(a) + g.(a + 1)
+def pick(n) do: if n do: code_address(:twice) else: code_address(:six)
 g = code_address(:twice)
 print(both(g, 10))
 print(5 |> g.())
@@ -427,18 +427,18 @@ print(g.(3) + (g).(4))
 print(pick(0).(1, 2, 3, 4, 7, 4))
 @g = g
 print(@g.(4))')"
-assert_eq "an address stays with its version; a call to it at the end takes no stack" $'2\n3\n0' "$(code 'def f(x), do: x * 2
+assert_eq "an address stays with its version; a call to it at the end takes no stack" $'2\n3\n0' "$(code 'def f(x) do: x * 2
 old = code_address(:f)
 alter f(x) do x * 3 end
 print(old.(1))
 print(code_address(:f).(1))
-def down(n), do: if n == 0, do: 0, else: code_address(:down).(n - 1)
+def down(n) do: if n == 0 do: 0 else: code_address(:down).(n - 1)
 print(down(3000000))')"
 assert_eq "a call to an address without code" "edit: segmentation fault (0x10 was called, but there is no code there) in f/1, line 2
 edit: segmentation fault (0x0 was called, but there is no code there) in top level, line 1
 edit: line 1: :f is a name, not an address: use f(...) or code_address(:f).(...)
 edit: line 1: too many arguments (max 6)
-edit: line 1:8: unexpected character '.'" \
+edit: line 1:8: unexpected character '.' (every number is a whole number)" \
   "$(code $'def f(x) do\n  y = x.(1)\n  y\nend\nf(16)'; code 'code_address(:none).()'; code ':f.(1)'; code '9.(1, 2, 3, 4, 5, 6, 7)'; code 'print(1.5)')"
 assert_eq "a line can start with @name and any operator" $'=> 7\n=> 1\n=> 1\n=> 3\n=> 3' \
   "$(printf '@x = 7\n@x %% 2\n@x and 1\n@x >> 1\n@x 3\n' | "$BIN" 2>&1)"
@@ -462,12 +462,12 @@ assert_eq "arguments after run FILE, -e and -i; none is 0" $'1\nx\n42\n0\n=> 7' 
 # exit
 assert_eq "exit(code) stops there, output and all" $'a\nb 3 0 255' \
   "$(printf '%s %s' "$("$BIN" -e $'print_string("a")\nwrite_string("b")\nexit(3)\nprint_string("c")' 2>&1; echo " $?")" \
-     "$("$BIN" -e 'exit(0)'; printf '%s ' $?; "$BIN" -e $'def f(x), do: exit(x)\nf(255)'; printf $?)")"
+     "$("$BIN" -e 'exit(0)'; printf '%s ' $?; "$BIN" -e $'def f(x) do: exit(x)\nf(255)'; printf $?)")"
 assert_eq "an exit code that doesn't fit is an error" $'edit: exit(256): the code goes from 0 to 255, called from top level, line 2\nedit: exit(-1): the code goes from 0 to 255, called from top level, line 1' \
   "$(code $'x = 1\nexit(256)'; code 'exit(-1)')"
 assert_eq "exit at the prompt" $'=> 1\n 4' "$(printf '1\nexit(4)\n2\n' | "$BIN" 2>&1; printf " $?")"
 assert_eq "a function can't take a builtin's name" $'edit: line 2: exit is one of edit\'s own functions: give yours another name' \
-  "$(code $'x = 1\ndef exit(a, b), do: a')"
+  "$(code $'x = 1\ndef exit(a, b) do: a')"
 
 # load_file
 mkdir -p "$TMP/main/lib/deep"
@@ -480,15 +480,15 @@ cat > "$TMP/main/lib/lists.edit" << 'EOF'
 # relative to this file's folder, not program.edit's
 load_file("deep/more.edit")
 @limit = 10
-def double(x), do: twice(x)
+def double(x) do: twice(x)
 def crash(x) do
   load_word(x)
 end
-def only(1), do: 1
+def only(1) do: 1
 print_string("loading")
 double(4) + 1
 EOF
-printf 'def twice(x), do: x * 2\n' > "$TMP/main/lib/deep/more.edit"
+printf 'def twice(x) do: x * 2\n' > "$TMP/main/lib/deep/more.edit"
 assert_eq "load_file: functions, @attributes, the last value, relative paths" $'loading\n9\n42\n10' "$(run "$TMP/main/program.edit")"
 assert_eq "load_file from another folder" $'loading\n9\n42\n10' "$(cd / && "$(cd "$OLDPWD" && realpath "$BIN")" "$TMP/main/program.edit" 2>&1)"
 SEGFAULT="segmentation fault (a word was used as an address that is not readable or writable)"
@@ -530,8 +530,8 @@ revert(:double)
 print(double(4))
 revert(:double)
 print(double(4))")"
-assert_eq ":load at the prompt" $'loading\n=> 10\nerror: /none.edit: No such file or directory' \
-  "$(printf ':load %s\ndouble(5)\n:load /none.edit\n' "$TMP/main/lib/lists.edit" | "$BIN" 2>&1)"
+assert_eq ":load at the prompt" $'loading\nloaded lists.edit (4 new functions: :functions lists them)\n=> 10\nerror: /none.edit: No such file or directory' \
+  "$(printf ':load %s\ndouble(5)\n:load /none.edit\n' "$TMP/main/lib/lists.edit" | "$BIN" 2>&1 | sed "s|$TMP/main/lib/||")"
 
 # the prompt reads long lines whole, and goes on while a ( is open
 assert_eq "a 5,000-character line at the prompt" "=> 5000" \
@@ -549,7 +549,7 @@ printf 'print(%s1)\n' "$(repeat '- ' 100000)" > "$TMP/minus.edit"
 printf '%s1\n' "$(repeat 'if 1 do\n' 100000)" > "$TMP/blocks.edit"
 assert_eq "nesting without end is an error" "4" \
   "$(for name in parentheses sum minus blocks; do run "$TMP/$name.edit"; done | grep -c "$TOO_DEEP")"
-{ printf 'def f(x), do: %sx\n' "$(repeat 'x + ' 1900)"; printf 'print(f(1))\nrewrite(source(:f))\nprint(f(2))\n'; } > "$TMP/long.edit"
+{ printf 'def f(x) do: %sx\n' "$(repeat 'x + ' 1900)"; printf 'print(f(1))\nrewrite(source(:f))\nprint(f(2))\n'; } > "$TMP/long.edit"
 assert_eq "1,900 operators in a row, through source and rewrite" $'1901\n3802' "$(run "$TMP/long.edit")"
 
 # files, devices and system calls
@@ -595,15 +595,15 @@ unmap(m, 8)")$(printf '\n'; cat "$TMP/m.bin")"
 assert_eq "load_16, load_32, store_16, store_32" $'0x7788\n0x55667788\n0xcafebabe5566beef' \
   "$(code $'m = allocate(8)\nstore_word(m, 0x1122334455667788)\nprint_hex(load_16(m))\nprint_hex(load_32(m))\nstore_16(m, 0xbeef)\nstore_32(m + 4, 0xcafebabe)\nprint_hex(load_word(m))')"
 if [ "$MACHINE" = aarch64 ]; then
-  assert_eq "load_32 is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_32(a)\ninspect_asm(:get)' | grep -c '00 00 40 b9 .*load_32')"
+  assert_eq "load_32 is one instruction" "1" "$("$BIN" -e $'def get(a) do: load_32(a)\ninspect_asm(:get)' | grep -c '00 00 40 b9 .*load_32')"
 else
-  assert_eq "load_32 is one instruction" "1" "$("$BIN" -e $'def get(a), do: load_32(a)\ninspect_asm(:get)' | grep -c '8b 00 .*load_32')"
+  assert_eq "load_32 is one instruction" "1" "$("$BIN" -e $'def get(a) do: load_32(a)\ninspect_asm(:get)' | grep -c '8b 00 .*load_32')"
 fi
 assert_eq "byte_swap, byte_swap_32, byte_swap_16" $'0x807060504030201\n0x78563412\n0x3412' \
   "$(code $'print_hex(byte_swap(0x0102030405060708))\nprint_hex(byte_swap_32(0x12345678))\nprint_hex(byte_swap_16(0x1234))')"
 assert_eq ">> keeps the sign, >>> shifts in zeros" $'-16\n15\n0xff' \
   "$(code $'print(-256 >> 4)\nprint(-256 >>> 60)\nprint_hex(0xff00000000000000 >>> 56)')"
-assert_eq "source shows >>>" $'def top(x) do\n  (x >>> 60)\nend' "$(code $'def top(x), do: x >>> 60\nprint_string(source(:top))')"
+assert_eq "source shows >>>" $'def top(x) do\n  (x >>> 60)\nend' "$(code $'def top(x) do: x >>> 60\nprint_string(source(:top))')"
 assert_eq "bits(value, start, count)" $'188\n0xf\n0' "$(code $'print(bits(0xabcd, 4, 8))\nprint_hex(bits(-1, 60, 4))\nprint(bits(5, 64, 1))')"
 assert_eq "hex_dump" $'00000000: 6865 6c6c 6f2c 0a01 ff11 2233 4455 6677  hello,....\"3DUfw\n00000010: 2121                                     !!' \
   "$(code $'m = allocate(18)\nstore_word(m, 0x010a2c6f6c6c6568)\nstore_word(m + 8, 0x77665544332211ff)\nstore_16(m + 16, 0x2121)\nhex_dump(m, 18)')"
@@ -630,8 +630,79 @@ else
        "$(for candidate in /bin/ls /system/bin/ls "$BIN"; do printf '%s %s; ' "$candidate" "$(stat -L -c %s "$candidate" 2>&1)"; done))"
 fi
 
+assert_eq "example 08 (memory scan: usage and exit code)" $'use: edit_lang 08_memory_scan.edit PID WORD\n2' \
+  "$("$BIN" 08_memory_scan.edit 2>&1; echo $?)"
+
 assert_eq "example 07 (a tool with arguments)" $'00000000: 6263                                     bc\nusage: edit_lang 07_hex_tool.edit FILE [OFFSET [COUNT]]\n/none: No such file or directory\n9 is outside the file (4 bytes)\n0 2 1 1' \
   "$(printf abcd > "$TMP/abcd"; codes=; for words in "$TMP/abcd 1 2" "" "/none" "$TMP/abcd 9"; do "$BIN" 07_hex_tool.edit $words 2>&1; codes="$codes $?"; done; echo ${codes# })"
+
+# ---------- The prompt, as a person uses it ----------
+
+prompt() { printf '%s\n' "$@" | "$BIN" 2>&1; }
+ADD='def add(x, y) do: x + y'
+
+assert_eq "commands work without the colon, and with ()" "$(prompt "$ADD" ':functions' ':source add' ':help add' | sed 's/@ .*//')" \
+  "$(prompt "$ADD" 'functions' 'source add' 'help(add)' 'quit()' '99' | sed 's/@ .*//')"
+assert_eq "a command's name can be a variable" $'=> 3\n=> 4\n  functions = 3' "$(prompt 'functions = 3' 'functions + 1' ':variables')"
+assert_eq "source(:add) is still code" "=> 1" "$(prompt "$ADD" 'string_contains(source(:add), "x + y")' | tail -1)"
+assert_eq "all ways to name a function" "1" \
+  "$(for name in add :add add/2 '"add"' 'add(1, 2)' 'add()'; do prompt "$ADD" ":source $name" | cksum; done | sort -u | grep -c .)"
+assert_eq "a command without its function says which ones there are" \
+  $'error: which function? For example :asm add, after def add(x, y) do: x + y\nadd(x, y) is defined\nerror: which function? For example :asm add' \
+  "$(prompt ':asm' "$ADD" 'asm')"
+assert_eq "unknown commands" $'error: unknown command :func (did you mean :functions?)\nerror: unknown command :hepl (did you mean :help?)\nerror: unknown command :print (print is a function: print(x))\nerror: unknown command :zzz (try :help)' \
+  "$(prompt :func :hepl :print :zzz)"
+
+assert_eq "a function's name without its ( )" \
+  $'error: line 1: undefined variable \'print\' (print is a function: print(x))\nadd(x, y) is defined\nerror: line 1: undefined variable \'add\' (add is a function: add(x, y) calls it, and :add is its name)' \
+  "$(prompt print "$ADD" 'inspect_asm(add)')"
+assert_eq "too few or too many arguments" \
+  $'error: line 1: print(x) takes 1 argument, but got 0\nerror: line 1: store_byte(address, x) takes 2 arguments, but got 1\nerror: line 1: byte_swap(x) takes 1 argument, but got 2\nerror: line 1: poke(:f, offset, byte, ...) takes at least 3 arguments, but got 0\nerror: line 1: argument_count() takes 0 arguments, but got 1' \
+  "$(prompt 'print()' 'store_byte(1)' 'byte_swap(1, 2)' 'poke()' 'argument_count(1)')"
+assert_eq "names that are nearly right" \
+  $'=> 5\nerror: line 1: undefined variable \'totl\' (did you mean total?)\nerror: undefined function prnt/1, called from top level, line 1 (did you mean print?)\nedit: unknown function :ad' \
+  "$(prompt 'total = 5' 'totl' 'prnt(1)' 'inspect_asm(:ad)')"
+assert_eq "what isn't a function of the program" \
+  $'edit: this takes a function\'s name, like :f, and 4 is a number\nedit: unknown function :print (print is one of edit\'s own: it\'s written in C, so there\'s no edit code to show or change)' \
+  "$(prompt 'inspect_ast(4)' 'inspect_ast(:print)')"
+assert_eq "code people try from other languages" \
+  $'error: line 1:7: expected newline (a call needs parentheses: print(...))\nerror: line 1:1: unexpected character \'[\' (there are no lists or tuples built in: 02_lists_by_hand.edit makes them from memory)\nerror: line 1:7: unexpected character \'\xe2\x80\x9c\' (a text goes in straight double quotes)\nerror: line 1:1: expected expression, but here is \'end\'\nerror: line 1:4: expected expression, but the line ends here' \
+  "$(prompt 'print 5' '[1, 2]' $'print(\xe2\x80\x9chi\xe2\x80\x9d)' 'end' '1 +')"
+
+assert_eq "do: and else: without a comma" $'=> 2\n=> 5\n=> 3\nf(x) is defined\n=> 0\n=> 2\n=> 5\n=> 9' \
+  "$(prompt 'if 0 do: 1 else: 2' 'if 0 do: 1 else: if 1 do: 5 else: 6' 'unless 0 do: 3' 'def f(x) do: if x do: return else: 2' 'f(1)' 'f(0)' \
+     'i = 0; while 1 do: if i > 4 do: break else: i = i + 1; i' 'once do: 9')"
+assert_eq "a comma before do: or else: is an error that says so" \
+  $'error: line 1:14: leave out the comma before \'do:\'\nerror: line 1:5: leave out the comma before \'do:\'\nerror: line 1:11: leave out the comma before \'else:\'\nerror: line 1:8: leave out the comma before \'do:\'\nerror: line 1:20: leave out the comma before \'do:\'' \
+  "$(prompt 'def add(x, y), do: x' 'if 1, do: 5' 'if 1 do: 5, else: 6' 'while 1, do: 5' 'def f(x) when x > 1, do: 5')"
+assert_eq "a value that's a text shows the text" $'=> N  "a\\"b\\n"\nN\n(that\'s the address of "hi": print_string shows the text)\n=> N\n  name = N  "a\\"b\\n"\n  memory = N' \
+  "$(prompt 'name = "a\"b\n"' 'print("h" <> "i")' 'memory = allocate(8)' ':variables' | sed -E 's/[0-9]{6,}/N/')"
+assert_eq "freed text isn't read" "=> 0" "$(prompt 'a = "x" <> "y"; free(a)' 'a' | grep -v '=> [0-9]*[1-9][0-9]*$')"
+assert_eq "a new version says so" $'add(x, y) is defined\nadd is now version 2 (:revert add goes back)\nadd is now version 3 (:revert add goes back)\nadd(x) is defined\nadd/2 is now version 4 (:revert add/2 goes back)' \
+  "$(prompt "$ADD" "$ADD" 'alter add(x, y) do x - y end' 'def add(x) do: x' "$ADD")"
+assert_eq "main() doesn't run each time a function is typed" $'main() is defined\nf() is defined\n=> 7' \
+  "$(prompt 'def main() do: 7' 'def f() do: 1' 'main()')"
+assert_eq "output without a new line" $'abc\n=> 2\nabc\nerror: line 1: x' "$(prompt 'write_string("abc")' '1 + 1' 'write_string("abc")' 'print()' | sed 's/print(x).*/x/')"
+
+# every builtin has an entry in src/help.c, with as many arguments as it takes
+builtins=$(grep -oE 'BUILTIN\("[a-z_0-9]+", +[0-9]' src/builtins.c | sed -E 's/BUILTIN\("//; s/", +/ /')
+missing=
+while read -r name count; do
+  usage=$(prompt ":help $name" | grep -E "^  $name\(" | head -1 | sed -E 's/^([^)]*\)).*/\1/')
+  [ "$name" = peek ] && usage=$(prompt ":help peek" | sed -E 's/^([^)]*\)).*/\1/')
+  case "$usage" in *"()") got=0 ;; *"("*) got=$(($(tr -cd , <<< "$usage" | wc -c) + 1)) ;; *) got=none ;; esac
+  [ "$got" = "$count" ] || missing="$missing $name:$got"
+done <<< "$builtins"
+for name in $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u) def alter once while case cond if unquote; do
+  prompt ":help $name" | grep -q "^error" && missing="$missing $name"
+done
+assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
+
+if command -v python3 > /dev/null; then
+  assert_eq "the prompt at a terminal (tests/prompt.py)" "0" "$(python3 tests/prompt.py "$BIN" > "$TMP/prompt.txt" 2>&1 || cat "$TMP/prompt.txt"; tail -1 "$TMP/prompt.txt" | grep -oE '[0-9]+ failed' | cut -d' ' -f1)"
+else
+  echo "SKIP the prompt at a terminal (no python3)"
+fi
 
 echo
 echo "edit: $pass passed, $fail failed"

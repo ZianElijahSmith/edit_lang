@@ -49,7 +49,7 @@ fill_numbers() {
 edit_file() { printf '%s\n' "$2" | fill_numbers > "$TMP/$1.edit"; echo "$TMP/$1.edit"; }
 
 # check: reads code without running it
-pure=$(edit_file pure 'def f(x), do: x * 2
+pure=$(edit_file pure 'def f(x) do: x * 2
 print(f(21))')
 has "check: pure code" "nothing reaches outside" "$("$BIN" check "$pure")"
 assert_eq "check: pure code exits 0" "0" "$("$BIN" check "$pure" >/dev/null; echo $?)"
@@ -59,7 +59,7 @@ print(system_call(@fork@, 0, 0, 0, 0, 0))
 tcp_connect("10.0.0.1", 80)
 store_word(m, 0)
 patch_hex(:f, 0, 0x90)
-rewrite("def g(), do: 1")')
+rewrite("def g() do: 1")')
 out=$("$BIN" check "$risky"); code=$?
 assert_eq "check: something outside exits 1" "1" "$code"
 has "check: a variable's path is shown" 'map_file("/dev/mem")' "$out"
@@ -347,10 +347,10 @@ else
 fi
 
 # calls to an address
-f=$(edit_file address 'def f(x), do: x + 1
+f=$(edit_file address 'def f(x) do: x + 1
 g = code_address(:f)
 while true do
-  if g.(1) == 2, do: break
+  if g.(1) == 2 do: break
 end')
 has "check lists a call to an address, inside a loop too" "line 4    address.(...)" "$("$BIN" check "$f")"
 has "a call to an address runs in the sandbox" "stayed inside the sandbox" "$(run "$f")"

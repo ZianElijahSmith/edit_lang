@@ -164,6 +164,24 @@ static bool read_escape(const char *source, size_t *index, char *out, const char
     return false;
 }
 
+/* "unexpected character '['", with a hint for the ones people try. A letter outside ASCII is shown whole. */
+static void unexpected_character(const char *source, size_t index, int line, int column, char *error, size_t error_size) {
+    unsigned char first = (unsigned char)source[index];
+    char shown[8] = { source[index], '\0' };
+    const char *hint = "";
+    if (first < 32 || first == 127) snprintf(shown, sizeof(shown), "\\x%02x", first);
+    else if (first >= 0x80) {
+        size_t size = 1;
+        while (size < 4 && ((unsigned char)source[index + size] & 0xc0) == 0x80) { shown[size] = source[index + size]; size++; }
+        shown[size] = '\0';
+        if (strcmp(shown, "\u201c") == 0 || strcmp(shown, "\u201d") == 0 || strcmp(shown, "\u201e") == 0) hint = " (a text goes in straight double quotes)";
+    }
+    else if (strchr("[]{}", first)) hint = " (there are no lists or tuples built in: 02_lists_by_hand.edit makes them from memory)";
+    else if (first == '\'') hint = " (a text goes in double quotes)";
+    else if (first == '.' && index > 0 && isdigit((unsigned char)source[index - 1]) && isdigit((unsigned char)source[index + 1])) hint = " (every number is a whole number)";
+    snprintf(error, error_size, "line %d:%d: unexpected character '%s'%s", line, column, shown, hint);
+}
+
 static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, size_t error_size) {
     memset(out, 0, sizeof(*out));
     int line = 1;
@@ -349,7 +367,7 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
             case '>': single = ETOKEN_GT;      break;
             case '!': single = ETOKEN_BANG;    break;
             default:
-                snprintf(error, error_size, "line %d:%d: unexpected character '%c'", line, start_column, ch);
+                unexpected_character(source, index, line, start_column, error, error_size);
                 etoken_free(out); return false;
         }
         etoken_push(out, (ExToken){ .kind = single, .line = line, .column = start_column });
@@ -388,6 +406,35 @@ static void efail(ExParser *p, const char *msg) {
     const ExToken *t = epeek(p);
     snprintf(p->error, p->error_size, "line %d:%d: %s", t->line, t->column, msg);
     p->failed = true;
+}
+/* "expected expression, but here is 'end'" */
+static void efail_expression(ExParser *p) {
+    static const char *const NAMES[] = {
+        [ETOKEN_DEF] = "def", [ETOKEN_DEFMODULE] = "defmodule", [ETOKEN_DO] = "do", [ETOKEN_DO_KW] = "do:", [ETOKEN_ELSE_KW] = "else:",
+        [ETOKEN_END] = "end", [ETOKEN_ELSE] = "else", [ETOKEN_WHEN] = "when", [ETOKEN_AND] = "and", [ETOKEN_OR] = "or",
+        [ETOKEN_RPAREN] = ")", [ETOKEN_COMMA] = ",", [ETOKEN_DOT] = ".", [ETOKEN_ARROW] = "->", [ETOKEN_PIPE] = "|>", [ETOKEN_CONCAT] = "<>",
+        [ETOKEN_ASSIGN] = "=", [ETOKEN_PLUS] = "+", [ETOKEN_STAR] = "*", [ETOKEN_SLASH] = "/", [ETOKEN_PERCENT] = "%",
+        [ETOKEN_AMP] = "&", [ETOKEN_BAR] = "|", [ETOKEN_CARET] = "^", [ETOKEN_SHL] = "<<", [ETOKEN_SHR] = ">>", [ETOKEN_USHR] = ">>>",
+        [ETOKEN_EQ] = "==", [ETOKEN_NEQ] = "!=", [ETOKEN_LT] = "<", [ETOKEN_LE] = "<=", [ETOKEN_GT] = ">", [ETOKEN_GE] = ">=",
+    };
+    ExTokenKind kind = epeek(p)->kind;
+    char message[80];
+    const char *name = (size_t)kind < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[kind] : NULL;
+    if (kind == ETOKEN_EOF || kind == ETOKEN_NEWLINE) snprintf(message, sizeof(message), "expected expression, but the line ends here");
+    else if (name) snprintf(message, sizeof(message), "expected expression, but here is '%s'", name);
+    else snprintf(message, sizeof(message), "expected expression");
+    efail(p, message);
+}
+
+/* What comes after a finished expression doesn't belong there. "print 5" is the usual reason. */
+static void efail_newline(ExParser *p, const char *expected) {
+    ExTokenKind kind = epeek(p)->kind;
+    const ExToken *before = p->pos > 0 ? &p->tokens->items[p->pos - 1] : NULL;
+    bool value = kind == ETOKEN_INT || kind == ETOKEN_IDENT || kind == ETOKEN_ATOM || kind == ETOKEN_STRING || kind == ETOKEN_INTERP || kind == ETOKEN_AT;
+    char message[160 + EDIT_MAX_NAME];
+    if (value && before && before->kind == ETOKEN_IDENT) snprintf(message, sizeof(message), "%s (a call needs parentheses: %s(...))", expected, before->text);
+    else snprintf(message, sizeof(message), "%s", expected);
+    efail(p, message);
 }
 static bool eexpect(ExParser *p, ExTokenKind kind, const char *msg) {
     if (epeek(p)->kind != kind) { efail(p, msg); return false; }
@@ -434,15 +481,22 @@ static Expr *eparse_block_until(ExParser *p, ExTokenKind stop1, ExTokenKind stop
         expr_list_push(&block->as.block.stmts, stmt);
         if (epeek(p)->kind == ETOKEN_NEWLINE) eskip_nl(p);
         else if (epeek(p)->kind != stop1 && epeek(p)->kind != stop2 && epeek(p)->kind != ETOKEN_EOF) {
-            efail(p, "expected newline or 'end' after expression");
+            efail_newline(p, "expected newline or 'end' after expression");
             expr_free(block); return NULL;
         }
     }
     return block;
 }
 
+/* "def f(x), do: x" is how Elixir writes it. Edit has no comma there: say so. */
+static bool ecomma_before(ExParser *p, ExTokenKind kind) {
+    if (epeek(p)->kind != ETOKEN_COMMA || epeek_at(p, 1)->kind != kind) return false;
+    efail(p, kind == ETOKEN_DO_KW ? "leave out the comma before 'do:'" : "leave out the comma before 'else:'");
+    return true;
+}
+
 static Expr *eparse_do_body(ExParser *p) {
-    if (epeek(p)->kind == ETOKEN_COMMA && epeek_at(p, 1)->kind == ETOKEN_DO_KW) eadvance(p);
+    if (ecomma_before(p, ETOKEN_DO_KW)) return NULL;
     if (epeek(p)->kind == ETOKEN_DO_KW) {
         const ExToken *t = eadvance(p);
         Expr *one = eparse_expr(p);
@@ -451,7 +505,7 @@ static Expr *eparse_do_body(ExParser *p) {
         expr_list_push(&block->as.block.stmts, one);
         return block;
     }
-    if (!eexpect(p, ETOKEN_DO, "expected 'do' or ', do:'")) return NULL;
+    if (!eexpect(p, ETOKEN_DO, "expected 'do' or 'do:'")) return NULL;
     Expr *block = eparse_block_until(p, ETOKEN_END, ETOKEN_END, false);
     if (p->failed || !eexpect(p, ETOKEN_END, "expected 'end'")) { expr_free(block); return NULL; }
     return block;
@@ -658,15 +712,17 @@ static Expr *eparse_primary_inner(ExParser *p) {
             negated->as.unary.operand = cond;
             cond = negated;
         }
-        if (epeek(p)->kind == ETOKEN_COMMA && epeek_at(p, 1)->kind == ETOKEN_DO_KW) {
-            eadvance(p); eadvance(p);
+        if (ecomma_before(p, ETOKEN_DO_KW)) { expr_free(cond); return NULL; }
+        if (epeek(p)->kind == ETOKEN_DO_KW) {
+            eadvance(p);
             Expr *then_e = eparse_expr(p);
             if (p->failed) { expr_free(cond); return NULL; }
             Expr *then_b = expr_new(EXPR_BLOCK, t->line);
             expr_list_push(&then_b->as.block.stmts, then_e);
             Expr *else_b = NULL;
-            if (epeek(p)->kind == ETOKEN_COMMA && epeek_at(p, 1)->kind == ETOKEN_ELSE_KW) {
-                eadvance(p); eadvance(p);
+            if (ecomma_before(p, ETOKEN_ELSE_KW)) { expr_free(cond); expr_free(then_b); return NULL; }
+            if (epeek(p)->kind == ETOKEN_ELSE_KW) {
+                eadvance(p);
                 Expr *else_e = eparse_expr(p);
                 if (p->failed) { expr_free(cond); expr_free(then_b); return NULL; }
                 else_b = expr_new(EXPR_BLOCK, t->line);
@@ -678,7 +734,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
             e->as.if_expr.else_branch = else_b;
             return e;
         }
-        if (!eexpect(p, ETOKEN_DO, "expected 'do'")) { expr_free(cond); return NULL; }
+        if (!eexpect(p, ETOKEN_DO, "expected 'do' or 'do:'")) { expr_free(cond); return NULL; }
         Expr *then_b = eparse_block_until(p, ETOKEN_ELSE, ETOKEN_END, false);
         if (p->failed) { expr_free(cond); return NULL; }
         Expr *else_b = NULL;
@@ -742,9 +798,9 @@ static Expr *eparse_primary_inner(ExParser *p) {
     if (t->kind == ETOKEN_WHILE) {
         eadvance(p);
         Expr *cond = eparse_expr(p);
-        if (p->failed || !eexpect(p, ETOKEN_DO, "expected 'do'")) { expr_free(cond); return NULL; }
-        Expr *body = eparse_block_until(p, ETOKEN_END, ETOKEN_END, false);
-        if (p->failed || !eexpect(p, ETOKEN_END, "expected 'end'")) { expr_free(cond); expr_free(body); return NULL; }
+        if (p->failed) return NULL;
+        Expr *body = eparse_do_body(p);
+        if (p->failed) { expr_free(cond); return NULL; }
         Expr *e = expr_new(EXPR_WHILE, t->line);
         e->as.while_expr.cond = cond;
         e->as.while_expr.body = body;
@@ -766,7 +822,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         eadvance(p);
         ExTokenKind next = epeek(p)->kind;
         bool alone = next == ETOKEN_NEWLINE || next == ETOKEN_EOF || next == ETOKEN_END || next == ETOKEN_ELSE ||
-                     next == ETOKEN_RPAREN || next == ETOKEN_COMMA;
+                     next == ETOKEN_ELSE_KW || next == ETOKEN_RPAREN || next == ETOKEN_COMMA;
         Expr *value = alone ? NULL : eparse_expr(p);
         if (p->failed) return NULL;
         Expr *e = expr_new(EXPR_RETURN, t->line);
@@ -821,7 +877,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         var->as.var.is_alterable = false;
         return var;
     }
-    efail(p, "expected expression");
+    efail_expression(p);
     return NULL;
 }
 
@@ -1054,7 +1110,7 @@ static bool elixir_parse(const char *source, Program *out, char *error, size_t e
     while (!p.failed && epeek(&p)->kind != ETOKEN_EOF) {
         if (!eparse_toplevel(&p, out)) break;
         if (epeek(&p)->kind == ETOKEN_NEWLINE) eskip_nl(&p);
-        else if (epeek(&p)->kind != ETOKEN_EOF) { efail(&p, "expected newline"); break; }
+        else if (epeek(&p)->kind != ETOKEN_EOF) { efail_newline(&p, "expected newline"); break; }
     }
     etoken_free(&tokens);
     if (p.failed) { program_free(out); return false; }

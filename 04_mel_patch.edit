@@ -3,13 +3,13 @@
 # (In alter, bit 0 is a type tag, so the same 10 is stored as 0x14.)
 # Run: ./edit_lang 04_mel_patch.edit
 
-def add_ten(x), do: x + 10
+def add_ten(x) do: x + 10
 
 print(add_ten(5))                  # 15
 inspect_asm(:add_ten)
 
-def byte_is(offset, value), do: read_byte(:add_ten, offset) == value
-def is_ten_at(offset), do: byte_is(offset, 0x48) and byte_is(offset + 1, 0xc7) and byte_is(offset + 2, 0xc0) and byte_is(offset + 3, 0x0a)
+def byte_is(offset, value) do: read_byte(:add_ten, offset) == value
+def is_ten_at(offset) do: byte_is(offset, 0x48) and byte_is(offset + 1, 0xc7) and byte_is(offset + 2, 0xc0) and byte_is(offset + 3, 0x0a)
 
 def find_ten(offset) do
   cond do

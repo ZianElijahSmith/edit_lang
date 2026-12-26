@@ -319,8 +319,8 @@ two new files
 No code changed.
 
 
-2026-12-25: break, return, calls to an address, and --version  [not committed yet]
-----------------------------------------------------------------------------------
+2026-12-25: break, return, calls to an address, and --version  [09d3823]
+------------------------------------------------------------------------
 
 four new features
 - break: leaves the innermost while.
@@ -342,3 +342,60 @@ tests now
   ARM64 under qemu. melbox: 100 (3 new). Random programs with break, return, once and
   address calls against a model: 7,200 on x86-64 and 800 on ARM64, 0 wrong. Not run on
   the phone yet.
+
+
+2026-12-25: a better prompt  [not committed yet]
+------------------------------------------------
+
+fixed: stability
+- Ctrl+C could end edit_lang, or hang it, when it came while a builtin used the C
+  library's memory (string_concat, rewrite, load_file, ... in a loop): 3 to 57 presses
+  were enough. The builtin now finishes first, and the program stops at the next edit
+  instruction. This is for files too, not only the prompt.
+- Ctrl+C at the prompt ended edit_lang. It drops the line now, or the unfinished block.
+  There was no other way out of an unfinished def.
+- main() ran again each time a function was typed at the prompt.
+- If a program damages edit_lang's own memory, edit_lang says so before it ends.
+
+new at the prompt
+- Arrow keys, earlier lines, Home, End, Ctrl+Left, long lines, letters of any width,
+  and pasting many lines. src/line_editor.c, no library.
+- :help is one screen. :help NAME explains one function, :help TOPIC a group. src/help.c
+  has every builtin, and a test checks that none is missing.
+- :variables. The colon can be left out: functions, help print, quit.
+- A value that's the address of a text shows the text. print("hi") says that it's an
+  address.
+- It says "add(x, y) is defined", and "add is now version 2".
+- print, inspect_asm, ... don't show their value after their output.
+
+better errors, in files too
+- print without ( ): "print is a function: print(x)". A wrong number of arguments shows
+  what the function takes.
+- Names that are nearly right: "did you mean print_string?"
+- inspect_ast(4) says that it takes a function's name, and no longer crashes.
+- A crash inside a builtin names the builtin.
+- Hints for [1, 2], 3.5, 'a', print 5, and an end that closes nothing.
+
+changed: no comma before do: and else:
+- def add(x, y) do: x + y, and if x > 5 do: 1 else: 2. The comma came along from Elixir and
+  was never meant to be part of Edit. Code that has it stops with "leave out the comma
+  before 'do:'", also in rewrite. The examples, documents and tests are changed.
+- while takes do: too, like def, if, unless, alter and once.
+
+tests now
+- edit: 122 (20 new). tests/prompt.py types at a real terminal (21 tests): it compares the
+  screen with a model for random keys, and presses Ctrl+C at random moments. Also under
+  AddressSanitizer/UBSan, with clang -O3, and on ARM64 under qemu. 49,500 lines of random
+  nonsense at the prompt: it answered to the end each time. melbox: 100. Not run on the
+  phone yet.
+
+
+2026-12-25: an example that reads another program's memory  [not committed yet]
+-------------------------------------------------------------------------------
+
+one new file
+- 08_memory_scan.edit: finds a text (a password, an SSID) in a running program's memory and
+  shows its address. It reads /proc/PID/maps for the program's address ranges, reads each
+  readable one from /proc/PID/mem with open/seek/read, and looks for the word byte by byte.
+  Same user as the program (or sudo), and ptrace_scope 0 on some systems.
+- README lists it; a test checks its usage message and exit code.

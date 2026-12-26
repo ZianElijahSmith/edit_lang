@@ -112,7 +112,7 @@ An @attribute is shared by the whole program, and its value is kept inside the
 machine code that uses it. Until it's set, it's 0:
 
     @limit = 10
-    def under(x), do: x < @limit
+    def under(x) do: x < @limit
     print(under(10))                    # 0
     @limit = 11
     print(under(10))                    # 1
@@ -131,10 +131,10 @@ Everything gives a value: a block gives its last one.
       print(2)
     end
 
-    size = if n > 5, do: 100, else: 10
+    size = if n > 5 do: 100 else: 10
     print(size)                         # 100
 
-    unless n == 0, do: print(n)         # 7
+    unless n == 0 do: print(n)          # 7
 
     print(cond do                       # 3
       n < 0 -> 1
@@ -154,6 +154,9 @@ Everything gives a value: a block gives its last one.
     end
     print(i)                            # 3
 
+"do:" and "else:" take one expression and no "end". There's no comma before them.
+They work the same way after def, if, unless, while, alter and once.
+
 "if" without an else, and "cond" or "case" where nothing fits, give 0. So does
 "while". "unless" is "if not".
 
@@ -162,7 +165,7 @@ Everything gives a value: a block gives its last one.
     n = 0
     while true do
       n = n + 1
-      if n * n > 50, do: break
+      if n * n > 50 do: break
     end
     print(n)                            # 8
 
@@ -177,18 +180,18 @@ A name that already has a value in the same function fits only that value, so
 same(x, x) below asks for two equal words. In top-level code, a name in a "case"
 always fits.
 
-    def same(x, x), do: 1
-    def same(_, _), do: 0
+    def same(x, x) do: 1
+    def same(_, _) do: 0
     print(same(4, 4) + same(4, 5))      # 1
 
 
 6. FUNCTIONS
 ------------
 
-    def add(x, y), do: x + y
+    def add(x, y) do: x + y
 
-    def describe(0), do: "zero"
-    def describe(n) when n < 0, do: "negative"
+    def describe(0) do: "zero"
+    def describe(n) when n < 0 do: "negative"
     def describe(n) do
       "positive"
     end
@@ -202,7 +205,7 @@ inside loops too, and "return" alone gives 0:
     def find(text, byte) do
       i = 0
       while i < string_length(text) do
-        if string_byte(text, i) == byte, do: return i
+        if string_byte(text, i) == byte do: return i
         i = i + 1
       end
       -1
@@ -222,7 +225,7 @@ inside loops too, and "return" alone gives 0:
 7. CHANGING CODE WHILE IT RUNS
 ------------------------------
 
-    def price(x), do: x + 1
+    def price(x) do: x + 1
     fee = 5
     alter price(x) do x + unquote(fee) end
     print(price(10))                    # 15
@@ -248,7 +251,7 @@ once do ... end
 say which one: :f/2.
 
     print_string(source(:price))        # def price(x) do
-    rewrite("def price(x), do: x * 2")
+    rewrite("def price(x) do: x * 2")
     print(price(10))                    # 20
 
 
@@ -258,7 +261,7 @@ say which one: :f/2.
 inspect_asm(:f) shows each instruction with its offset and bytes. patch_hex and
 patch_bit change them in place:
 
-    def plus_ten(x), do: x + 10
+    def plus_ten(x) do: x + 10
     inspect_asm(:plus_ten)              # --- (the listing)
 
 A patch is a new version, so revert(:f) takes it back. The bytes are the
@@ -267,8 +270,8 @@ machine's own: see 04_mel_patch.edit (x86-64) and 04_mel_patch_arm64.edit.
 address.(arguments) calls the machine code at an address, so a function can be
 given to another one:
 
-    def double(x), do: x * 2
-    def both(g, a, b), do: g.(a) + g.(b)
+    def double(x) do: x * 2
+    def both(g, a, b) do: g.(a) + g.(b)
     print(both(code_address(:double), 3, 4))      # 14
 
 - The dot is what makes it an address: g(x) calls a function named g.
@@ -402,15 +405,34 @@ the end of your own memory isn't checked.
 11. THE PROMPT
 --------------
 
-It shows the value of what you type. Variables and functions stay.
+It shows the value of what you type. Variables and functions stay. If the value
+is the address of a text that edit made, it shows the text too:
+
+    edit> name = "Ada"
+    => 94705781874736  "Ada"
 
   :functions               every function, with its version and size
+  :variables               every variable and @attribute
   :source f  :asm f        a function's source or instructions
   :hex f  :binary f        its bytes or bits
   :all f                   all four
   :history f  :revert f    its versions; back to the one before
   :load FILE               run a file
-  :help  :quit
+  :help                    how the prompt works
+  :help NAME  :help TOPIC  one function or word; a group of them, such as text
+  :quit                    leave (Ctrl+D too)
+
+The colon can be left out (functions, help print, quit), unless a variable has
+that name. A function can be written f, :f or f/2.
+
+A block or a "(" that isn't finished goes on in the next line. Ctrl+C drops it,
+and stops a program that's running. If the program is inside a builtin, it stops
+as soon as the builtin is done. If that takes longer than a second, press Ctrl+C
+again.
+
+Keys: the arrows, Home, End, Delete; up and down for earlier lines; Ctrl+Left and
+Ctrl+Right for words; Ctrl+A E K U W L as in a shell. Earlier lines are kept
+until you leave.
 
 
 12. LIMITS

@@ -1,0 +1,328 @@
+/* What everything is: the text behind :help, and the hints in error messages. tests/run_tests.sh checks that every
+ * builtin has an entry here. LANGUAGE.txt says the same at more length. */
+#include "edit.h"
+#include "builtins.h"
+#include "prompt.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct { const char *name, *title; } Topic;
+
+static const Topic TOPICS[] = {
+    { "language", "The language" },
+    { "program",  "The program and its files" },
+    { "print",    "Printing" },
+    { "text",     "Text (a text is the address of its bytes, with a 0 at the end)" },
+    { "memory",   "Memory (a word is an address when you use it as one)" },
+    { "files",    "Files and devices (an error is a negative number: error_text says what it means)" },
+    { "network",  "Network (TCP over IPv4)" },
+    { "change",   "Changing code while it runs (:f names the function f, and :f/2 the one with 2 parameters)" },
+    { "machine",  "Machine code" },
+};
+#define TOPIC_COUNT (sizeof(TOPICS) / sizeof(TOPICS[0]))
+
+/* The name of an entry is its usage up to the "(", or "words" where that isn't enough. */
+typedef struct { const char *topic, *usage, *words, *text; } HelpEntry;
+
+static const HelpEntry ENTRIES[] = {
+    { "language", "def add(x, y) do: x + y",      "def do end",      "a function; or on more lines, do ... end" },
+    { "language", "def f(n) when n > 0 do: 1",    "when",            "a clause with a condition; clauses are tried in order" },
+    { "language", "x = 5",                         "=",               "a variable" },
+    { "language", "@limit = 10",                   "@",               "a value shared by the whole program, kept inside its machine code" },
+    { "language", "0xff  \"text\"  :name",         "true false nil",  "every value is one 64-bit word; true is 1, false and nil are 0" },
+    { "language", "\"5 + 5 = #{5 + 5}\"",          "#",               "a value inside a text" },
+    { "language", "+ - * / %  << >> >>>  & | ^",   NULL,              "whole numbers and their bits; / rounds toward 0" },
+    { "language", "== != < <= > >=  and or not",   "and or not",      "1 or 0; == compares words, string_equal compares texts" },
+    { "language", "a <> b",                        "<>",              "two texts joined into a new one" },
+    { "language", "x |> f(y)",                     "|>",              "f(x, y)" },
+    { "language", "if x > 5 do ... else ... end",  "if else unless",  "unless is \"if not\"; short: if x > 5 do: 1 else: 2" },
+    { "language", "cond do x < 0 -> 1 ... end",    "cond",            "the first line whose condition is true" },
+    { "language", "case x do 1 -> 10 ... end",     "case _",          "the first pattern that fits; _ fits everything" },
+    { "language", "while x < 10 do ... end",       "while break",     "break leaves it" },
+    { "language", "return x",                      "return",          "leaves the function with x" },
+    { "language", "address.(x, y)",                NULL,              "calls the machine code at an address" },
+    { "language", "# text",                        "comment",         "a comment, up to the end of the line" },
+
+    { "program", "argument(n)",            NULL, "word n after the file name on the command line (0 is the first), or 0" },
+    { "program", "argument_count()",       NULL, "how many words there are after the file name" },
+    { "program", "exit(code)",             NULL, "ends the program with this code, 0 to 255" },
+    { "program", "load_file(path)",        NULL, "runs another file here: its functions and @attributes stay" },
+
+    { "print", "print(x)",                 NULL, "a number; for a text use print_string" },
+    { "print", "print_hex(x)",             NULL, "a number in hex" },
+    { "print", "print_string(text)",       NULL, "a text and a new line" },
+    { "print", "write_string(text)",       NULL, "a text without the new line" },
+    { "print", "hex_dump(address, length)", NULL, "memory, in hex and as text" },
+
+    { "text", "string_length(text)",       NULL, "its length in bytes" },
+    { "text", "string_equal(a, b)",        NULL, "1 if both are the same text, or else 0 (== compares their addresses)" },
+    { "text", "string_contains(text, part)", NULL, "1 if part is in it, or else 0" },
+    { "text", "string_byte(text, n)",      NULL, "byte n (0 is the first), or -1 outside the text" },
+    { "text", "string_slice(text, start, length)", NULL, "that part, as a new text" },
+    { "text", "string_concat(a, b)",       NULL, "a <> b" },
+    { "text", "integer_to_string(x)",      NULL, "a number as a text" },
+    { "text", "hex_to_string(x)",          NULL, "a number as a text in hex, with 0x" },
+    { "text", "string_to_integer(text)",   NULL, "the number at the start of a text (0x is hex)" },
+
+    { "memory", "allocate(bytes)",         NULL, "new memory, filled with 0: gives its address" },
+    { "memory", "free(address)",           NULL, "gives it back" },
+    { "memory", "load_word(address)",      NULL, "reads 8 bytes" },
+    { "memory", "load_32(address)",        NULL, "reads 4 bytes" },
+    { "memory", "load_16(address)",        NULL, "reads 2 bytes" },
+    { "memory", "load_byte(address)",      NULL, "reads 1 byte" },
+    { "memory", "store_word(address, x)",  NULL, "writes 8 bytes" },
+    { "memory", "store_32(address, x)",    NULL, "writes 4 bytes" },
+    { "memory", "store_16(address, x)",    NULL, "writes 2 bytes" },
+    { "memory", "store_byte(address, x)",  NULL, "writes 1 byte" },
+    { "memory", "byte_swap(x)",            NULL, "turns the 8 bytes of a word around" },
+    { "memory", "byte_swap_32(x)",         NULL, "turns the low 4 bytes around" },
+    { "memory", "byte_swap_16(x)",         NULL, "turns the low 2 bytes around" },
+    { "memory", "bits(x, start, count)",   NULL, "count bits of x from bit start, as a number" },
+
+    { "files", "read_file(path)",          NULL, "the whole file, in new memory" },
+    { "files", "write_file(path, address, length)", NULL, "creates or replaces a file; gives the bytes written" },
+    { "files", "file_size(path)",          NULL, "in bytes" },
+    { "files", "open(path, mode)",         NULL, "mode is :read, :write, :append or :read_write; gives an fd" },
+    { "files", "read(fd, address, length)", NULL, "gives the bytes read, 0 at the end" },
+    { "files", "write(fd, address, length)", NULL, "gives the bytes written" },
+    { "files", "seek(fd, offset, from)",   NULL, "from is :start, :current or :end; gives the new position" },
+    { "files", "close(fd)",                NULL, "closes it" },
+    { "files", "ioctl(fd, request, argument)", NULL, "a control request to a device" },
+    { "files", "map_file(path, offset, length)", NULL, "the file as memory: storing there changes the file; length 0 is all" },
+    { "files", "unmap(address, length)",   NULL, "lets go of it" },
+    { "files", "error_text(code)",         NULL, "what an error code means" },
+    { "files", "system_call(number, a, b, c, d, e)", NULL, "any Linux system call; 0 for what it doesn't use" },
+
+    { "network", "tcp_connect(host, port)", NULL, "gives an fd, or -1" },
+    { "network", "tcp_listen(address, port)", NULL, "gives an fd, or -1; \"\" is every address" },
+    { "network", "tcp_accept(fd)",         NULL, "waits for a connection: its fd, or -1" },
+    { "network", "tcp_send(fd, text)",     NULL, "the bytes sent, or -1" },
+    { "network", "tcp_recv(fd, most)",     NULL, "what came in, as a new text; \"\" at the end" },
+    { "network", "tcp_close(fd)",          NULL, "closes it" },
+
+    { "change", "alter add(x, y) do x - y end", "alter", "replaces a function; calls already running finish in the old code" },
+    { "change", "alter f(x) do x * unquote(y) end", "unquote bake", "puts y's value now into the new code" },
+    { "change", "once do ... end",         "once", "runs one time, then patches itself away" },
+    { "change", "source(:f)",              NULL, "its source, as a text: print_string(source(:f))" },
+    { "change", "rewrite(text)",           NULL, "compiles a text with one or more defs in it" },
+    { "change", "revert(:f)",              NULL, "back to the version before" },
+    { "change", "versions(:f)",            NULL, "how many versions it has" },
+    { "change", "rename(:f, :old, :new)",  NULL, "renames a variable inside it" },
+    { "change", "snapshot(path)",          NULL, "writes the program as it is now to a file" },
+
+    { "machine", "inspect_ast(:f)",        NULL, "shows its source" },
+    { "machine", "inspect_asm(:f)",        NULL, "shows its instructions" },
+    { "machine", "inspect_hex(:f)",        NULL, "shows its bytes" },
+    { "machine", "inspect_binary(:f)",     NULL, "shows its bits" },
+    { "machine", "inspect_all(:f)",        NULL, "shows its source, instructions, bytes and bits" },
+    { "machine", "code_address(:f)",       NULL, "where its machine code is, or 0" },
+    { "machine", "code_length(:f)",        NULL, "how many bytes it is, or -1" },
+    { "machine", "read_byte(:f, offset)",  "read_byte peek", "a byte of its code" },
+    { "machine", "patch_hex(:f, offset, byte, ...)", "patch_hex patch_byte poke", "puts these bytes there; revert(:f) takes them out" },
+    { "machine", "patch_bit(:f, offset, bit, value)", NULL, "sets one bit to 0 or 1" },
+};
+#define ENTRY_COUNT (sizeof(ENTRIES) / sizeof(ENTRIES[0]))
+
+static bool entry_is(const HelpEntry *entry, const char *name) {
+    size_t length = strlen(name);
+    const char *word = entry->words;
+    if (!word) return strncmp(entry->usage, name, length) == 0 && entry->usage[length] == '(';
+    while (*word) {
+        size_t size = strcspn(word, " ");
+        if (size == length && memcmp(word, name, length) == 0) return true;
+        word += size;
+        while (*word == ' ') word++;
+    }
+    return false;
+}
+
+static const HelpEntry *find_entry(const char *name) {
+    for (size_t i = 0; i < ENTRY_COUNT; i++) if (*name && entry_is(&ENTRIES[i], name)) return &ENTRIES[i];
+    return NULL;
+}
+
+static void show_entry(const HelpEntry *entry) {
+    printf(strlen(entry->usage) > 34 ? "  %s\n  %-34s  %s\n" : "  %-34s%s  %s\n", entry->usage, "", entry->text);
+}
+
+static void show_topic(const Topic *topic) {
+    printf("%s\n", topic->title);
+    for (size_t i = 0; i < ENTRY_COUNT; i++) if (strcmp(ENTRIES[i].topic, topic->name) == 0) show_entry(&ENTRIES[i]);
+}
+
+void help_show_all(void) {
+    for (size_t i = 0; i < TOPIC_COUNT; i++) {
+        if (i) putchar('\n');
+        show_topic(&TOPICS[i]);
+    }
+}
+
+void help_show(void) {
+    printf("Type code and it runs. For example, line by line:\n"
+           "  def add(x, y) do: x + y\n"
+           "  add(20, 3)\n"
+           "  :asm add                       its " EDIT_MACHINE_NAME " machine code\n"
+           "  alter add(x, y) do x - y end   replaces it while it runs\n"
+           "  add(20, 3)\n"
+           "  :revert add                    goes back\n"
+           "\n"
+           "Commands (functions, help add, quit, ... work without the colon too):\n"
+           "  :functions       the functions you made\n"
+           "  :variables       your variables and @attributes\n"
+           "  :source f        a function's source\n"
+           "  :asm f           its instructions; :hex f its bytes, :binary f its bits, :all f everything\n"
+           "  :history f       all its versions; :revert f goes back to the one before\n"
+           "  :load FILE       runs a file here\n"
+           "  :help NAME       one function or word, like :help print\n"
+           "  :help TOPIC      ");
+    for (size_t i = 0; i < TOPIC_COUNT; i++) printf("%s%s", TOPICS[i].name, i + 1 < TOPIC_COUNT ? ", " : ", or all\n");
+    printf("  :quit            leaves (Ctrl+D too)\n"
+           "\n"
+           "Ctrl+C stops what's running, or drops what you're typing.\n"
+           "Every value is a 64-bit number. A text is the address of its bytes, so print(\"hi\") shows\n"
+           "an address, and print_string(\"hi\") shows the text.\n");
+}
+
+/* ---------- Names that are close to one another ---------- */
+
+/* How many letters have to be added, left out, changed or swapped to make b from a. */
+static int name_distance(const char *a, const char *b) {
+    size_t a_length = strlen(a), b_length = strlen(b);
+    if (a_length >= EDIT_MAX_NAME || b_length >= EDIT_MAX_NAME) return EDIT_MAX_NAME;
+    int before[EDIT_MAX_NAME + 1], last[EDIT_MAX_NAME + 1], row[EDIT_MAX_NAME + 1];
+    memset(before, 0, sizeof(before));
+    for (size_t j = 0; j <= b_length; j++) last[j] = (int)j;
+    for (size_t i = 1; i <= a_length; i++) {
+        row[0] = (int)i;
+        for (size_t j = 1; j <= b_length; j++) {
+            int best = last[j - 1] + (a[i - 1] != b[j - 1]);
+            if (last[j] + 1 < best) best = last[j] + 1;
+            if (row[j - 1] + 1 < best) best = row[j - 1] + 1;
+            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] && before[j - 2] + 1 < best) best = before[j - 2] + 1;
+            row[j] = best;
+        }
+        memcpy(before, last, sizeof(before));
+        memcpy(last, row, sizeof(last));
+    }
+    return last[b_length];
+}
+
+void closest_offer(Closest *closest, const char *candidate) {
+    size_t length = strlen(closest->wanted);
+    int most = length < 3 ? 0 : length < 6 ? 1 : 2;
+    int distance = name_distance(closest->wanted, candidate);
+    if (distance == 0 || distance > most || (closest->name[0] && distance >= closest->distance)) return;
+    closest->distance = distance;
+    snprintf(closest->name, sizeof(closest->name), "%s", candidate);
+}
+
+static void offer_functions(Runtime *rt, Closest *closest, bool only_own) {
+    for (int i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) closest_offer(closest, rt->cells[i]->name);
+    for (size_t i = 0; i < ENTRY_COUNT && !only_own; i++) {
+        char name[EDIT_MAX_NAME];
+        size_t length = strcspn(ENTRIES[i].usage, "(");
+        if (ENTRIES[i].words || length >= sizeof(name)) continue;
+        snprintf(name, sizeof(name), "%.*s", (int)length, ENTRIES[i].usage);
+        closest_offer(closest, name);
+    }
+}
+
+/* ---------- Hints for error messages ---------- */
+
+/* "add(x, y)", with the names its definition uses */
+void describe_call(const CodeCell *cell, char *buffer, size_t size) {
+    size_t used = (size_t)snprintf(buffer, size, "%s(", cell->name);
+    for (int i = 0; i < cell->arity && used < size; i++) {
+        const char *name = "x";
+        for (size_t c = 0; cell->ast && c < cell->ast->clause_count; c++) {
+            const Expr *pattern = cell->ast->clauses[c].patterns[i];
+            if (pattern && pattern->kind == EXPR_VAR && pattern->as.var.name[0] != '_') { name = pattern->as.var.name; break; }
+        }
+        used += (size_t)snprintf(buffer + used, size - used, "%s%s", i ? ", " : "", name);
+    }
+    if (used < size) snprintf(buffer + used, size - used, ")");
+}
+
+/* " (print is a function: print(x))": what someone who wrote this name where a variable goes may have meant. Or "". */
+void hint_for_variable(Runtime *rt, const char *name, bool top_level, char *buffer, size_t size) {
+    buffer[0] = '\0';
+    if (!top_level && rt_find_variable(rt, name)) {
+        snprintf(buffer, size, " (functions don't see the variables outside them: use a parameter or an @attribute)");
+        return;
+    }
+    const CodeCell *cell = rt_find_cell_by_name(rt, name);
+    if (cell && cell->ast) {
+        char call[160];
+        describe_call(cell, call, sizeof(call));
+        snprintf(buffer, size, " (%s is a function: %s calls it, and :%s is its name)", name, call, name);
+        return;
+    }
+    const HelpEntry *entry = is_builtin_name(name) ? find_entry(name) : NULL;
+    if (entry) { snprintf(buffer, size, " (%s is a function: %s)", name, entry->usage); return; }
+
+    Closest closest = { .wanted = name };
+    for (size_t i = 0; i < rt->variable_count && top_level; i++) closest_offer(&closest, rt->variables[i]->name);
+    offer_functions(rt, &closest, false);
+    if (closest.name[0]) snprintf(buffer, size, " (did you mean %s?)", closest.name);
+}
+
+/* " (did you mean print?)" for a call to a function that doesn't exist, or "" */
+void hint_for_call(Runtime *rt, const char *name, char *buffer, size_t size) {
+    buffer[0] = '\0';
+    Closest closest = { .wanted = name };
+    offer_functions(rt, &closest, false);
+    if (closest.name[0]) snprintf(buffer, size, " (did you mean %s?)", closest.name);
+}
+
+/* The same for a :name given to a builtin that wants one of the program's own functions. */
+void hint_for_function_name(Runtime *rt, const char *name, char *buffer, size_t size) {
+    buffer[0] = '\0';
+    if (is_builtin_name(name)) {
+        snprintf(buffer, size, " (%s is one of edit's own: it's written in C, so there's no edit code to show or change)", name);
+        return;
+    }
+    Closest closest = { .wanted = name };
+    offer_functions(rt, &closest, true);
+    if (closest.name[0]) snprintf(buffer, size, " (did you mean :%s?)", closest.name);
+}
+
+/* "print(x) takes 1 argument, but got 0" */
+void describe_argument_count(const char *name, size_t got, char *buffer, size_t size) {
+    const HelpEntry *entry = find_entry(name);
+    const char *arguments = entry ? strchr(entry->usage, '(') : "()";
+    bool or_more = strstr(arguments, ", ...") != NULL;
+    size_t wanted = arguments[1] == ')' ? 0 : 1;
+    for (const char *c = arguments; *c; c++) if (*c == ',') wanted++;
+    if (or_more) wanted--;
+    /* name, not the usage's: peek and poke are other names of read_byte and patch_hex */
+    snprintf(buffer, size, "%s%s takes %s%zu argument%s, but got %zu", name, arguments, or_more ? "at least " : "",
+             wanted, wanted == 1 ? "" : "s", got);
+}
+
+/* ---------- :help NAME ---------- */
+
+bool help_show_topic(Runtime *rt, const char *name) {
+    if (strcmp(name, "all") == 0) { help_show_all(); return true; }
+    for (size_t i = 0; i < TOPIC_COUNT; i++) {
+        if (strcmp(TOPICS[i].name, name) == 0) { show_topic(&TOPICS[i]); return true; }
+    }
+    bool found = false;
+    for (int i = 0; i < rt->cell_count; i++) {
+        const CodeCell *cell = rt->cells[i];
+        if (!cell->ast || strcmp(cell->name, name) != 0) continue;
+        char call[160];
+        describe_call(cell, call, sizeof(call));
+        printf("  %s is yours (version %llu). :source %s shows it, and :asm %s its machine code.\n",
+               call, (unsigned long long)cell->version, name, name);
+        found = true;
+    }
+    if (found) return true;
+    for (size_t i = 0; i < ENTRY_COUNT; i++) {
+        if (!entry_is(&ENTRIES[i], name)) continue;
+        show_entry(&ENTRIES[i]);
+        found = true;
+    }
+    return found;
+}

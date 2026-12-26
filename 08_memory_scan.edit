@@ -1,0 +1,116 @@
+# 08: finding a text in another running program's memory, and reading it back.
+#
+#   ./edit_lang 08_memory_scan.edit PID WORD
+#
+# A program keeps its secrets (a password, an SSID, a token) somewhere in memory, but the
+# address is different every run. Linux shows one process another's memory through two files:
+# /proc/PID/maps lists its address ranges, and /proc/PID/mem is the memory itself. This reads
+# each readable range and looks for WORD, then prints the address where it sits.
+#
+#   ./edit_lang 08_memory_scan.edit 1234 hunter2
+#   found at 0x55b2432d52a0  (range 0x55b2432d5000, rw-p)
+#
+# Read it back and turn the bytes into text with open / seek / read and print_string:
+#
+#   fd = open("/proc/1234/mem", :read)
+#   buffer = allocate(64)
+#   seek(fd, 0x55b2432d52a0, :start)
+#   read(fd, buffer, 32)
+#   print_string(buffer)
+#
+# It needs to be the same user as the program (or run with sudo), and, on some systems,
+# /proc/sys/kernel/yama/ptrace_scope set to 0. It finds a plain text; a password that is
+# hashed or scrambled in memory shows up that way, not as the word.
+
+# The hex number in text[start..stop], as in the "55b2432d5000" of a maps line.
+def hex_between(text, start, stop) do
+  value = 0
+  i = start
+  while i < stop do
+    byte = string_byte(text, i)
+    digit = if byte <= 57 do: byte - 48 else: byte - 87   # '0'-'9', or 'a'-'f'
+    value = value * 16 + digit
+    i = i + 1
+  end
+  value
+end
+
+# The first place from "from" where text has this byte (or the end, at the 0).
+def column_of(text, from, byte) do
+  i = from
+  while string_byte(text, i) != byte and string_byte(text, i) != -1 do: i = i + 1
+  i
+end
+
+# The offset of "needle" inside "size" bytes of memory at "base", or -1.
+def find_in(base, size, needle, needle_length) do
+  at = 0
+  last = size - needle_length
+  while at <= last do
+    k = 0
+    while k < needle_length and load_byte(base + at + k) == string_byte(needle, k) do
+      k = k + 1
+    end
+    if k == needle_length do: return at
+    at = at + 1
+  end
+  -1
+end
+
+# One line of /proc/PID/maps: read its range from /proc/PID/mem and look for the needle.
+def scan_line(path_mem, line, needle, needle_length) do
+  dash = column_of(line, 0, 45)             # '-' between start and end
+  space = column_of(line, dash, 32)         # ' ' before the permissions
+  if string_byte(line, space + 1) != 114 do: return 0   # keep only readable ranges ('r')
+  start = hex_between(line, 0, dash)
+  size = hex_between(line, dash + 1, space) - start
+  if size <= 0 or size > 268435456 do: return 0         # skip empty and over-256-MB ranges
+  fd = open(path_mem, :read)
+  if fd < 0 do: return 0
+  buffer = allocate(size)
+  seek(fd, start, :start)
+  got = read(fd, buffer, size)
+  close(fd)
+  if got > 0 do
+    at = find_in(buffer, got, needle, needle_length)
+    if at >= 0 do
+      write_string("found at ")
+      write_string(hex_to_string(start + at))
+      write_string("  (range ")
+      write_string(hex_to_string(start))
+      write_string(", ")
+      write_string(string_slice(line, space + 1, 4))
+      print_string(")")
+    end
+  end
+  free(buffer)
+  0
+end
+
+def main() do
+  pid = argument(0)
+  needle = argument(1)
+  if pid == 0 or needle == 0 do
+    print_string("use: edit_lang 08_memory_scan.edit PID WORD")
+    exit(2)
+  end
+  needle_length = string_length(needle)
+  path_maps = "/proc/" <> pid <> "/maps"
+  path_mem = "/proc/" <> pid <> "/mem"
+  maps = read_file(path_maps)
+  length = string_length(maps)
+  line_start = 0
+  i = 0
+  while i <= length do
+    byte = string_byte(maps, i)
+    if byte == 10 or byte == -1 do
+      line = string_slice(maps, line_start, i - line_start)
+      if string_length(line) > 0 do: scan_line(path_mem, line, needle, needle_length)
+      free(line)
+      line_start = i + 1
+    end
+    i = i + 1
+  end
+  free(maps)
+  0
+end

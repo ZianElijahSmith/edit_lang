@@ -26,8 +26,8 @@ print(:ok == :ok)                 # 1
 # #{} turns a word into its decimal digits.
 print_string("6 * 7 = #{6 * 7}")
 
-def fact(0), do: 1
-def fact(n) when n > 0, do: n * fact(n - 1)
+def fact(0) do: 1
+def fact(n) when n > 0 do: n * fact(n - 1)
 
 20 |> fact |> print               # 2432902008176640000
 print(fact(21))                   # wraps: the real answer needs more than 64 bits

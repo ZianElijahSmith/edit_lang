@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <malloc.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <setjmp.h>
@@ -15,6 +16,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
 
@@ -55,6 +57,65 @@ static uint8_t                 g_crash_stack[65536];
 static uintptr_t               g_crash_stack_base = 0;     /* the address g_crash_stack[0] came from */
 static size_t                  g_crash_stack_length = 0;
 
+/* Ctrl+C. Machine code made by edit can be stopped at any instruction. C code (a builtin, the compiler)
+ * can't: jumping out of the middle of malloc leaves its lists broken, and the next malloc ends the whole
+ * program. So when Ctrl+C comes while C code runs, the C code goes on, but edit's code memory stops being
+ * executable. The first edit instruction after that faults, and that's where the program is stopped.
+ * If the C code hasn't come back a second later, another Ctrl+C jumps out of it anyway. */
+#define CODE_RANGES 1024
+static struct { uintptr_t start; size_t size; } g_code_ranges[CODE_RANGES];   /* fixed: the handler reads it */
+static volatile sig_atomic_t   g_code_range_count = 0;
+static volatile sig_atomic_t   g_stop_wanted = 0;
+static struct timespec         g_stop_since;
+
+static volatile sig_atomic_t   g_at_prompt = 0;
+static volatile sig_atomic_t   g_prompt_interrupted = 0;
+static void                  (*g_prompt_dying)(int signal_number) = NULL;
+
+static bool in_code_memory(uintptr_t address) {
+    for (int i = 0; i < g_code_range_count; i++) {
+        if (address >= g_code_ranges[i].start && address - g_code_ranges[i].start < g_code_ranges[i].size) return true;
+    }
+    return false;
+}
+
+static void set_code_runs(bool runs) {
+    for (int i = 0; i < g_code_range_count; i++) {
+        mprotect((void *)g_code_ranges[i].start, g_code_ranges[i].size, runs ? PROT_READ | PROT_EXEC : PROT_READ);
+    }
+}
+
+/* Remembers a new piece of code memory. (Past CODE_RANGES pieces, 4 GB of code, Ctrl+C needs its second press.) */
+static void add_code_range(const void *start, size_t size) {
+    if (g_code_range_count == CODE_RANGES) return;
+    g_code_ranges[g_code_range_count].start = (uintptr_t)start;
+    g_code_ranges[g_code_range_count].size = size;
+    g_code_range_count++;
+    if (g_stop_wanted) set_code_runs(false);
+}
+
+/* No edit code is running any more: if Ctrl+C took away the right to run it, give it back. */
+static void finish_stop(void) {
+    if (!g_stop_wanted) return;
+    g_stop_wanted = 0;
+    set_code_runs(true);
+    clearerr(stdout);   /* a write that Ctrl+C cut short isn't a broken stdout */
+}
+
+/* The prompt is open: Ctrl+C outside of edit code doesn't end edit_lang, and dying(signal) is called before
+ * a crash of edit_lang itself does. */
+void rt_open_prompt(void (*dying)(int signal_number)) {
+    g_prompt_dying = dying;
+    g_at_prompt = 1;
+    signal(SIGABRT, dying);   /* the C library stops the program when its memory lists were overwritten */
+}
+
+bool rt_take_interrupt(void) {
+    bool interrupted = g_prompt_interrupted != 0;
+    g_prompt_interrupted = 0;
+    return interrupted;
+}
+
 static const char *signal_reason(int signal_number) {
     switch (signal_number) {
         case SIGINT:  return "interrupted (Ctrl+C)";
@@ -73,11 +134,35 @@ static const char *signal_reason(int signal_number) {
 
 static void edit_signal_handler(int signal_number, siginfo_t *info, void *context) {
     if (!g_in_native) {
+        if (g_at_prompt && signal_number == SIGINT) { g_prompt_interrupted = 1; return; }
+        if (g_at_prompt) g_prompt_dying(signal_number);
         signal(signal_number, SIG_DFL);
         raise(signal_number);
         return;
     }
     ucontext_t *user_context = (ucontext_t *)context;
+#if defined(__aarch64__)
+    uintptr_t running = (uintptr_t)user_context->uc_mcontext.pc;
+#else
+    uintptr_t running = (uintptr_t)user_context->uc_mcontext.gregs[REG_RIP];
+#endif
+    if (signal_number == SIGINT && !in_code_memory(running)) {
+        int saved_errno = errno;
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        errno = saved_errno;
+        if (!g_stop_wanted) {
+            g_stop_wanted = 1;
+            g_stop_since = now;
+            set_code_runs(false);
+            errno = saved_errno;
+            return;
+        }
+        long waited = (long)(now.tv_sec - g_stop_since.tv_sec) * 1000 + (now.tv_nsec - g_stop_since.tv_nsec) / 1000000;
+        if (waited < 1000) return;
+    } else if (g_stop_wanted && signal_number != SIGINT && (uintptr_t)info->si_addr == running && in_code_memory(running)) {
+        signal_number = SIGINT;   /* the first edit instruction after the C code */
+    }
     g_crash_signal = signal_number;
     g_crash_address = (uintptr_t)info->si_addr;
 #if defined(__aarch64__)
@@ -132,10 +217,13 @@ static void raise_runtime_error(void) {
     }
 }
 
+static const InsnInfo *g_last_place = NULL;   /* the instruction line_in_insns found last */
+
 static bool line_in_insns(const InsnInfo *insns, size_t count, size_t offset, int *line_out) {
     for (size_t i = 0; i < count; i++) {
         if (offset >= insns[i].offset && offset < insns[i].offset + insns[i].length) {
             *line_out = insns[i].line;
+            g_last_place = &insns[i];
             return true;
         }
     }
@@ -237,6 +325,15 @@ static bool describe_from_stack_scan(Runtime *rt, char *buffer, size_t size) {
     return false;
 }
 
+/* The builtin that the call in g_last_place goes to: "print_string", or "a builtin". The backends write
+ * the name of the C function after the call: "call r10  ; rt_builtin_print_string". */
+static void describe_builtin(char *buffer, size_t size) {
+    static const char prefix[] = "; rt_builtin_";
+    const char *label = g_last_place ? strstr(g_last_place->nasm, prefix) : NULL;
+    snprintf(buffer, size, "%s", label ? label + sizeof(prefix) - 1 : "a builtin");
+    if (strcmp(buffer, "alter_apply") == 0) snprintf(buffer, size, "alter");
+}
+
 static int count_defined(Runtime *rt, const char *name);
 
 static CodeCell *cell_at_address(Runtime *rt, uintptr_t address) {
@@ -282,13 +379,21 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
          * can live on a separate "fake stack" in the heap. */
         g_entry_rsp = (uintptr_t)__builtin_frame_address(0);
         g_in_native = 1;
+        if (g_prompt_interrupted) {   /* Ctrl+C came while this was being compiled: don't start it */
+            g_in_native = 0;
+            g_prompt_interrupted = 0;
+            snprintf(error, error_size, "interrupted (Ctrl+C) before it started");
+            return false;
+        }
         int64_t value = function();
         g_in_native = 0;
+        finish_stop();
         if (result_out) *result_out = value;
         return true;
     }
 
     g_in_native = 0;
+    finish_stop();
     rt->source = source;
     if (jumped == 2 && g_runtime_error[0] != '\0') {
         pop_top_code(rt, top);
@@ -296,16 +401,22 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
         return false;
     }
 
-    char where[192];
+    char where[256];
     CodeCell *fault_cell = cell_at_address(rt, g_crash_rip);
+    g_last_place = NULL;
     if (!describe_code_address(rt, g_crash_rip, where, sizeof(where))) {
         char caller[160];
+        g_last_place = NULL;
         if (describe_from_frames(rt, g_crash_rbp, caller, sizeof(caller)) ||
             describe_from_stack_scan(rt, caller, sizeof(caller))) {
-            snprintf(where, sizeof(where), "a builtin called from %s", caller);
+            char builtin[96];
+            describe_builtin(builtin, sizeof(builtin));
+            snprintf(where, sizeof(where), "%.24s, called from %s", builtin, caller);
         } else {
             snprintf(where, sizeof(where), "0x%llx", (unsigned long long)g_crash_rip);
         }
+    } else if (g_crash_signal == SIGINT && g_last_place && g_last_place->line == 0) {
+        describe_code_address(rt, g_crash_rip - 1, where, sizeof(where));   /* stopped after a call that came last: name its line */
     }
     char reason[160];
     snprintf(reason, sizeof(reason), "%s", signal_reason(g_crash_signal));
@@ -344,14 +455,15 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
 /* Every address handed to the program (allocate, string builtins, read_file, ...) is written down here
  * until it's freed. So freeing something twice, or something that was never handed out, is an error
  * with a line number, where the C library would stop the whole program, prompt and all.
- * A hash set: open addressing, linear probing, at most half full. 0 marks an empty place. */
+ * A hash set: open addressing, linear probing, at most half full. 0 marks an empty place.
+ * Addresses from malloc are even, so the lowest bit is free: 1 says that a builtin wrote a text there. */
 static uintptr_t *g_handed_out = NULL;
 static size_t     g_handed_out_capacity = 0;   /* a power of two */
 static size_t     g_handed_out_count = 0;
 
 static size_t handed_out_place(uintptr_t address) {
     size_t place = (size_t)(((uint64_t)address * 0x9e3779b97f4a7c15u) >> 20) & (g_handed_out_capacity - 1);
-    while (g_handed_out[place] != 0 && g_handed_out[place] != address) place = (place + 1) & (g_handed_out_capacity - 1);
+    while (g_handed_out[place] != 0 && (g_handed_out[place] & ~(uintptr_t)1) != address) place = (place + 1) & (g_handed_out_capacity - 1);
     return place;
 }
 
@@ -367,13 +479,32 @@ static int64_t hand_out(void *memory) {
         g_handed_out = next;
         g_handed_out_capacity = capacity;
         for (size_t i = 0; i < old_capacity; i++) {
-            if (old[i]) g_handed_out[handed_out_place(old[i])] = old[i];
+            if (old[i]) g_handed_out[handed_out_place(old[i] & ~(uintptr_t)1)] = old[i];
         }
         free(old);
     }
     size_t place = handed_out_place((uintptr_t)memory);
     if (g_handed_out[place] == 0) { g_handed_out[place] = (uintptr_t)memory; g_handed_out_count++; }
     return (int64_t)(uintptr_t)memory;
+}
+
+static int64_t hand_out_text(char *text) {
+    int64_t address = hand_out(text);
+    if (text) g_handed_out[handed_out_place((uintptr_t)text)] |= 1;
+    return address;
+}
+
+/* The text at this address, or NULL if edit doesn't know of one there. It never guesses from the bytes: only
+ * the texts in the program itself, its arguments, and what the string builtins made count. */
+const char *rt_known_text(Runtime *rt, int64_t word) {
+    const char *text = (const char *)(uintptr_t)word;
+    if (!text) return NULL;
+    for (size_t i = 0; i < rt->literal_count; i++) if (rt->literals[i] == text) return text;
+    for (int i = 0; i < rt->argument_count; i++) if (rt->arguments[i] == text) return text;
+    if (g_handed_out_count == 0) return NULL;
+    if (g_handed_out[handed_out_place((uintptr_t)text & ~(uintptr_t)1)] != ((uintptr_t)text | 1)) return NULL;
+    /* the program may have stored over its end */
+    return memchr(text, 0, malloc_usable_size((void *)(uintptr_t)text)) ? text : NULL;
 }
 
 /* Crosses an address off; false if it isn't there. */
@@ -388,7 +519,7 @@ static bool take_back(uintptr_t address) {
     while (g_handed_out[next] != 0) {
         uintptr_t moved = g_handed_out[next];
         g_handed_out[next] = 0;
-        g_handed_out[handed_out_place(moved)] = moved;
+        g_handed_out[handed_out_place(moved & ~(uintptr_t)1)] = moved;
         next = (next + 1) & (g_handed_out_capacity - 1);
     }
     return true;
@@ -429,11 +560,13 @@ static bool map_chunk(Runtime *rt, const char *name, size_t size, ArenaChunk *ou
         out->fd = fd;
         out->executable = executable;
         out->writable = writable;
+        add_code_range(executable, size);
         return true;
     }
     void *memory = mmap(NULL, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (memory == MAP_FAILED) return false;
     out->executable = out->writable = memory;
+    add_code_range(memory, size);
     return true;
 }
 
@@ -492,7 +625,7 @@ void arena_write_begin(Runtime *rt, Arena *arena, const uint8_t *executable, siz
 void arena_write_end(Runtime *rt, Arena *arena, const uint8_t *executable, size_t size) {
     (void)arena;
     __builtin___clear_cache((char *)executable, (char *)executable + size);
-    if (!rt->dual_mapped) protect_range(executable, size, PROT_READ | PROT_EXEC);
+    if (!rt->dual_mapped) protect_range(executable, size, g_stop_wanted ? PROT_READ : PROT_READ | PROT_EXEC);
 }
 
 static void print_byte_bits(FILE *out, uint8_t byte) {
@@ -623,11 +756,16 @@ static int count_defined(Runtime *rt, const char *name) {
     return count;
 }
 
-/* The function a builtin's :name means. :f/2 is exactly f/2. A plain :f works while only one f is
+/* The function a builtin's :name means (ambiguous_out: the caller has to show the error, even if it answers 0). :f/2 is exactly f/2. A plain :f works while only one f is
  * defined; with f/1 and f/2 both there it's an error, never a guess. */
 CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, char *error, size_t error_size) {
     if (ambiguous_out) *ambiguous_out = false;
     if (!name) { snprintf(error, error_size, "unknown function :?"); return NULL; }
+    if ((uint64_t)(uintptr_t)name < 4096 || (uint64_t)(uintptr_t)name >> 48) {   /* no program has memory there */
+        if (ambiguous_out) *ambiguous_out = true;
+        snprintf(error, error_size, "this takes a function's name, like :f, and %lld is a number", (long long)(intptr_t)name);
+        return NULL;
+    }
 
     const char *slash = strrchr(name, '/');
     if (slash && slash[1] >= '0' && slash[1] <= '9' && slash[2] == '\0' && slash - name < EDIT_MAX_NAME) {
@@ -655,7 +793,9 @@ CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, ch
     }
     CodeCell *cell = rt_find_cell_by_name(rt, name);
     if (cell && cell->ast) return cell;
-    snprintf(error, error_size, "unknown function :%s", name);
+    char hint[200];
+    hint_for_function_name(rt, name, hint, sizeof(hint));
+    snprintf(error, error_size, "unknown function :%.120s%s", name, hint);
     return NULL;
 }
 
@@ -869,7 +1009,8 @@ bool rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, siz
     return ok;
 }
 
-bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size) {
+/* Compiles the functions of a program (and takes them out of it). */
+bool rt_define_functions(Runtime *rt, Program *program, char *error, size_t error_size) {
     for (size_t i = 0; i < program->def_count; i++) {
         if (!rt_get_or_create_cell(rt, program->defs[i]->name, program->defs[i]->param_count)) {
             snprintf(error, error_size, "cannot map memory for %s", program->defs[i]->name);
@@ -881,7 +1022,11 @@ bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *er
         program->defs[i] = NULL;
         if (!rt_define_and_compile(rt, fn, error, error_size)) return false;
     }
+    return true;
+}
 
+bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size) {
+    if (!rt_define_functions(rt, program, error, error_size)) return false;
     int64_t result = 0;
     if (program->top_stmts.count > 0) {
         Expr block;
@@ -974,13 +1119,20 @@ bool rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_v
 /* ---------- Builtins: every argument and result is one 64-bit word ---------- */
 
 
+/* Whether what was shown last ended in the middle of a line, so the prompt has to start a new one. */
+static bool g_line_open = false;
+
+bool rt_line_open(void) { return g_line_open; }
+
 int64_t rt_builtin_print(int64_t value) {
+    g_line_open = false;
     printf("%lld\n", (long long)value);
     fflush(stdout);
     return value;
 }
 
 int64_t rt_builtin_print_hex(int64_t value) {
+    g_line_open = false;
     printf("0x%llx\n", (unsigned long long)value);
     fflush(stdout);
     return value;
@@ -991,6 +1143,7 @@ int64_t rt_builtin_print_string(const char *text) {
     if (!text) text = "";
     fputs(text, stdout);
     fputc('\n', stdout);
+    g_line_open = false;
     fflush(stdout);
     return (int64_t)strlen(text);
 }
@@ -999,7 +1152,9 @@ int64_t rt_builtin_write_string(const char *text) {
     if (!text) text = "";
     fputs(text, stdout);
     fflush(stdout);
-    return (int64_t)strlen(text);
+    size_t length = strlen(text);
+    if (length > 0) g_line_open = text[length - 1] != '\n';
+    return (int64_t)length;
 }
 
 int64_t rt_builtin_string_length(const char *source) { return source ? (int64_t)strlen(source) : 0; }
@@ -1012,7 +1167,7 @@ int64_t rt_builtin_string_concat(const char *left, const char *right) {
     char *buffer = take_memory(left_length + right_length + 1);
     memcpy(buffer, left, left_length);
     memcpy(buffer + left_length, right, right_length + 1);
-    return hand_out(buffer);
+    return hand_out_text(buffer);
 }
 
 int64_t rt_builtin_string_equal(const char *left, const char *right) {
@@ -1040,7 +1195,7 @@ int64_t rt_builtin_string_slice(const char *source, int64_t start, int64_t lengt
     char *buffer = take_memory(take + 1);
     if (take) memcpy(buffer, source + start, take);
     buffer[take] = '\0';
-    return hand_out(buffer);
+    return hand_out_text(buffer);
 }
 
 int64_t rt_builtin_string_contains(const char *haystack, const char *needle) {
@@ -1051,13 +1206,13 @@ int64_t rt_builtin_string_contains(const char *haystack, const char *needle) {
 int64_t rt_builtin_integer_to_string(int64_t number) {
     char text[32];
     snprintf(text, sizeof(text), "%lld", (long long)number);
-    return hand_out(copy_string(text));
+    return hand_out_text(copy_string(text));
 }
 
 int64_t rt_builtin_hex_to_string(int64_t number) {
     char text[32];
     snprintf(text, sizeof(text), "0x%llx", (unsigned long long)number);
-    return hand_out(copy_string(text));
+    return hand_out_text(copy_string(text));
 }
 
 int64_t rt_builtin_string_to_integer(const char *source) {
@@ -1235,6 +1390,7 @@ int64_t rt_builtin_read(int64_t fd, int64_t buffer, int64_t length) {
 int64_t rt_builtin_write(int64_t fd, int64_t buffer, int64_t length) {
     if (length < 0) return -EINVAL;
     ssize_t count = write((int)fd, (const void *)(uintptr_t)buffer, (size_t)length);
+    if (count > 0 && (fd == STDOUT_FILENO || fd == STDERR_FILENO)) g_line_open = ((const char *)(uintptr_t)buffer)[count - 1] != '\n';
     return count < 0 ? failure() : count;
 }
 
@@ -1295,7 +1451,7 @@ int64_t rt_builtin_read_file(const char *path) {
     }
     close(fd);
     buffer[length] = 0;
-    return hand_out(buffer);
+    return hand_out_text((char *)buffer);
 }
 
 /* write_file(path, address, length): creates or replaces the file. Gives the bytes written. */
@@ -1347,7 +1503,7 @@ int64_t rt_builtin_unmap(int64_t address, int64_t length) {
 
 /* error_text(code): what a negative result means, as new text ("No such file or directory"). */
 int64_t rt_builtin_error_text(int64_t code) {
-    return hand_out(copy_string(strerror((int)(code < 0 ? -code : code))));
+    return hand_out_text(copy_string(strerror((int)(code < 0 ? -code : code))));
 }
 
 /* bits(value, start, count): count bits of value starting at bit start, as an unsigned number. */
@@ -1452,14 +1608,14 @@ int64_t rt_builtin_tcp_send(int64_t fd, const char *data) {
 }
 
 int64_t rt_builtin_tcp_recv(int64_t fd, int64_t max_bytes) {
-    if (fd < 0 || max_bytes <= 0) return hand_out(copy_string(""));
+    if (fd < 0 || max_bytes <= 0) return hand_out_text(copy_string(""));
     if (max_bytes > 65536) max_bytes = 65536;
     char *buffer = take_memory((size_t)max_bytes + 1);
     ssize_t count;
     do { count = recv((int)fd, buffer, (size_t)max_bytes, 0); } while (count < 0 && errno == EINTR);
     if (count < 0) count = 0;
     buffer[count] = '\0';
-    return hand_out(buffer);
+    return hand_out_text(buffer);
 }
 
 int64_t rt_builtin_tcp_close(int64_t fd) {
@@ -1568,8 +1724,8 @@ int64_t rt_builtin_inspect_all(Runtime *rt, const char *name) {
 
 int64_t rt_builtin_source(Runtime *rt, const char *name) {
     CodeCell *cell = look_up_cell(rt, name);
-    if (!cell || !cell->ast) return hand_out(copy_string(""));
-    return hand_out(syntax_fndef_to_string(rt->syntax, cell->ast));
+    if (!cell || !cell->ast) return hand_out_text(copy_string(""));
+    return hand_out_text(syntax_fndef_to_string(rt->syntax, cell->ast));
 }
 
 int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
@@ -1816,8 +1972,10 @@ void rt_builtin_undefined_function(Runtime *rt, CodeCell *cell, uintptr_t return
         snprintf(g_runtime_error, sizeof(g_runtime_error),
                  "undefined function %s/%d, called from %s (defined: %s)", cell->name, cell->arity, caller, others);
     } else {
+        char hint[EDIT_MAX_NAME + 32];
+        hint_for_call(rt, cell->name, hint, sizeof(hint));
         snprintf(g_runtime_error, sizeof(g_runtime_error),
-                 "undefined function %s/%d, called from %s", cell->name, cell->arity, caller);
+                 "undefined function %s/%d, called from %s%s", cell->name, cell->arity, caller, hint);
     }
     raise_runtime_error();
 }

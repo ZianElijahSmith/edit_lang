@@ -409,6 +409,12 @@ typedef struct {
     int         argument_count;
 } Runtime;
 
+/* For the prompt (prompt.c) */
+void        rt_open_prompt(void (*dying)(int signal_number));
+bool        rt_take_interrupt(void);                        /* whether Ctrl+C came while no edit code ran; forgets it */
+const char *rt_known_text(Runtime *rt, int64_t word);       /* the text at this address, or NULL if edit put none there */
+bool        rt_line_open(void);                             /* whether the program's output ended in the middle of a line */
+
 bool      rt_init(Runtime *rt, char *error, size_t error_size);
 void      rt_destroy(Runtime *rt);
 
@@ -435,6 +441,7 @@ void      rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size
 
 bool      rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_size);
 bool      rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, size_t error_size);
+bool      rt_define_functions(Runtime *rt, Program *program, char *error, size_t error_size);
 bool      rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size);
 bool      rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_value, char *error, size_t error_size);
 bool      rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_size);

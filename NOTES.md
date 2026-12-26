@@ -143,7 +143,7 @@ What a script needs before it's a tool:
 
 ## 2026-12-25: break, return, calls to an address, and --version
 
-- **`break` and `return`** are jumps. `return f(x)` is a tail call, so it takes no stack. Both can sit anywhere a value can (`if n == 0, do: return 5`, `x = y or return`).
+- **`break` and `return`** are jumps. `return f(x)` is a tail call, so it takes no stack. Both can sit anywhere a value can (`if n == 0 do: return 5`, `x = y or return`).
 - **Leaving `once` early** still marks it as done. The block rewrites its own jump at the end, so a `return` in the middle would have skipped that and run the block again. Now every way out does the rewrite first.
 - **`address.(arguments)`** is Elixir's syntax for calling a function value. The dot is needed because `g(x)` already means "the function named g". It's called like a C function, with nothing checked: any address with code works.
 - **An address stays with its version.** `code_address(:f)` is where that version's bytes are, and `alter` puts the new version somewhere else. `code_address(:f).(x)` looks it up each time and always runs the newest.

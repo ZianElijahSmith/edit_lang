@@ -11,10 +11,10 @@
 # so "if argument(1)" asks whether it was given.
 
 def number_or(text, default) do
-  if text, do: string_to_integer(text), else: default
+  if text do: string_to_integer(text) else: default
 end
 
-def smaller(a, b), do: if a < b, do: a, else: b
+def smaller(a, b) do: if a < b do: a else: b
 
 def stop(message) do
   print_string(message)
@@ -28,10 +28,10 @@ if not path do
 end
 
 size = file_size(path)
-if size < 0, do: stop(path <> ": " <> error_text(size))
+if size < 0 do: stop(path <> ": " <> error_text(size))
 
 offset = number_or(argument(1), 0)
-if offset < 0 or offset >= size, do: stop("#{offset} is outside the file (#{size} bytes)")
+if offset < 0 or offset >= size do: stop("#{offset} is outside the file (#{size} bytes)")
 
 bytes = read_file(path)
 hex_dump(bytes + offset, smaller(number_or(argument(2), 64), size - offset))

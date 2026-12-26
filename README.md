@@ -8,7 +8,7 @@ https://github.com/user-attachments/assets/53b1e1d1-398e-4c4d-9955-410dcc10752a
 
 
 
-**In Experimental phase**<br>
+**In Experimental phase, not stable**<br>
 Currently works on Linux x86-64 and ARM64 (tested on an Android phone in Termux)<br>
 
 Inspired by Mel Kaye, who wrote self-rewriting programs in raw hexadecimal on the LGP-30, **Edit_lang** is a self-rewriting programming language built around raw 64-bit machine words that can edit itself.
@@ -57,7 +57,7 @@ make                         # build ./edit_lang and sandbox/edit_sandbox
 make test                    # run both test suites
 ./edit_lang 01_words.edit    # run a file
 ./edit_lang tool.edit a b    # run a file with arguments: argument(0) is "a"
-./edit_lang                  # interactive JIT prompt (:help lists all commands)
+./edit_lang                  # interactive JIT prompt (:help shows how it works)
 ./edit_lang -e 'print(6 * 7)'
 ```
 
@@ -103,10 +103,10 @@ Nothing behind the scenes tries to guess what a word represents. If a program mi
 [LANGUAGE.txt](LANGUAGE.txt) is a short reference for the whole language: every operator, pattern and builtin, with what it gives back.
 
 ```elixir
-def add(x, y), do: x + y                 # one-line function
-def fact(0), do: 1                       # multi-clause matching in order
-def fact(n) when n > 0, do: n * fact(n - 1)
-def reverse(list), do: reverse(list, 0)  # reverse/1 and reverse/2 are separate functions
+def add(x, y) do: x + y                  # one-line function
+def fact(0) do: 1                        # multi-clause matching in order
+def fact(n) when n > 0 do: n * fact(n - 1)
+def reverse(list) do: reverse(list, 0)   # reverse/1 and reverse/2 are separate functions
 
 if x > 0 do ... else ... end
 case x do
@@ -267,9 +267,26 @@ melbox: the code wants to write 5 bytes to /dev/ttyUSB0: 68 65 6c 6c 6f
 
 "Always" and "never" remember the kind of call and the device or file, so `a` on a write lets every later write to that device through. Answers can come from a pipe too (`printf 'y\nn\n' | melbox run --ask ...`); when they run out, the answer is no.
 
+## The prompt
+
+`:help` shows how it works, `:help print` explains one function, and `:help text` lists a group of them.
+
+```
+edit> def add(x, y) do: x + y
+add(x, y) is defined
+edit> name = "Ada" <> "!"
+=> 94705781874736  "Ada!"
+edit> print
+error: line 1: undefined variable 'print' (print is a function: print(x))
+edit> alter add(x, y) do x - y end
+add is now version 2 (:revert add goes back)
+```
+
+A word doesn't know that it's a text. The prompt shows the text next to the number when Edit itself put a text at that address.
+
 ## Errors and crash recovery
 
-Runtime errors and CPU faults report the function name and source line without killing the REPL:
+Runtime errors and CPU faults report the function name and source line without killing the REPL. So does Ctrl+C: it stops the program, and the prompt goes on.
 
 ```
 edit: undefined function f/2, called from top level, line 2 (defined: f/1)
@@ -300,6 +317,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `05_self_rewrite.edit` | High-level `alter`/`unquote`, `@attributes` inside code, `once`, and `revert` |
 | `06_elf_header.edit` | Maps `/bin/ls` and reads its ELF header and section table by hand (`map_file`, `load_16`/`load_32`, `hex_dump`); compare with `readelf -h -S -W /bin/ls` |
 | `07_hex_tool.edit` | A command-line tool: arguments, a usage message, exit codes (`./edit_lang 07_hex_tool.edit edit_lang 0x10 32`) |
+| `08_memory_scan.edit` | Finds a text in another process's memory through `/proc/PID/maps` and `/proc/PID/mem` (`open`/`seek`/`read`), then reads it back (`./edit_lang 08_memory_scan.edit PID WORD`) |
 
 ## Project layout
 
@@ -312,26 +330,15 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/arm64.c`, `src/arm64.h` | The ARM64 emitter (the same functions as `codegen.c`) and its instruction encoders |
 | `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
-| `src/main.c` | CLI and interactive JIT REPL |
-| `tests/run_tests.sh` | Test suite (`make test` runs it and the sandbox's) |
+| `src/main.c` | The command line |
+| `src/prompt.c`, `src/prompt.h` | The interactive prompt: its commands, and what it shows |
+| `src/line_editor.c` | Typing at the prompt: arrow keys, earlier lines, pasted text |
+| `src/help.c` | The text behind `:help`, and the hints in error messages |
+| `tests/run_tests.sh`, `tests/prompt.py` | Test suite (`make test` runs it and the sandbox's); `prompt.py` types at a real terminal |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `LANGUAGE.txt` | A short language reference |
 | `NOTES.md` | Design notes, benchmarks, and open questions |
 | `LICENSE` | The GNU General Public License, version 2 |
-
-
-## Why not Rust?
-Why C genuinely fits edit_lang:
-
-1. The core of the project is exactly what Rust can't make safe. edit generates machine code into memory, marks it executable, jumps into it, and then patches those bytes while they run (patch_hex, alter, the W^X dual-mapping). Rust's safety comes from the compiler reasoning about memory, but it can't reason about code you're emitting at runtime. You'd wrap nearly all of codegen and the JIT in unsafe, which switches off the very guarantees Rust was made for. So for the heart of edit, Rust gives you little safety while still charging you its complexity.
-   
-2. melbox lives in syscall territory. seccomp BPF, Landlock, unshare namespaces, pidfd_getfd, SIGSYS handlers, reading an offspring's memory through /proc, path resolution the way the kernel does it, these APIs are defined in C. The man pages are C, the structs map one-to-one. In Rust this is the libc crate plus unsafe everywhere, or less-mature wrapper crates. C is the native language of the kernel interface the sandbox is built on. (C is also the lingua franca of computing).
-   
-3. It builds anywhere, with nothing. pkg install clang make on a stock Android phone and it compiles, that's the whole build_android.sh story. Cross-compiling to ARM64 was a one liner with a C cross-compiler. No cargo, no crate downloads, no network. For the "runs on the device itself" and offline goals, that matters.
-
-4. No dependencies, fully auditable. The README's "no dependencies" claim is real, and it's worth something for a security tool in particular. A sandbox you can read end-to-end, with zero third party code, is easier to trust than one sitting on a 150-crate dependency tree.
-
-5. It matches the spirit. The whole language is "the bytes are the numbers," raw 64-bit words, no tags, Mel inspired, minimal distance between source and metal. C is the honest choice there. Rust's abstractions would sit at odds with the thing the language is trying to show people. It also keeps you close to the machine you're learning (NASM, syscalls, ELF).
 
 ## License
 
