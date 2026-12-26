@@ -42,7 +42,8 @@ a list or map can be on lines of their own.
 Every value is one 64-bit word. Nothing marks what a word means: that's up to
 the code that uses it.
 
-  42  1_000  0xff  0b101     numbers (whole numbers only)
+  42  1_000  0xff  0b101     whole numbers
+  3.5  1_000.25  1.5e-3      decimals: numbers with a point (64-bit floats)
   true  false  nil           the words 1, 0 and 0
   "text"                     the address of the text's bytes, ending in a 0 byte
   :name                      an atom: one address for each name
@@ -52,8 +53,29 @@ the code that uses it.
     print("one and two is #{1 + 2}")    # an address, whatever it is this time
     print_string("1 + 2 is #{1 + 2}")   # 1 + 2 is 3
 
-In a string, #{...} puts in a value: a text or a binary as it is, and a number in
-decimal. It's an error for a list, a map or a func. The escapes are \n \t
+DECIMALS have their own operators, with a point behind them, and functions of their
+own to show and change them (section 9):
+
+    print_float(3.5 +. 4.2)             # 7.7
+    print(2.5 >. 2.0)                   # 1
+    count = 3
+    print_float(2.5 *. integer_to_float(count))     # 7.5
+    print_string("that's #{float_to_string(2.5, 2)}")   # that's 2.50
+
+- Nothing in the word says that it's a decimal. The processor has one instruction to
+  add whole numbers and another to add decimals, and + or +. picks it.
+- 1.5 + 2, 1.5 +. 2, print(1.5) and "#{1.5}" are errors, because the code itself shows
+  the mistake. With variables edit can't see it: x + 1 with a decimal in x gives a
+  strange number.
+- They have 15 to 17 digits, and 0.1 +. 0.2 is a tiny bit more than 0.3. Compare with
+  <. and >. and count money in cents.
+- Dividing by 0.0 is no error: it gives infinity, or nan for 0.0 /. 0.0. Every
+  comparison with nan is 0, and only !=. is 1.
+- The prompt shows what it can tell: 3.5 +. 1.0 gives 4.5, and for a variable
+  4616752568008179712  (as a decimal: 4.5).
+
+In a string, #{...} puts in a value: a text or a binary as it is, and a number as a
+whole number. It's an error for a list, a map or a func. The escapes are \n \t
 \r \e \" \\ \# and \xNN (a byte in hex, but not 00, which would end the string).
 
 A binary is new memory with the bytes you write between << and >>:
@@ -66,6 +88,7 @@ A binary is new memory with the bytes you write between << and >>:
   <<5>>                      one byte: the low 8 bits, so <<300>> is <<44>>
   <<x::16>>                  16 bits, the highest byte first. 1 to 64 bits
   <<x::32-little>>           the lowest byte first, as load_32 reads it
+  <<x::32-float>>            a decimal, in 32 or 64 bits; x::64-float-little and so on
   <<1::1, 0::7>>             parts of a byte; together they must fill whole bytes
   <<"text", name::binary>>   the bytes of a text or of another binary. A text you
                              write out needs no ::binary, a variable does
@@ -86,6 +109,7 @@ The same, on the left of =, takes a binary or a text apart:
 
   a  a::16  a::32-little     a number, as above
   a::16-signed               a number that can be below 0
+  a::32-float                a decimal in 32 or 64 bits, also with -little
   a::binary-size(n)          the next n bytes, as a new binary; n is a number, or a
                              name from further left (or one you have already)
   rest::binary               all the bytes that are left. It comes last
@@ -134,12 +158,12 @@ string_equal(a, b). Atoms can be compared with ==.
 
 From the tightest to the loosest. Those that share a row go left to right.
 
-  - not !              negative; not (gives 1 or 0). Before one value
-  * / %                times, divide, remainder
-  + - <>               plus, minus, join two strings into a new one
+  - not !   -.         negative; not (gives 1 or 0). Before one value
+  * / %     *. /.      times, divide, remainder
+  + - <>    +. -.      plus, minus, join two strings into a new one
   << >> >>>            shift left; right, keeping the sign; right, with zeros
-  < <= > >=            compare as signed numbers: 1 or 0
-  == !=                the same word or not: 1 or 0
+  < <= > >=            compare as signed numbers: 1 or 0. For decimals <. <=. >. >=.
+  == !=                the same word or not: 1 or 0. For decimals ==. !=.
   &                    and, bit by bit
   ^                    exclusive or, bit by bit
   |                    or, bit by bit
@@ -155,6 +179,8 @@ From the tightest to the loosest. Those that share a row go left to right.
     print(6 & 3 == 3)                   # 0
     print((6 & 3) == 2)                 # 1
 
+- The operators with a point take both sides as decimals (section 2). The others work
+  on whole numbers, and there's no % for decimals.
 - Division rounds toward 0. Dividing by 0 stops with an error.
 - Numbers wrap around at 64 bits. Shifts use the low 6 bits of the distance, so
   x << 64 is x.
@@ -308,7 +334,7 @@ too, after try do:.
 
 Patterns, for case and for a function's parameters:
 
-  5  -5  true  nil  :name    that word
+  5  -5  true  nil  :name    that word; 1.5 too
   "text"                     a string with that text (compared as text)
   <<a, b::16, "x">>          a text or binary with these parts (section 2)
   _                          anything
@@ -466,7 +492,8 @@ The program
                               starts from the folder of the file that's running
 
 Printing
-  print(x)                    a decimal number; gives x
+  print(x)                    a whole number; gives x
+  print_float(x)              a decimal, like 2.5; gives x
   print_hex(x)                the same in hex
   print_string(text)          text and a new line; gives its length
   write_string(text)          text without a new line; gives its length
@@ -495,11 +522,26 @@ Strings
   string_slice(text, start, length)
                               that part, as new text
   string_concat(a, b)         a <> b: both, as new text
-  integer_to_string(x)        new text, decimal
+  integer_to_string(x)        new text, in base 10
   hex_to_string(x)            new text, hex with 0x in front
   string_to_integer(text)     reads decimal, 0x hex, and octal after a 0; stops
                               at the first character that doesn't fit ("12ab" is
                               12, "ab" is 0)
+
+Decimals (section 2)
+  print_float(x)              shows it, with as many digits as it needs; gives x
+  float_to_string(x)          new text: "2.5"
+  float_to_string(x, digits)  with 0 to 20 digits behind the point: "2.50"
+  string_to_float(text)       the decimal at its start ("2.5 kg" is 2.5, "5" is 5.0,
+                              and "ab" is 0.0)
+  integer_to_float(x)         5 becomes 5.0
+  float_to_integer(x)         without what's behind the point: -3.99 becomes -3. An
+                              error if it doesn't fit in 64 bits
+  float_round(x)              nothing behind the point, and a half goes away from 0:
+                              2.5 becomes 3.0
+  float_round(x, digits)      with 0 to 20 digits behind it
+  float_sqrt(x)               the square root; nan for a number below 0
+  For sin, pow and the rest: library_function, with the line from C (EXTENDING.txt)
 
 Lists
   range(max)                  a list of the numbers from 0 to max - 1. Also
@@ -524,7 +566,7 @@ Lists
                               one value from all the items: the function gets the
                               value so far (start at first) and an item, and gives
                               the next value
-  list_join(list, separator)  one new text; numbers become decimal
+  list_join(list, separator)  one new text; whole numbers become text
 
 Maps
   map_length(map)             how many keys
@@ -609,10 +651,14 @@ C libraries (EXTENDING.txt explains them)
   library_open(path)          opens "libm.so.6" or "./mine.so"; "" is the C library.
                               Stops with an error if it can't, and so does the next
   library_function(library, name)
-                              the address of a function in it. address.(...) calls it
+                              the address of a function in it. address.(...) calls it.
+                              The name is "strlen", or the whole line from C, which
+                              a function with decimals needs:
+                              "double pow(double x, double y)"
   library_close(library)      closes it
   signed_32(x)                the low 32 bits as a number that can be below 0: for a C
-                              function that gives an int
+                              function that gives an int (not needed with the line
+                              from C)
 
 Changing code
   source(:f)                  its source, as new text

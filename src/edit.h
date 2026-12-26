@@ -77,13 +77,24 @@ typedef enum {
     OP_GE,        /* >= */
     OP_AND,       /* and / && */
     OP_OR,        /* or / || */
-    OP_NOT        /* not / ! */
+    OP_NOT,       /* not / ! */
+    OP_FLOAT_PLUS,    /* +. and the others with a point: the same words, taken as decimals (64-bit floats) */
+    OP_FLOAT_MINUS,   /* -. (also with one side: -.x) */
+    OP_FLOAT_STAR,
+    OP_FLOAT_SLASH,
+    OP_FLOAT_EQ,
+    OP_FLOAT_NEQ,
+    OP_FLOAT_LT,
+    OP_FLOAT_LE,
+    OP_FLOAT_GT,
+    OP_FLOAT_GE
 } OpKind;
 
 /* ---------- Syntax tree ---------- */
 
 typedef enum {
     EXPR_INT = 0,
+    EXPR_FLOAT,          /* 3.5: int_value holds the 64 bits of the decimal */
     EXPR_ATOM,
     EXPR_STRING,
     EXPR_VAR,
@@ -122,6 +133,7 @@ typedef struct Expr Expr;
 #define BYTES_BITS   0x00ff   /* x::12 */
 #define BYTES_LITTLE 0x0100   /* x::32-little: the lowest byte comes first */
 #define BYTES_BINARY 0x0200   /* x::binary: the bytes at this address, all of them */
+#define BYTES_FLOAT  0x1000   /* x::32-float: a decimal, in 32 or 64 bits */
 /* ... and, only where a binary is taken apart: */
 #define BYTES_SIGNED 0x0400   /* x::16-signed: the highest bit makes it negative */
 #define BYTES_SIZED  0x0800   /* x::binary-size(n): the next n bytes */
@@ -315,6 +327,13 @@ int     fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, 
 typedef void (*AssignVisitor)(void *context, const char *name);
 void    expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context);
 bool    expr_is_range(const Expr *expr);
+bool    expr_is_float(const Expr *expr);     /* surely a decimal, as far as the code itself shows: 1.5, a +. b, float_sqrt(x) */
+bool    expr_is_whole(const Expr *expr);     /* surely a whole number: 5, a + b, list_length(x) */
+char    number_kind(const char *builtin, int argument);   /* 'f' if it takes a decimal there, 'w' a whole number, 0: anything; -1 is what it gives */
+bool    op_is_float(OpKind op);              /* +. and the others with a point */
+double  float_of(int64_t word);              /* the decimal that a word holds, and the word that holds a decimal */
+int64_t word_of(double number);
+void    float_to_text(double number, char *buffer, size_t size);   /* as short as it can be and still read back the same: "0.1" */
 
 const char *op_symbol(OpKind op);
 char   *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn);
@@ -593,6 +612,24 @@ int64_t    rt_builtin_library_open(Runtime *rt, const char *path);
 int64_t    rt_builtin_library_function(Runtime *rt, int64_t library, const char *name);
 int64_t    rt_builtin_library_close(Runtime *rt, int64_t library);
 int64_t    rt_builtin_signed_32(int64_t value);
+
+/* The types in "double pow(double x, double y)". What fits in a word as it is, is a C_WORD: long, int64_t, every pointer.
+ * The small ones only matter for what a function gives: the rest of the register can be anything then. */
+typedef enum { C_WORD, C_DOUBLE, C_FLOAT, C_INT, C_UNSIGNED, C_SHORT, C_UNSIGNED_SHORT, C_SIGNED_CHAR, C_UNSIGNED_CHAR, C_VOID } CType;
+#define EDIT_C_STUB_SIZE 160
+size_t     codegen_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target);
+
+/* ---------- Decimals (decimals.c) ---------- */
+
+int64_t rt_builtin_print_float(int64_t number);
+int64_t rt_builtin_float_to_string(int64_t number);
+int64_t rt_builtin_float_to_string_digits(Runtime *rt, int64_t number, int64_t digits);
+int64_t rt_builtin_string_to_float(const char *text);
+int64_t rt_builtin_integer_to_float(int64_t number);
+int64_t rt_builtin_float_to_integer(Runtime *rt, int64_t number);
+int64_t rt_builtin_float_round(int64_t number);
+int64_t rt_builtin_float_round_digits(Runtime *rt, int64_t number, int64_t digits);
+int64_t rt_builtin_float_sqrt(int64_t number);
 
 /* ---------- Lists, maps, text, time and the system (library.c) ---------- */
 

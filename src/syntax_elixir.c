@@ -12,6 +12,7 @@ typedef enum {
     ETOKEN_EOF = 0,
     ETOKEN_NEWLINE,
     ETOKEN_INT,
+    ETOKEN_FLOAT,         /* 3.5: int_value holds its 64 bits */
     ETOKEN_IDENT,
     ETOKEN_ATOM,
     ETOKEN_STRING,
@@ -83,6 +84,16 @@ typedef enum {
     ETOKEN_LE,
     ETOKEN_GT,
     ETOKEN_GE,
+    ETOKEN_FLOAT_PLUS,    /* +. and the others for decimals */
+    ETOKEN_FLOAT_MINUS,
+    ETOKEN_FLOAT_STAR,
+    ETOKEN_FLOAT_SLASH,
+    ETOKEN_FLOAT_EQ,
+    ETOKEN_FLOAT_NEQ,
+    ETOKEN_FLOAT_LT,
+    ETOKEN_FLOAT_LE,
+    ETOKEN_FLOAT_GT,
+    ETOKEN_FLOAT_GE,
     ETOKEN_BANG
 } ExTokenKind;
 
@@ -199,7 +210,12 @@ static void unexpected_character(const char *source, size_t index, int line, int
     }
     else if (first == '{') hint = " (a list is [1, 2] and a map is %{\"a\" => 1}; 03_tuples_by_hand.edit makes tuples from memory)";
     else if (first == '\'') hint = " (a text goes in double quotes)";
-    else if (first == '.' && index > 0 && isdigit((unsigned char)source[index - 1]) && isdigit((unsigned char)source[index + 1])) hint = " (every number is a whole number)";
+    else if (first == '.') {
+        bool before = index > 0 && isdigit((unsigned char)source[index - 1]), after = isdigit((unsigned char)source[index + 1]);
+        if (before && after) hint = " (a number has only one point)";
+        else if (before) hint = " (a decimal needs a digit after its point: 5.0)";
+        else if (after) hint = " (a decimal needs a digit before its point: 0.5)";
+    }
     snprintf(error, error_size, "line %d:%d: unexpected character '%s'%s", line, column, shown, hint);
 }
 
@@ -207,7 +223,7 @@ static void unexpected_character(const char *source, size_t index, int line, int
 static bool eends_value(const ExTokenList *tokens) {
     if (tokens->count == 0) return false;
     switch (tokens->items[tokens->count - 1].kind) {
-        case ETOKEN_INT: case ETOKEN_ATOM: case ETOKEN_STRING: case ETOKEN_INTERP: case ETOKEN_IDENT: case ETOKEN_TRUE:
+        case ETOKEN_INT: case ETOKEN_FLOAT: case ETOKEN_ATOM: case ETOKEN_STRING: case ETOKEN_INTERP: case ETOKEN_IDENT: case ETOKEN_TRUE:
         case ETOKEN_FALSE: case ETOKEN_NIL: case ETOKEN_RPAREN: case ETOKEN_BYTES_CLOSE: case ETOKEN_END:
         case ETOKEN_LIST_CLOSE: case ETOKEN_MAP_CLOSE: return true;
         default: return false;
@@ -269,6 +285,43 @@ static bool after_func(const ExTokenList *tokens) {
     return false;
 }
 
+/* How long the 1_000.25 or 1.5e-3 is that starts here */
+static size_t float_length(const char *source) {
+    size_t length = strspn(source, "0123456789_") + 1;
+    length += strspn(source + length, "0123456789_");
+    if (source[length] == 'e' || source[length] == 'E') {
+        size_t sign = source[length + 1] == '-' || source[length + 1] == '+';
+        size_t digits = strspn(source + length + 1 + sign, "0123456789");
+        if (digits > 0) length += 1 + sign + digits;
+    }
+    return length;
+}
+
+static bool read_float(const char *source, size_t length, int64_t *bits) {
+    char *digits = copy_string_part(source, length);
+    size_t kept = 0;
+    for (size_t i = 0; i < length; i++) if (digits[i] != '_') digits[kept++] = digits[i];
+    digits[kept] = '\0';
+    double number = strtod(digits, NULL);
+    free(digits);
+    *bits = word_of(number);
+    return number - number == 0;   /* not infinity */
+}
+
+/* +. -. *. /. ==. !=. <. <=. >. >=.: how long the one that starts here is, or 0 */
+static size_t float_operator(const char *source, ExTokenKind *kind) {
+    static const struct { const char *text; ExTokenKind kind; } OPERATORS[] = {
+        { "+.", ETOKEN_FLOAT_PLUS }, { "-.", ETOKEN_FLOAT_MINUS }, { "*.", ETOKEN_FLOAT_STAR }, { "/.", ETOKEN_FLOAT_SLASH },
+        { "==.", ETOKEN_FLOAT_EQ }, { "!=.", ETOKEN_FLOAT_NEQ }, { "<=.", ETOKEN_FLOAT_LE }, { ">=.", ETOKEN_FLOAT_GE },
+        { "<.", ETOKEN_FLOAT_LT }, { ">.", ETOKEN_FLOAT_GT },
+    };
+    for (size_t i = 0; i < sizeof(OPERATORS) / sizeof(OPERATORS[0]); i++) {
+        size_t length = strlen(OPERATORS[i].text);
+        if (strncmp(source, OPERATORS[i].text, length) == 0) { *kind = OPERATORS[i].kind; return length; }
+    }
+    return 0;
+}
+
 static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out, char *error, size_t error_size) {
     memset(out, 0, sizeof(*out));
     int line = first_line;
@@ -290,6 +343,18 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
         }
         if (isdigit((unsigned char)ch)) {
             int start_column = column;
+            size_t digits = strspn(source + index, "0123456789_");
+            if (source[index + digits] == '.' && isdigit((unsigned char)source[index + digits + 1])) {
+                int64_t bits;
+                digits = float_length(source + index);
+                if (!read_float(source + index, digits, &bits)) {
+                    snprintf(error, error_size, "line %d:%d: this number is too big for a decimal (the biggest is about 1.8e308)", line, start_column);
+                    etoken_free(out); return false;
+                }
+                etoken_push(out, (ExToken){ .kind = ETOKEN_FLOAT, .int_value = bits, .line = line, .column = start_column });
+                index += digits; column += (int)digits;
+                continue;
+            }
             uint64_t value = 0;
             int base = 10;
             if (ch == '0' && (source[index + 1] == 'x' || source[index + 1] == 'X')) { base = 16; index += 2; column += 2; }
@@ -431,6 +496,13 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
         }
         int start_column = column;
         char next = source[index + 1];
+        ExTokenKind with_point;
+        size_t operator_length = float_operator(source + index, &with_point);
+        if (operator_length > 0) {
+            etoken_push(out, (ExToken){ .kind = with_point, .line = line, .column = start_column });
+            index += operator_length; column += (int)operator_length;
+            continue;
+        }
         if (ch == '.' && next == '(') { etoken_push(out, (ExToken){ .kind = ETOKEN_DOT,    .line = line, .column = start_column }); index += 1; column += 1; continue; }
         if (ch == '=' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_PAIR,   .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '%' && next == '{') { etoken_push(out, (ExToken){ .kind = ETOKEN_MAP_OPEN, .line = line, .column = start_column }); index += 2; column += 2; continue; }
@@ -512,12 +584,12 @@ static void eskip_line_end(ExParser *p) {
     if (epeek(p)->kind == ETOKEN_EOF) p->pos = start;   /* nothing comes: that's an error on the operator's own line */
 }
 static bool ejoins_lines(ExTokenKind before);
-static void efail(ExParser *p, const char *msg) {
+static void efail_at(ExParser *p, const ExToken *t, const char *msg) {
     if (p->failed) return;
-    const ExToken *t = epeek(p);
     snprintf(p->error, p->error_size, "line %d:%d: %s", t->line, t->column, msg);
     p->failed = true;
 }
+static void efail(ExParser *p, const char *msg) { efail_at(p, epeek(p), msg); }
 /* __file__ and the others get their value from edit. Fails, at the name, if this would give it another meaning. */
 static bool ename_is_free(ExParser *p) {
     const ExToken *t = epeek(p);
@@ -538,6 +610,8 @@ static void efail_expression(ExParser *p) {
         [ETOKEN_BYTES_CLOSE] = ">>", [ETOKEN_FORMAT] = "::", [ETOKEN_LIST_CLOSE] = "]", [ETOKEN_MAP_CLOSE] = "}", [ETOKEN_PAIR] = "=>",
         [ETOKEN_RESCUE] = "rescue", [ETOKEN_RESCUE_KW] = "rescue:",
         [ETOKEN_EQ] = "==", [ETOKEN_NEQ] = "!=", [ETOKEN_LT] = "<", [ETOKEN_LE] = "<=", [ETOKEN_GT] = ">", [ETOKEN_GE] = ">=",
+        [ETOKEN_FLOAT_PLUS] = "+.", [ETOKEN_FLOAT_STAR] = "*.", [ETOKEN_FLOAT_SLASH] = "/.", [ETOKEN_FLOAT_EQ] = "==.", [ETOKEN_FLOAT_NEQ] = "!=.",
+        [ETOKEN_FLOAT_LT] = "<.", [ETOKEN_FLOAT_LE] = "<=.", [ETOKEN_FLOAT_GT] = ">.", [ETOKEN_FLOAT_GE] = ">=.",
     };
     ExTokenKind kind = epeek(p)->kind;
     char message[80];
@@ -573,7 +647,7 @@ static void efail_newline(ExParser *p, const char *expected) {
         efail(p, ":: gives a value its size inside a binary, like <<x::16>>");
         return;
     }
-    bool value = kind == ETOKEN_INT || kind == ETOKEN_IDENT || kind == ETOKEN_ATOM || kind == ETOKEN_STRING || kind == ETOKEN_INTERP || kind == ETOKEN_AT;
+    bool value = kind == ETOKEN_INT || kind == ETOKEN_FLOAT || kind == ETOKEN_IDENT || kind == ETOKEN_ATOM || kind == ETOKEN_STRING || kind == ETOKEN_INTERP || kind == ETOKEN_AT;
     char message[160 + EDIT_MAX_NAME];
     if (before && before->kind == ETOKEN_IDENT && strcmp(before->text, "fn") == 0) snprintf(message, sizeof(message), "%s (a function without a name is func x -> x * 2 end)", expected);
     else if (value && before && before->kind == ETOKEN_IDENT) snprintf(message, sizeof(message), "%s (a call needs parentheses: %s(...))", expected, before->text);
@@ -665,6 +739,13 @@ static Expr *eparse_bytes_pattern(ExParser *p);
 static Expr *eparse_pattern(ExParser *p) {
     const ExToken *t = epeek(p);
     if (t->kind == ETOKEN_BYTES_OPEN) return eparse_bytes_pattern(p);
+    if (t->kind == ETOKEN_FLOAT || (t->kind == ETOKEN_MINUS && epeek_at(p, 1)->kind == ETOKEN_FLOAT)) {
+        const ExToken *number = eadvance(p);
+        if (number->kind == ETOKEN_MINUS) number = eadvance(p);
+        Expr *e = expr_new(EXPR_FLOAT, t->line);
+        e->as.int_value = t->kind == ETOKEN_MINUS ? word_of(-float_of(number->int_value)) : number->int_value;
+        return e;
+    }
     if (t->kind == ETOKEN_INT) {
         eadvance(p);
         Expr *e = expr_new(EXPR_INT, t->line);
@@ -747,6 +828,7 @@ static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
                 p->failed = true; return NULL;
             }
             etoken_free(&sub_tokens);
+            if (expr_is_float(inner)) efail(p, "a decimal in a text needs float_to_string: \"#{float_to_string(1.5)}\"");
             height = etaller(height, sub.height);
             expr_list_push(&join->as.collection.items, inner);
             continue;
@@ -785,13 +867,14 @@ static bool eparse_arguments(ExParser *p, ExprList *arguments) {
  * size: NULL where a binary is made. Where one is taken apart, x::16-signed and x::binary-size(n) can be there too. */
 static uint16_t eparse_format(ExParser *p, Expr **size) {
     int bits = 0;
-    bool little = false, big = false, binary = false, is_signed = false;
+    bool little = false, big = false, binary = false, is_signed = false, is_float = false;
     for (;;) {
         const ExToken *t = epeek(p);
         if (t->kind == ETOKEN_INT && bits == 0 && t->int_value >= 1 && t->int_value <= 64) bits = (int)t->int_value;
         else if (t->kind == ETOKEN_IDENT && strcmp(t->text, "little") == 0) little = true;
         else if (t->kind == ETOKEN_IDENT && strcmp(t->text, "big") == 0) big = true;
         else if (t->kind == ETOKEN_IDENT && strcmp(t->text, "binary") == 0) binary = true;
+        else if (t->kind == ETOKEN_IDENT && strcmp(t->text, "float") == 0) is_float = true;
         else if (t->kind == ETOKEN_IDENT && (strcmp(t->text, "signed") == 0 || strcmp(t->text, "size") == 0)) {
             if (!size) { efail(p, "signed and size(...) are for taking a binary apart: <<x::16-signed, y::binary-size(4)>> = z"); return 0; }
             if (strcmp(t->text, "signed") == 0) is_signed = true;
@@ -808,13 +891,13 @@ static uint16_t eparse_format(ExParser *p, Expr **size) {
                 eadvance(p);
             }
         }
-        else { efail(p, "after :: comes a number of bits from 1 to 64, little, big or binary, like x::16 or x::32-little"); return 0; }
+        else { efail(p, "after :: comes a number of bits from 1 to 64, little, big, float or binary, like x::16 or x::32-little"); return 0; }
         eadvance(p);
         if (epeek(p)->kind != ETOKEN_MINUS) break;
         eadvance(p);
     }
     if (binary) {
-        if (bits || little || big || is_signed) {
+        if (bits || little || big || is_signed || is_float) {
             efail(p, size ? "::binary is a number of whole bytes: size(4) says how many, like x::binary-size(4)" : "::binary puts in all the bytes, so it takes no size");
             return 0;
         }
@@ -822,9 +905,13 @@ static uint16_t eparse_format(ExParser *p, Expr **size) {
     }
     if (size && *size) { efail(p, "size(...) counts the bytes of a ::binary, like x::binary-size(4); a number is x::32"); return 0; }
     if (little && big) { efail(p, "little and big are opposites: use one of them"); return 0; }
-    if (bits == 0) bits = 8;
+    if (is_float && (is_signed || (bits != 0 && bits != 32 && bits != 64))) {
+        efail(p, is_signed ? "a float can always be below 0, so leave out the signed" : "a float has 32 or 64 bits: x::32-float, x::64-float");
+        return 0;
+    }
+    if (bits == 0) bits = is_float ? 64 : 8;
     if (little && bits % 8 != 0) { efail(p, "little turns whole bytes around, so the bits have to be 8, 16, 24, ... 64"); return 0; }
-    return (uint16_t)(bits | (little ? BYTES_LITTLE : 0) | (is_signed ? BYTES_SIGNED : 0));
+    return (uint16_t)(bits | (little ? BYTES_LITTLE : 0) | (is_signed ? BYTES_SIGNED : 0) | (is_float ? BYTES_FLOAT : 0));
 }
 
 /* <<magic::32, 2, "text", size::16, name::binary-size(size), rest::binary>>, where a binary is taken apart */
@@ -836,6 +923,7 @@ static Expr *eparse_bytes_pattern(ExParser *p) {
     while (!p->failed && epeek(p)->kind != ETOKEN_BYTES_CLOSE) {
         const ExToken *t = epeek(p);
         ExTokenKind kind = t->kind == ETOKEN_MINUS ? epeek_at(p, 1)->kind : t->kind;
+        if (kind == ETOKEN_FLOAT) { efail(p, "a decimal can't be a part that has to be there: give the part a name (<<x::32-float>>), and compare it with ==."); break; }
         if ((kind != ETOKEN_IDENT && kind != ETOKEN_INT && kind != ETOKEN_STRING) || (t->kind == ETOKEN_MINUS && kind != ETOKEN_INT)) {
             efail(p, "here goes a name for this part, or a number or text that has to be there, like <<1, size::16, rest::binary>>");
             break;
@@ -857,6 +945,7 @@ static Expr *eparse_bytes_pattern(ExParser *p) {
         if (kind == ETOKEN_INT) {
             int width = format & BYTES_BITS;
             if (format & BYTES_BINARY) { efail(p, "a number that has to be there takes a size in bits, like 5::16"); break; }
+            if (format & BYTES_FLOAT) { efail(p, "a decimal can't be a part that has to be there: give the part a name (<<x::32-float>>), and compare it with ==."); break; }
             if (width < 64 && (item->as.int_value >= (int64_t)1 << width || item->as.int_value < -((int64_t)1 << (width - 1)))) {
                 snprintf(message, sizeof(message), "%lld doesn't fit in %d bits, so it can never be there", (long long)item->as.int_value, width);
                 efail(p, message);
@@ -942,6 +1031,8 @@ static Expr *eparse_bytes(ExParser *p) {
         if (p->failed) break;
         uint16_t format = expr_is_text(item) ? BYTES_BINARY : 8;
         if (epeek(p)->kind == ETOKEN_FORMAT) { eadvance(p); format = eparse_format(p, NULL); }
+        if (!p->failed && (format & BYTES_FLOAT) && expr_is_whole(item)) efail(p, "::float writes a decimal, and this is a whole number: write 2.0, or integer_to_float(x)");
+        if (!p->failed && !(format & BYTES_FLOAT) && (format & BYTES_BITS) != 64 && expr_is_float(item)) efail(p, "a decimal needs ::64-float or ::32-float after it, like <<1.5::64-float>>");
         expr_bytes_push(bytes, item, format, NULL);
         if (p->failed) break;
         if ((format & BYTES_BINARY) && bits != 0) {
@@ -1022,8 +1113,55 @@ static Expr *eparse_try(ExParser *p) {
     return e;
 }
 
+/* print(1.5) and float_sqrt(2) would quietly give a strange number */
+static void echeck_call(ExParser *p, const ExToken *at, const Expr *call) {
+    const char *name = call->as.call.callee;
+    char message[200];
+    for (size_t i = 0; i < call->as.call.args.count && i < 2; i++) {
+        const Expr *argument = call->as.call.args.items[i];
+        char takes = number_kind(name, (int)i);
+        if (takes == 'w' && expr_is_float(argument)) {
+            bool print = strcmp(name, "print") == 0, text = strcmp(name, "integer_to_string") == 0;
+            snprintf(message, sizeof(message), print || text ? "%s is for whole numbers: use %s for a decimal" : "%s takes a whole number here, and this is a decimal",
+                     name, print ? "print_float" : "float_to_string");
+        } else if (takes == 'f' && argument->kind == EXPR_INT) {
+            snprintf(message, sizeof(message), "%s takes a decimal, and %lld is a whole number: write %lld.0", name, (long long)argument->as.int_value, (long long)argument->as.int_value);
+        } else if (takes == 'f' && expr_is_whole(argument)) {
+            snprintf(message, sizeof(message), "%s takes a decimal, and this is a whole number: integer_to_float(...) makes a decimal of it", name);
+        } else continue;
+        efail_at(p, at, message);
+        return;
+    }
+}
+
+/* 1.5 + 2 and 1.5 +. 2: the instruction decides what a word is, and here it's the wrong one for one of them */
+static void echeck_operator(ExParser *p, const ExToken *at, const Expr *e) {
+    OpKind op = e->as.binary.op;
+    const Expr *left = e->as.binary.left, *right = e->as.binary.right;
+    char message[200];
+    if (op_is_float(op)) {
+        const Expr *whole = expr_is_whole(left) ? left : expr_is_whole(right) ? right : NULL;
+        if (!whole) return;
+        long long number = whole->kind == EXPR_INT ? (long long)whole->as.int_value : 0;
+        if (whole->kind == EXPR_INT) snprintf(message, sizeof(message), "%s is for decimals, and %lld is a whole number: write %lld.0", op_symbol(op), number, number);
+        else snprintf(message, sizeof(message), "%s is for decimals, and one side is a whole number: integer_to_float(...) makes a decimal of it", op_symbol(op));
+    } else {
+        bool for_numbers = (op >= OP_PLUS && op <= OP_PERCENT) || (op >= OP_EQ && op <= OP_GE);   /* the bits of a decimal are fine: x >> 52 */
+        if (!for_numbers || (!expr_is_float(left) && !expr_is_float(right))) return;
+        if (op == OP_PERCENT) snprintf(message, sizeof(message), "%% is for whole numbers, and one side is a decimal");
+        else snprintf(message, sizeof(message), "%s is for whole numbers, and one side is a decimal: use %s.", op_symbol(op), op_symbol(op));
+    }
+    efail_at(p, at, message);
+}
+
 static Expr *eparse_primary_inner(ExParser *p) {
     const ExToken *t = epeek(p);
+    if (t->kind == ETOKEN_FLOAT) {
+        eadvance(p);
+        Expr *e = expr_new(EXPR_FLOAT, t->line);
+        e->as.int_value = t->int_value;
+        return e;
+    }
     if (t->kind == ETOKEN_INT) {
         eadvance(p);
         Expr *e = expr_new(EXPR_INT, t->line);
@@ -1269,7 +1407,8 @@ static Expr *eparse_primary_inner(ExParser *p) {
         if (epeek(p)->kind == ETOKEN_LPAREN) {
             Expr *call = expr_new(EXPR_CALL, t->line);
             call->as.call.callee = name;
-            if (!eparse_arguments(p, &call->as.call.args)) { expr_free(call); return NULL; }
+            if (eparse_arguments(p, &call->as.call.args)) echeck_call(p, t, call);
+            if (p->failed) { expr_free(call); return NULL; }
             return call;
         }
         Expr *var = expr_new(EXPR_VAR, t->line);
@@ -1310,19 +1449,33 @@ static OpKind etoken_to_op(ExTokenKind kind) {
         case ETOKEN_LT:   return OP_LT;   case ETOKEN_LE:    return OP_LE;
         case ETOKEN_GT:   return OP_GT;   case ETOKEN_GE:    return OP_GE;
         case ETOKEN_AND:  return OP_AND;  case ETOKEN_OR:    return OP_OR;
+        case ETOKEN_FLOAT_PLUS: return OP_FLOAT_PLUS; case ETOKEN_FLOAT_MINUS: return OP_FLOAT_MINUS;
+        case ETOKEN_FLOAT_STAR: return OP_FLOAT_STAR; case ETOKEN_FLOAT_SLASH: return OP_FLOAT_SLASH;
+        case ETOKEN_FLOAT_EQ:   return OP_FLOAT_EQ;   case ETOKEN_FLOAT_NEQ:   return OP_FLOAT_NEQ;
+        case ETOKEN_FLOAT_LT:   return OP_FLOAT_LT;   case ETOKEN_FLOAT_LE:    return OP_FLOAT_LE;
+        case ETOKEN_FLOAT_GT:   return OP_FLOAT_GT;   case ETOKEN_FLOAT_GE:    return OP_FLOAT_GE;
         default:        return OP_NONE;
     }
 }
 
 static Expr *eparse_unary(ExParser *p) {
-    if (epeek(p)->kind == ETOKEN_MINUS || epeek(p)->kind == ETOKEN_NOT || epeek(p)->kind == ETOKEN_BANG) {
+    if (epeek(p)->kind == ETOKEN_MINUS || epeek(p)->kind == ETOKEN_FLOAT_MINUS || epeek(p)->kind == ETOKEN_NOT || epeek(p)->kind == ETOKEN_BANG) {
         const ExToken *t = eadvance(p);
         eskip_line_end(p);
         Expr *op = eenter(p) ? eparse_unary(p) : NULL;
         eleave(p);
         if (p->failed) { expr_free(op); return NULL; }
+        if (op->kind == EXPR_FLOAT && (t->kind == ETOKEN_MINUS || t->kind == ETOKEN_FLOAT_MINUS)) {   /* -1.5 is one number */
+            op->as.int_value = word_of(-float_of(op->as.int_value));
+            return op;
+        }
+        if (t->kind == ETOKEN_MINUS && expr_is_float(op)) efail_at(p, t, "- is for whole numbers, and this is a decimal: use -.");
+        if (t->kind == ETOKEN_FLOAT_MINUS && expr_is_whole(op)) {
+            efail_at(p, t, op->kind == EXPR_INT ? "a decimal needs a digit before its point: -0.5" : "-. is for decimals, and this is a whole number: use -");
+        }
+        if (p->failed) { expr_free(op); return NULL; }
         Expr *e = expr_new(EXPR_UNARY, t->line);
-        e->as.unary.op = (t->kind == ETOKEN_MINUS) ? OP_MINUS : OP_NOT;
+        e->as.unary.op = t->kind == ETOKEN_MINUS ? OP_MINUS : t->kind == ETOKEN_FLOAT_MINUS ? OP_FLOAT_MINUS : OP_NOT;
         e->as.unary.operand = op;
         p->height++;
         return e;
@@ -1338,11 +1491,12 @@ static int eprecedence(ExTokenKind kind) {
         case ETOKEN_BAR:   return 3;
         case ETOKEN_CARET: return 4;
         case ETOKEN_AMP:   return 5;
-        case ETOKEN_EQ: case ETOKEN_NEQ: return 6;
-        case ETOKEN_LT: case ETOKEN_LE: case ETOKEN_GT: case ETOKEN_GE: return 7;
+        case ETOKEN_EQ: case ETOKEN_NEQ: case ETOKEN_FLOAT_EQ: case ETOKEN_FLOAT_NEQ: return 6;
+        case ETOKEN_LT: case ETOKEN_LE: case ETOKEN_GT: case ETOKEN_GE:
+        case ETOKEN_FLOAT_LT: case ETOKEN_FLOAT_LE: case ETOKEN_FLOAT_GT: case ETOKEN_FLOAT_GE: return 7;
         case ETOKEN_SHL: case ETOKEN_SHR: case ETOKEN_USHR: return 8;
-        case ETOKEN_PLUS: case ETOKEN_MINUS: case ETOKEN_CONCAT: return 9;
-        case ETOKEN_STAR: case ETOKEN_SLASH: case ETOKEN_PERCENT: return 10;
+        case ETOKEN_PLUS: case ETOKEN_MINUS: case ETOKEN_CONCAT: case ETOKEN_FLOAT_PLUS: case ETOKEN_FLOAT_MINUS: return 9;
+        case ETOKEN_STAR: case ETOKEN_SLASH: case ETOKEN_PERCENT: case ETOKEN_FLOAT_STAR: case ETOKEN_FLOAT_SLASH: return 10;
         default: return 0;
     }
 }
@@ -1369,6 +1523,7 @@ static Expr *eparse_binary(ExParser *p, int lowest) {
         b->as.binary.left = l;
         b->as.binary.right = r;
         l = b;
+        echeck_operator(p, op, b);
     }
     if (p->failed) { expr_free(l); return NULL; }
     return l;
@@ -1378,7 +1533,8 @@ static Expr *eparse_pipe(ExParser *p) {
     Expr *l = eparse_binary(p, 1);
     while (!p->failed && epeek(p)->kind == ETOKEN_PIPE) {
         if (p->height >= EDIT_MAX_NESTING) { efail_nesting(p); expr_free(l); return NULL; }
-        eadvance(p); eskip_nl(p);
+        const ExToken *pipe = eadvance(p);
+        eskip_nl(p);
         Expr *r = eparse_primary(p);
         if (p->failed) { expr_free(l); return NULL; }
         if (r->kind == EXPR_CALL) { expr_list_prepend(&r->as.call.args, l); l = r; }
@@ -1389,6 +1545,8 @@ static Expr *eparse_pipe(ExParser *p) {
             expr_list_push(&c->as.call.args, l);
             expr_free(r); l = c;
         } else { expr_free(l); expr_free(r); efail(p, "right side of '|>' must be a call"); return NULL; }
+        if (l->kind == EXPR_CALL) echeck_call(p, pipe, l);
+        if (p->failed) { expr_free(l); return NULL; }
         p->height++;
     }
     return l;
@@ -1613,6 +1771,14 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
     if (!e) return;
     switch (e->kind) {
         case EXPR_INT:    fprintf(out, "%lld", (long long)e->as.int_value); break;
+        case EXPR_FLOAT: {
+            double number = float_of(e->as.int_value);
+            char text[40];
+            float_to_text(number, text, sizeof(text));
+            if (number - number == 0) fputs(text, out);
+            else fputs(number != number ? "(0.0 /. 0.0)" : number > 0 ? "(1.0 /. 0.0)" : "(-1.0 /. 0.0)", out);   /* these can't be written as numbers */
+            break;
+        }
         case EXPR_ATOM:   fprintf(out, ":%s", e->as.string_value); break;
         case EXPR_STRING:
             fputc('"', out); eprint_text(out, e->as.string_value); fputc('"', out);
@@ -1639,7 +1805,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             fputs("return", out);
             if (e->as.return_expr.value) { fputc(' ', out); eprint_expr(out, e->as.return_expr.value, indent); }
             break;
-        case EXPR_UNARY:    fputs(e->as.unary.op == OP_NOT ? "not " : "-", out); eprint_operand(out, e->as.unary.operand, indent); break;
+        case EXPR_UNARY:    fputs(e->as.unary.op == OP_NOT ? "not " : e->as.unary.op == OP_FLOAT_MINUS ? "-." : "-", out); eprint_operand(out, e->as.unary.operand, indent); break;
         case EXPR_BINARY:
             fputc('(', out); eprint_operand(out, e->as.binary.left, indent);
             fprintf(out, " %s ", op_symbol(e->as.binary.op));
@@ -1672,7 +1838,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
                     if (format & BYTES_SIZED) { fputs("-size(", out); eprint_expr(out, e->as.bytes.sizes[i], indent); fputc(')', out); }
                 }
                 else if (format != 8 || expr_is_text(item)) {
-                    fprintf(out, "::%d%s%s", format & BYTES_BITS, format & BYTES_LITTLE ? "-little" : "", format & BYTES_SIGNED ? "-signed" : "");
+                    fprintf(out, "::%d%s%s%s", format & BYTES_BITS, format & BYTES_LITTLE ? "-little" : "", format & BYTES_SIGNED ? "-signed" : "", format & BYTES_FLOAT ? "-float" : "");
                 }
             }
             fputs(">>", out);

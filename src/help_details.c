@@ -347,8 +347,9 @@ const HelpDetail HELP_DETAILS[] = {
       "= bake once" },
     { "# #{ comment",
       "In code, # starts a comment: everything up to the end of the line is for people, and edit skips it.\n"
-      "In a text, #{...} puts in the value of what's between the braces: a number as decimal, and a text "
-      "as it is. It can be any expression. For a list or a map, use list_join. \\# is a plain #.",
+      "In a text, #{...} puts in the value of what's between the braces: a whole number, and a text "
+      "as it is. It can be any expression. For a list or a map, use list_join, and for a number with a point "
+      "float_to_string. \\# is a plain #.",
       "# this line does nothing\n"
       "name = \"Ada\"\n"
       "print_string(\"#{name} is #{6 * 6}\")  # Ada is 36\n"
@@ -365,8 +366,8 @@ const HelpDetail HELP_DETAILS[] = {
       "# string_concat list_join" },
     { "+ - * / %",
       "Whole numbers of 64 bits. / leaves out what's behind the point, always toward 0, and % is what's "
-      "left over. Dividing by 0 is an error. There are no numbers with a point: count in the smaller unit "
-      "instead, like cents.\n"
+      "left over. Dividing by 0 is an error. For numbers with a point there's +. and the others: see :help "
+      "+.\n"
       "A result that's too big wraps around, as in the processor. * / % come before + and -, and "
       "parentheses come before everything.\n"
       "A line that ends in an operator goes on in the next one.",
@@ -375,7 +376,27 @@ const HelpDetail HELP_DETAILS[] = {
       "print(-7 / 2)                       # -3\n"
       "print(2 + 3 * 4)                    # 14\n"
       "print(9223372036854775807 + 1)      # -9223372036854775808\n",
-      "bits & >>>" },
+      "+. bits & >>>" },
+    { "+. -. *. /. <. <=. >. >=. ==. !=. float decimal",
+      "The operators for decimals: numbers with a point, like 3.5 and 1.5e-3 (that's 0.0015). They do the same "
+      "as + and the others, and the point says that both sides are decimals.\n"
+      "In edit, nothing marks what a word is. 3.5 and 4615063718147915776 are the same 64 bits. The processor "
+      "doesn't know it either: it has one instruction to add whole numbers and another for decimals, and by "
+      "writing + or +. you pick one. If you mix them up where edit can see it, like 1.5 + 2, it's an error. "
+      "With variables it can't see it, and you get a strange number. So don't put whole numbers and decimals "
+      "together: integer_to_float(n) makes a decimal of n.\n"
+      "print, print_value and #{...} show whole numbers: use print_float and float_to_string. -.x is minus x.\n"
+      "Decimals have 15 to 17 digits and are often a tiny bit off: 0.1 +. 0.2 isn't exactly 0.3. So ask "
+      "whether two are close, and not whether they're ==. to each other, and count money in cents. Dividing by "
+      "0.0 is no error. It gives infinity, or nan (\"not a number\") for 0.0 /. 0.0.",
+      "print_float(3.5 +. 4.2)             # 7.7\n"
+      "price = 2.5\n"
+      "count = 3\n"
+      "print_float(price *. integer_to_float(count))  # 7.5\n"
+      "print(price >. 2.0)                 # 1\n"
+      "print_float(0.1 +. 0.2)             # 0.30000000000000004\n"
+      "print_string(\"it costs #{float_to_string(price, 2)}\")  # it costs 2.50\n",
+      "print_float float_to_string integer_to_float float_round <<" },
     { "& | ^",
       "They work on the bits of two numbers, one place at a time: & gives 1 where both have a 1, | where "
       "at least one has, and ^ where exactly one has.\n"
@@ -420,8 +441,8 @@ const HelpDetail HELP_DETAILS[] = {
       "== and list_sort" },
     { "<< >> :: binary little big",
       "<<...>> makes a binary: new memory with exactly these bytes. A plain number is one byte. x::16 "
-      "takes 16 bits, with the highest byte first (big), and x::16-little has the lowest byte first. A "
-      "text puts in its letters, and name::binary the bytes of a text or binary in a variable.\n"
+      "takes 16 bits, with the highest byte first (big), and x::16-little has the lowest byte first. "
+      "x::32-float and x::64-float write a decimal, as sensors, sound and pictures often have them. A text puts in its letters, and name::binary the bytes of a text or binary in a variable.\n"
       "Unlike a text, a binary can hold 0 bytes, because edit remembers its length. The functions for "
       "texts work on it too. free gives it back.\n"
       "On the left of =, in a case and in the parameters of a function, the same signs take a binary "
@@ -439,7 +460,7 @@ const HelpDetail HELP_DETAILS[] = {
       "free(x)\n",
       "signed string_byte bytes_at load_16 >>>" },
     { "signed size",
-      "Two words for taking a binary apart. x::16-signed reads a number that can be below 0: the bytes ff "
+      "Two words for taking a binary apart. x::32-float reads a decimal there too. x::16-signed reads a number that can be below 0: the bytes ff "
       "ff are -1 with it, and 65535 without. name::binary-size(n) takes the next n bytes as a new binary. "
       "n can be a number, or a name from further left, which is how most file formats store a length.\n"
       "A number or a \"text\" in the pattern has to be there. rest::binary at the end takes what's left, and "
@@ -641,12 +662,13 @@ const HelpDetail HELP_DETAILS[] = {
       "try exit __function__" },
     { "print",
       "Shows a value as a whole number, and goes to a new line. For a text you'd see its address, so use "
-      "print_string, or print_value, which shows what a value is. print gives the number back, so it can "
+      "print_string, or print_value, which shows what a value is. For a number with a point, use "
+      "print_float. print gives the number back, so it can "
       "stand in the middle of a |> chain.",
       "print(6 * 7)                        # 42\n"
       "5 |> print |> print                 # 5, 5\n"
       "print_string(\"text\")                # text\n",
-      "print_string print_value print_hex" },
+      "print_string print_value print_float print_hex" },
     { "print_hex",
       "Shows a number in hex, with 0x in front. Each digit is 4 bits, which makes it easy to see the bytes "
       "of an address, of flags or of machine code. For the same as a text, use hex_to_string.",
@@ -670,7 +692,7 @@ const HelpDetail HELP_DETAILS[] = {
       "Shows what a value is: a number, a text in quotes, a binary as <<...>>, and a list or map with "
       "everything in it. Use it to find out what you have in a variable. It gives the value back.\n"
       "Edit remembers which addresses are its own texts, lists and maps. An address from allocate is shown "
-      "as a number.",
+      "as a number, and so are the 64 bits of a decimal: make a text of it first, or use print_float.",
       "print_value(\"hi\")                   # \"hi\"\n"
       "print_value([1, \"two\", [3]])        # [1, \"two\", [3]]\n"
       "print_value(%{\"a\" => 1})            # %{\"a\" => 1}\n",
@@ -683,6 +705,68 @@ const HelpDetail HELP_DETAILS[] = {
       "name = read_line()\n"
       "print_string(\"hello #{name or \"you\"}\")  # Your name? hello you\n",
       "string_to_integer write_string argument" },
+    { "print_float",
+      "Shows a decimal and goes to a new line. print would show the same 64 bits as a whole number, because "
+      "nothing in them says that it's a decimal. It shows as many digits as it takes to tell this number from "
+      "every other one. For fewer, use float_round, or float_to_string with a number of digits. It gives the "
+      "number back.",
+      "print_float(2.5)                    # 2.5\n"
+      "print_float(1.0 /. 3.0)             # 0.3333333333333333\n"
+      "print_float(float_round(1.0 /. 3.0, 2))  # 0.33\n"
+      "print_float(1.0e20)                 # 1.0e20\n",
+      "+. float_to_string float_round print" },
+    { "float_to_string",
+      "Gives a decimal as a new text, to put into another text or a file. With a second number you choose how "
+      "many digits come behind the point, from 0 to 20, and it's rounded to that. That is what you want for "
+      "prices and tables: the zeros at the end stay.",
+      "x = 2.5\n"
+      "print_string(\"x is #{float_to_string(x)}\")  # x is 2.5\n"
+      "print_string(float_to_string(x, 2))  # 2.50\n"
+      "print_string(float_to_string(2.0 /. 3.0, 3))  # 0.667\n",
+      "string_to_float print_float float_round #" },
+    { "string_to_float",
+      "Reads the decimal at the start of a text, up to the first character that doesn't fit. A whole number is "
+      "fine too: \"5\" gives 5.0. A text without a number in it gives 0.0. The point is always a point, never a "
+      "comma.",
+      "print_float(string_to_float(\"2.5 kg\"))  # 2.5\n"
+      "print_float(string_to_float(\"5\") /. 2.0)  # 2.5\n"
+      "print_float(string_to_float(\"none\"))  # 0.0\n",
+      "float_to_string string_to_integer read_line" },
+    { "integer_to_float",
+      "Makes a decimal of a whole number, so that you can use it with +. and the others. It changes all the "
+      "bits: 5 is 0x5, and 5.0 is 0x4014000000000000. Whole numbers above 9007199254740992 are rounded, because "
+      "a decimal has no room for all their digits.",
+      "prices = [2.5, 3.5, 4.5]\n"
+      "total = list_reduce(prices, 0.0, func sum, x -> sum +. x end)\n"
+      "count = list_length(prices)\n"
+      "print_float(total /. integer_to_float(count))  # 3.5\n",
+      "float_to_integer +. list_length" },
+    { "float_to_integer",
+      "Makes a whole number of a decimal. What's behind the point is left out, so 3.99 becomes 3 and -3.99 "
+      "becomes -3. For the nearest whole number, round it first. If the number is too big for 64 bits, or if "
+      "it's nan or infinity, it stops with an error.",
+      "print(float_to_integer(3.99))       # 3\n"
+      "print(float_to_integer(float_round(3.99)))  # 4\n"
+      "print(float_to_integer(-3.99))      # -3\n",
+      "float_round integer_to_float" },
+    { "float_round",
+      "Rounds a decimal to the nearest one with nothing behind the point. A half goes away from 0. With a "
+      "second number you choose how many digits stay behind the point, from 0 to 20.\n"
+      "The result is a decimal again: float_to_integer makes a whole number of it. Most numbers with digits "
+      "behind the point can't be exact, so 1.005 is a tiny bit less than you wrote, and rounds to 1.0.",
+      "print_float(float_round(2.5))       # 3.0\n"
+      "print_float(float_round(-2.5))      # -3.0\n"
+      "print_float(float_round(3.14159, 2))  # 3.14\n"
+      "print_float(float_round(1.005, 2))  # 1.0\n",
+      "float_to_integer float_to_string" },
+    { "float_sqrt",
+      "The square root of a decimal: the number that gives x when you multiply it by itself. For a number below "
+      "0 it gives nan. For other functions, like sin and pow, use library_function.",
+      "print_float(float_sqrt(9.0))        # 3.0\n"
+      "a = 3.0\n"
+      "b = 4.0\n"
+      "print_float(float_sqrt(a *. a +. b *. b))  # 5.0\n",
+      "+. library_function" },
     { "hex_dump",
       "Shows a piece of memory, 16 bytes on each line: the position, the bytes in hex, and the same bytes "
       "as letters, with a dot for what isn't one. It works for any address: a text, a binary, memory from "
@@ -841,7 +925,7 @@ const HelpDetail HELP_DETAILS[] = {
       "Sorts a list. The list itself changes, and it's also what you get back. Numbers go from low to "
       "high, and after them the texts, by their bytes, so capital letters come before small ones.\n"
       "With a function you choose the order. It gets two items, and gives true if the first one belongs in "
-      "front.",
+      "front. For decimals: list_sort(x, func a, b -> a <. b end).",
       "x = [3, 1, 2]\n"
       "list_sort(x)\n"
       "print_value(x)                      # [1, 2, 3]\n"
@@ -1306,11 +1390,17 @@ const HelpDetail HELP_DETAILS[] = {
       "library_function signed_32 library_close" },
     { "library_function",
       "Gives the address of a function in a library from library_open. Put it in a variable and call it "
-      "with a dot. You can give up to 6 numbers or addresses, and get one back. Functions that work with "
-      "float or double don't fit. If there's no such function, it stops with an error.",
+      "with a dot. You can give up to 6 numbers or addresses, and get one back. If there's no such function, "
+      "it stops with an error.\n"
+      "C takes decimals in other registers than whole numbers, and a word doesn't say which one it is. So if "
+      "double or float is in it, give the whole line from the C manual instead of the name. Then edit puts "
+      "every value where C wants it. Without that line you'd get a strange number. The line helps with int "
+      "too: you don't need signed_32 then.",
       "c = library_open(\"\")\n"
       "strlen = library_function(c, \"strlen\")\n"
       "print(strlen.(\"hello\"))             # 5\n"
+      "pow = library_function(c, \"double pow(double x, double y)\")\n"
+      "print_float(pow.(2.0, 0.5))         # 1.4142135623730951\n"
       "library_close(c)\n",
       "library_open signed_32 address.()" },
     { "library_close",
@@ -1323,7 +1413,8 @@ const HelpDetail HELP_DETAILS[] = {
     { "signed_32",
       "Many C functions give an int, which has only 32 bits. If it's below 0, edit would see a big number "
       "instead: -1 looks like 4294967295. signed_32 makes the right number of it. For a C function that "
-      "gives a long or an address, you don't need it.",
+      "gives a long or an address, you don't need it, and neither when you gave library_function the whole line "
+      "from C.",
       "print(signed_32(0xffffffff))        # -1\n"
       "print(signed_32(5))                 # 5\n"
       "c = library_open(\"\")\n"

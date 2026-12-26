@@ -1,6 +1,7 @@
 #include "edit.h"
 
 #include <ctype.h>
+#include <float.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -90,6 +91,7 @@ void expr_free(Expr *expr) {
     if (!expr) return;
     switch (expr->kind) {
         case EXPR_INT:
+        case EXPR_FLOAT:
             break;
         case EXPR_ATOM:
         case EXPR_STRING:
@@ -219,6 +221,7 @@ Expr *expr_clone(const Expr *expr) {
     Expr *copy = expr_new(expr->kind, expr->line);
     switch (expr->kind) {
         case EXPR_INT:
+        case EXPR_FLOAT:
             copy->as.int_value = expr->as.int_value;
             break;
         case EXPR_ATOM:
@@ -454,6 +457,7 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
     Expr *copy = expr_new(tmpl->kind, tmpl->line);
     switch (tmpl->kind) {
         case EXPR_INT:
+        case EXPR_FLOAT:
             copy->as.int_value = tmpl->as.int_value;
             break;
         case EXPR_ATOM:
@@ -473,12 +477,17 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
             copy->as.binary.op = tmpl->as.binary.op;
             copy->as.binary.left = expr_instantiate_bakes(tmpl->as.binary.left, values, count, index);
             copy->as.binary.right = expr_instantiate_bakes(tmpl->as.binary.right, values, count, index);
+            if (op_is_float(tmpl->as.binary.op)) {   /* x *. bake(rate): source shows it as 1.5 then */
+                if (tmpl->as.binary.left->kind == EXPR_BAKE) copy->as.binary.left->kind = EXPR_FLOAT;
+                if (tmpl->as.binary.right->kind == EXPR_BAKE) copy->as.binary.right->kind = EXPR_FLOAT;
+            }
             break;
         case EXPR_CALL:
             copy->as.call.callee = copy_string(tmpl->as.call.callee);
             for (size_t i = 0; i < tmpl->as.call.args.count; i++) {
                 expr_list_push(&copy->as.call.args,
                     expr_instantiate_bakes(tmpl->as.call.args.items[i], values, count, index));
+                if (tmpl->as.call.args.items[i]->kind == EXPR_BAKE && number_kind(tmpl->as.call.callee, (int)i) == 'f') copy->as.call.args.items[i]->kind = EXPR_FLOAT;
             }
             break;
         case EXPR_CALL_ADDRESS:
@@ -709,6 +718,80 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
     return changes;
 }
 
+/* ---------- Decimals ---------- */
+
+/* A decimal is a word like any other, and nothing in it says what it is. But the code often does, and then a mix-up like
+ * 1.5 + 2 can be an error and not a strange number. */
+
+double float_of(int64_t word) { double number; memcpy(&number, &word, sizeof(number)); return number; }
+int64_t word_of(double number) { int64_t word; memcpy(&word, &number, sizeof(word)); return word; }
+
+static const struct { const char *name; char takes[2], gives; } NUMBER_CALLS[] = {
+    { "print",             { 'w', 0 },   'w' },
+    { "print_float",       { 'f', 0 },   'f' },
+    { "float_to_string",   { 'f', 'w' }, 0 },
+    { "float_to_integer",  { 'f', 0 },   'w' },
+    { "float_round",       { 'f', 'w' }, 'f' },
+    { "float_sqrt",        { 'f', 0 },   'f' },
+    { "string_to_float",   { 0, 0 },     'f' },
+    { "integer_to_float",  { 'w', 0 },   'f' },
+    { "integer_to_string", { 'w', 0 },   0 },
+    { "string_to_integer", { 0, 0 },     'w' },
+    { "string_length",     { 0, 0 },     'w' },
+    { "list_length",       { 0, 0 },     'w' },
+    { "map_length",        { 0, 0 },     'w' },
+};
+
+char number_kind(const char *builtin, int argument) {
+    for (size_t i = 0; i < sizeof(NUMBER_CALLS) / sizeof(NUMBER_CALLS[0]); i++) {
+        if (strcmp(NUMBER_CALLS[i].name, builtin) == 0) return argument < 0 ? NUMBER_CALLS[i].gives : argument < 2 ? NUMBER_CALLS[i].takes[argument] : 0;
+    }
+    return 0;
+}
+
+bool op_is_float(OpKind op) { return op >= OP_FLOAT_PLUS && op <= OP_FLOAT_GE; }
+
+bool expr_is_float(const Expr *expr) {
+    switch (expr->kind) {
+        case EXPR_FLOAT:  return true;
+        case EXPR_UNARY:  return expr->as.unary.op == OP_FLOAT_MINUS;
+        case EXPR_BINARY: return expr->as.binary.op >= OP_FLOAT_PLUS && expr->as.binary.op <= OP_FLOAT_SLASH;
+        case EXPR_CALL:   return number_kind(expr->as.call.callee, -1) == 'f';
+        case EXPR_ASSIGN: return expr_is_float(expr->as.assign.value);
+        default:          return false;
+    }
+}
+
+bool expr_is_whole(const Expr *expr) {
+    switch (expr->kind) {
+        case EXPR_INT:    return true;
+        case EXPR_UNARY:  return expr->as.unary.op == OP_MINUS && expr_is_whole(expr->as.unary.operand);
+        case EXPR_BINARY: return expr->as.binary.op >= OP_PLUS && expr->as.binary.op <= OP_PERCENT;
+        case EXPR_CALL:   return number_kind(expr->as.call.callee, -1) == 'w';
+        default:          return false;
+    }
+}
+
+void float_to_text(double number, char *buffer, size_t size) {
+    if (number != number) { snprintf(buffer, size, "nan"); return; }
+    if (number - number != 0) { snprintf(buffer, size, number > 0 ? "infinity" : "-infinity"); return; }
+    char digits[40];
+    bool tiny = number > -DBL_MIN && number < DBL_MIN;   /* these have fewer digits */
+    for (int precision = tiny ? 1 : 15; precision <= 17; precision++) {
+        snprintf(digits, sizeof(digits), "%.*g", precision, number);
+        if (strtod(digits, NULL) == number) break;
+    }
+    /* "1e+20" becomes "1.0e20", and "5" becomes "5.0": as they are written in a program */
+    size_t before = strcspn(digits, "e");
+    const char *exponent = digits + before, *sign = "";
+    if (*exponent) {
+        exponent++;
+        if (*exponent == '-') sign = "-";
+        exponent += strspn(exponent, "+-0");
+    }
+    snprintf(buffer, size, "%.*s%s%s%s%s", (int)before, digits, memchr(digits, '.', before) ? "" : ".0", *exponent ? "e" : "", sign, exponent);
+}
+
 /* range(max), range(min, max) or range(min, max, step), which a for counts through without making the list */
 bool expr_is_range(const Expr *expr) {
     return expr->kind == EXPR_CALL && strcmp(expr->as.call.callee, "range") == 0 && expr->as.call.args.count >= 1 && expr->as.call.args.count <= 3;
@@ -768,7 +851,7 @@ void expr_each_child(const Expr *expr, void (*visit)(void *context, const Expr *
             visit(context, expr->as.alter_expr.body);
             break;
         case EXPR_BAKE:         visit(context, expr->as.bake_expr.inner); break;
-        case EXPR_INT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: case EXPR_BREAK: case EXPR_CONTINUE: break;
+        case EXPR_INT: case EXPR_FLOAT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: case EXPR_BREAK: case EXPR_CONTINUE: break;
     }
 }
 
@@ -917,7 +1000,7 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             break;
         }
         case EXPR_BAKE:     expr_visit_assigns(expr->as.bake_expr.inner, visit, context); break;
-        case EXPR_INT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: case EXPR_BREAK: case EXPR_CONTINUE: break;
+        case EXPR_INT: case EXPR_FLOAT: case EXPR_ATOM: case EXPR_STRING: case EXPR_VAR: case EXPR_ATTR: case EXPR_BREAK: case EXPR_CONTINUE: break;
         case EXPR_FUNC: break;   /* runs later, with variables of its own */
     }
 }
@@ -1061,6 +1144,16 @@ const char *op_symbol(OpKind op) {
         case OP_AND:     return "and";
         case OP_OR:      return "or";
         case OP_NOT:     return "not";
+        case OP_FLOAT_PLUS:  return "+.";
+        case OP_FLOAT_MINUS: return "-.";
+        case OP_FLOAT_STAR:  return "*.";
+        case OP_FLOAT_SLASH: return "/.";
+        case OP_FLOAT_EQ:    return "==.";
+        case OP_FLOAT_NEQ:   return "!=.";
+        case OP_FLOAT_LT:    return "<.";
+        case OP_FLOAT_LE:    return "<=.";
+        case OP_FLOAT_GT:    return ">.";
+        case OP_FLOAT_GE:    return ">=.";
         default:         return "?";
     }
 }

@@ -24,7 +24,7 @@ Edit keeps the bare-metal raw-word design while bringing in full production engi
 - **`name/arity` dispatch + undefined stubs:** `f/1` and `f/2` are distinct functions. Calling an undefined function hits an explicit stub (`undefined function g/1, called from ..., line N (defined: g/2)`) instead of segfaulting on zeroed memory.
 - **Line-accurate errors and crash recovery:** Every emitted instruction records its source line. Faults inside Edit code — or inside C builtins/libc called from Edit — walk the frame chain (with stack-scan fallback for `call r10`) to report the exact function and line, plus a `:revert` hint when raw-patched code crashes.
 - **Capped version history & clean `revert`:** Keeps the last 256 versions per function. `revert` recompiles the previous AST instead of restoring stale raw bytes, so `@attr` values stay accurate and raw patches undo cleanly.
-- **No guessing on strings:** `print` prints a word as a number, `print_string` prints it as text, and `#{x}` always formats `x` as decimal. String literals are interned; dynamically created strings belong to the program and can be freed with `free(s)`.
+- **No guessing on strings:** `print` prints a word as a number, `print_string` prints it as text, and `#{x}` puts in a whole number. String literals are interned; dynamically created strings belong to the program and can be freed with `free(s)`.
 - **Raw-patch safety warnings:** Non-blocking warnings fire if a raw hex or bit patch touches a function's prologue or epilogue.
 - **Inline memory primitives:** `allocate`, `free`, `load_word`, `store_word`, `load_byte`, `store_byte` (each load/store compiles inline to a single x86-64 instruction), plus `print_hex`.
 - **Live self-modification:** Dual-mapped `W^X`, `once` (self-patching `jmp`), `@attributes` stored inside `mov rax, imm64`, and all four live inspection layers (`ast`, `asm`, `hex`, `binary`).
@@ -182,10 +182,17 @@ What a script needs before it's a tool:
 - Test suite: 26 tests passing (`make test`, ~0.3 s).
 - Examples and stress tests run clean under AddressSanitizer and UBSan.
 
+## Decimals (64-bit floats)
+
+- **No type tag, so other operators.** A word doesn't say that it's a decimal, and neither does the processor: `add` and `addsd` are different instructions. So the program picks, with `+` or `+.`, as in OCaml. That keeps `10` the byte `0a` and every value a whole word.
+- **How they compile.** The words stay in the ordinary registers and on the stack. An operator moves both into `xmm0` and `xmm1` (`d0` and `d1` on ARM64), does one instruction, and moves the result back. Simple, not fast: a chain of operators goes back and forth each time.
+- **Mix-ups.** The parser knows some expressions for sure (`1.5`, `a +. b`, `float_sqrt(x)`, `list_length(x)`), and refuses `1.5 + 2`, `print(1.5)` and `"#{1.5}"`. It doesn't follow variables: that would be a type system.
+- **nan.** x86-64's `ucomisd` sets the flags for "less" and "equal" with nan, so `<.` and `<=.` compare the other way around, and `==.` and `!=.` also look at the parity flag.
+- **C functions.** `library_function(m, "double pow(double x, double y)")` reads the line and makes a small stub that moves words to the registers of the C calling convention. One stub per function and line, never freed.
+
 ## Known Gaps and Open Questions
 
 - **Error locations after tail calls:** "called from" names the caller's caller because a tail jump doesn't push a new return address.
 - **Dynamic string lifetime:** Strings created by `<>` or `#{}` inside loops stay allocated unless freed with `free(s)`.
 - **Clause prepending syntax:** The engine already has `EXPR_CLAUSE_PREPEND`, but Edit's Elixir-like syntax doesn't expose an operator for it yet.
-- **No floats yet.**
 - **Shared core with Alter:** None yet. Once both languages settle, the dual-mapped arenas, trampolines, and signal handler could become a shared C base.

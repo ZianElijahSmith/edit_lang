@@ -75,6 +75,7 @@ Every value in edit is one word of 64 bits. C gets that word, and gives one back
 
   in edit                  in C
   5                        int64_t
+  2.5                      double, with the whole line from C (see DECIMALS)
   true false nil           int64_t: 1, 0 and 0. nil is NULL for a pointer
   "text"                   const char *, ending in a 0 byte
   allocate(100)            void *, or a pointer to whatever you keep there
@@ -92,12 +93,35 @@ one. signed_32 makes a right number of it:
     atoi = library_function(library_open(""), "atoi")
     print(signed_32(atoi.("-7")))                 # -7
 
-In your own C, give int64_t and you never need it.
+In your own C, give int64_t and you never need it. Or give library_function the whole
+line from C, as below: then edit does it for you.
 
-NUMBERS WITH A POINT. C takes a double in other registers than a word, so edit can't
-call a function with a double in it. Write a small C function around it:
+DECIMALS. In C, the types say which values are decimals, and the compiler puts those in
+other registers (xmm0, xmm1 and so on, or d0, d1 on ARM64) than whole numbers and addresses.
+In edit nothing says what a word is, so every value goes in the ordinary registers. For
+a function with double or float in it, give library_function the whole line, as it is in
+the C manual ("man 3 pow") or in the header file:
 
-    int64_t root_in_thousandths(int64_t x) { return (int64_t)(sqrt((double)x) * 1000); }
+    m = library_open("")                          # the C library, with its math
+    pow = library_function(m, "double pow(double x, double y)")
+    print_float(pow.(2.0, 0.5))                   # 1.4142135623730951
+
+edit then makes a few instructions that put every value where C wants it, and call the
+function. f.(...) works as always. In that line:
+
+- The names of the parameters can be left out: "double ldexp(double, int)".
+- edit knows int, long, short, char, unsigned, float, double, void, bool, size_t,
+  int64_t and the other types with a size in their name. Everything with a * is an
+  address. A struct that isn't behind a * can't go in or out, and neither can long double.
+- A result that is smaller than a word becomes a right word: no signed_32.
+  atoi = library_function(m, "int atoi(const char *text)")
+- A C float has 32 bits. Edit's decimals are doubles, and change on the way in and out.
+- For a function with ... in it, like printf, write what you're going to give it:
+  "int printf(const char *format, double x)". There it's always double, never float.
+- If you give only the name "pow", edit can't know, and you get a strange number.
+
+A func that C calls gets words, so it can't take a double from C. Give it the address of
+the double instead (load_word reads it), or put a small C function in between.
 
 A TEXT FROM C is only an address to edit, because edit didn't make it. "" <> address
 copies it into a text of your own, up to its 0 byte, and bytes_at(address, length)

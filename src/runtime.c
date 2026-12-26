@@ -1505,6 +1505,12 @@ void rt_bytes_add(Runtime *rt, int64_t address, int64_t value, int64_t format) {
         builtin_error(rt, __builtin_return_address(0), "there's a text in << >>, and %d bits can't hold its address: write ::binary after it, like <<name::binary>>", bits);
         return;
     }
+    if ((format & BYTES_FLOAT) && bits == 32) {
+        float number = (float)float_of(value);
+        uint32_t half;
+        memcpy(&half, &number, sizeof(half));
+        value = half;
+    }
     bytes_reserve(builder, 8);
     for (int i = 0; i < bits; i++) {   /* the highest bit first */
         int from = format & BYTES_LITTLE ? (i / 8) * 8 + 7 - i % 8 : bits - 1 - i;

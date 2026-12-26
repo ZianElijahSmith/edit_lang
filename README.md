@@ -98,6 +98,8 @@ Every value in a CPU register is one untagged 64-bit word:
 - **Numbers:** `10` is literally the byte `0x0a` in machine code (`48 c7 c0 0a 00 00 00`), and every bit belongs to the number itself. 
    Arithmetic wraps around just like the CPU: `9223372036854775807 + 1` wraps to `-9223372036854775808`.
    
+- **Decimals:** `3.5` is a word too: the 64 bits of a float, `0x400c000000000000`. Nothing marks it, so it has its own operators, with a point: `3.5 +. 4.2`. `+` and `+.` are two different instructions of the CPU, and you pick one. `1.5 + 2` is an error, because the code shows the mix-up. `print_float(x)` shows one.
+
 - **`true`, `false`, and `nil`:** Simply the words `1`, `0`, and `0`.
 
 - **Variables start at `0`:** if a variable is only set inside an `if` or `while` that didn't run, reading it afterwards gives `0` (`nil`).
@@ -108,7 +110,7 @@ Every value in a CPU register is one untagged 64-bit word:
   - Escapes: `\n`, `\t`, `\r`, `\e`, `\"`, `\\`, `\#`, and `\xNN` for any other byte except `0`, which ends a string. An unknown one, like `\q`, is an error.
   
 - **Atoms:** An atom like `:ok` is an interned address (one unique address per name), so `==` works directly on atoms.
-- **String interpolation:** `"#{x}"` puts in `x`: a text as it is, a number in decimal.
+- **String interpolation:** `"#{x}"` puts in `x`: a text as it is, a whole number as its digits. A decimal needs `float_to_string(x)`.
 - **Lists and maps:** `[1, "two", 3]` and `%{"a" => 1}` make them, and `list_get`, `map_set` and the others work on them. The value is an address, like a text. They change in place, and `free_all(x)` gives back one with everything in it.
 - **By hand:** you can also build your own out of raw memory blocks. See [02_lists_by_hand.edit](02_lists_by_hand.edit) and [03_tuples_by_hand.edit](03_tuples_by_hand.edit) for working examples.
 
@@ -141,6 +143,9 @@ double.(21)                              # the dot calls it
 list_map([1, 2, 3], func x -> x + n end) # it can use the variables around it
 <<magic::16, size, rest::binary>> = data # takes a binary apart; also in case and def
 strlen = library_function(library_open(""), "strlen")   # a C function: strlen.("hello")
+pow = library_function(library_open(""), "double pow(double x, double y)")   # one with decimals: pow.(2.0, 0.5)
+print_float(3.5 +. 4.2)                  # decimals: +. -. *. /. <. <=. >. >=. ==. !=.
+<<warm::32-little-float>> = packet       # a 32-bit float from a sensor or a file
 try do ... rescue problem ... end        # an error in the first part runs the second
 raise("no money left")                   # an error of your own
 [1, "two", 3]                            # a list
@@ -163,12 +168,13 @@ address.(x, y)                           # call the machine code at an address: 
 | Memory | `allocate(bytes)`, `free(address)`, `bytes_at(address, length)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
 | Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `>>>` (shifts in zeros; `>>` keeps the sign) |
 | Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, address, length)`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
-| C libraries | `library_open(path)`, `library_function(library, name)`, `library_close(library)`, `signed_32(value)` |
+| C libraries | `library_open(path)`, `library_function(library, name)` (or the whole line from C, for `double`), `library_close(library)`, `signed_32(value)` |
 | Lists | `range(max)`, `range(min, max)`, `range(min, max, step)`, `list_map(list, function)`, `list_filter(list, function)`, `list_reduce(list, start, function)`, `list_sort(list, function)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_remove(list, n)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
 | Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys` |
 | Time and chance | `time()`, `time_milliseconds()`, `sleep(milliseconds)`, `random(limit)` |
 | Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)` |
 | Input and output | `read_line()`, `print_value(x)` (texts, lists and maps too), `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline), `hex_dump(address, length)` |
+| Decimals | `print_float(x)`, `float_to_string(x)`, `float_to_string(x, digits)`, `string_to_float(text)`, `integer_to_float(x)`, `float_to_integer(x)`, `float_round(x)`, `float_round(x, digits)`, `float_sqrt(x)` |
 | Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `string_find`, `string_replace`, `string_split`, `string_upper`, `string_lower`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
 | Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)` |
 | Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)` |
@@ -403,6 +409,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `07_hex_tool.edit` | A command-line tool: arguments, a usage message, exit codes (`./edit_lang 07_hex_tool.edit edit_lang 0x10 32`) |
 | `08_memory_scan.edit` | Finds a text in another process's memory through `/proc/PID/maps` and `/proc/PID/mem` (`open`/`seek`/`read`), then reads it back (`./edit_lang 08_memory_scan.edit PID WORD`) |
 | `09_c_library.edit`, `09_c_library.c` | Calls functions written in C: numbers, texts, memory, a struct, and C calling back into Edit (build the C half first: `cc -shared -fPIC -O2 -o 09_c_library.so 09_c_library.c`) |
+| `10_decimals.edit` | Numbers with a point: an average, rounding, a sensor's 32-bit floats, and the C functions `pow` and `sin` |
 
 ## Project layout
 
@@ -417,6 +424,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/library.c` | Lists, maps, and the builtins for text, time and other programs |
 | `src/functions.c` | `func` values, and C libraries |
+| `src/decimals.c` | The functions for decimals: showing, rounding, converting |
 | `src/main.c` | The command line |
 | `src/prompt.c`, `src/prompt.h` | The interactive prompt: its commands, and what it shows |
 | `src/line_editor.c` | Typing at the prompt: blocks, arrow keys, undo, search, pasted text |

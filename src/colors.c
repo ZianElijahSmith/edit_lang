@@ -140,6 +140,12 @@ static size_t color_part(const char *code, size_t at, size_t end, unsigned char 
             if (hex || binary) at += 2;
             while (at < end && (code[at] == '_' || (hex ? isxdigit((unsigned char)code[at]) != 0 : binary ? code[at] == '0' || code[at] == '1'
                                                         : isdigit((unsigned char)code[at]) != 0))) at++;
+            if (!hex && !binary && at + 1 < end && code[at] == '.' && isdigit((unsigned char)code[at + 1])) {   /* 3.5, 1.5e-3 */
+                for (at++; at < end && (isdigit((unsigned char)code[at]) || code[at] == '_'); ) at++;
+                size_t digits = at + 1 < end && tolower((unsigned char)code[at]) == 'e' ? at + 1 : end;
+                if (digits < end && (code[digits] == '-' || code[digits] == '+')) digits++;
+                if (digits < end && isdigit((unsigned char)code[digits])) for (at = digits; at < end && isdigit((unsigned char)code[at]); ) at++;
+            }
             which = COLOR_NUMBER;
         } else if ((c == ':' || c == '@') && at + 1 < end && starts_name(code[at + 1])) {
             at++;

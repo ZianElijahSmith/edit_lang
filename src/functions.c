@@ -3,6 +3,7 @@
 #include "builtins.h"
 #include "colors.h"
 
+#include <ctype.h>
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
@@ -116,6 +117,8 @@ void rt_show_func(int64_t word, bool whole, FILE *out, void (*show_captured)(con
     for (size_t i = 0; show_captured && i < captures->count; i++) show_captured(captures->items[i]->as.var.name, value->values[i], i);
 }
 
+static bool is_c_stub(int64_t word);
+
 /* The code that "word" stands for: a func, :name, code_address(:name), or a C function. NULL after an error. */
 void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word, int arguments) {
     const CodeCell *cell = rt_func_cell(word);
@@ -138,6 +141,7 @@ void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word,
         rt_error(rt, caller, "%s: the function has to take %d value%s, and this one takes %d", who, arguments, arguments == 1 ? "" : "s", cell->arity);
         return NULL;
     }
+    if (is_c_stub(word)) return (void *)(uintptr_t)word;
     Dl_info information;
     if (rt_kind_of(word) == HANDED_NONE && word > 4096 && dladdr((void *)(uintptr_t)word, &information) && information.dli_saddr) return (void *)(uintptr_t)word;
     rt_error(rt, caller, "%s: this isn't a function (func x -> x * 2 end makes one, and :name is one of yours)", who);
@@ -172,14 +176,162 @@ int64_t rt_builtin_library_open(Runtime *rt, const char *path) {
     return (int64_t)(uintptr_t)library;
 }
 
-/* library_function(library, "pow"): its address, for address.(...) */
+/* ---------- library_function(m, "double pow(double x, double y)") ---------- */
+
+/* Edit puts every value in the ordinary registers, and C wants its decimals in others. A word doesn't say what it is, so
+ * the line from the C manual has to. Every line that needs it gets a few instructions in between, one time. */
+typedef struct { const void *target; CType types[EDIT_MAX_ARGS], result; int count; uint8_t *stub; } CStub;
+static CStub *g_stubs = NULL;
+static size_t g_stub_count = 0;
+
+static bool is_c_stub(int64_t word) {
+    for (size_t i = 0; i < g_stub_count; i++) if ((int64_t)(uintptr_t)g_stubs[i].stub == word) return true;
+    return false;
+}
+
+static const struct { const char *name; CType type; } C_TYPES[] = {   /* the ones of one word */
+    { "size_t", C_WORD }, { "ssize_t", C_WORD }, { "ptrdiff_t", C_WORD }, { "intptr_t", C_WORD }, { "uintptr_t", C_WORD },
+    { "int64_t", C_WORD }, { "uint64_t", C_WORD }, { "time_t", C_WORD }, { "off_t", C_WORD }, { "clock_t", C_WORD },
+    { "int32_t", C_INT }, { "uint32_t", C_UNSIGNED }, { "pid_t", C_INT }, { "uid_t", C_UNSIGNED }, { "gid_t", C_UNSIGNED },
+    { "mode_t", C_UNSIGNED }, { "socklen_t", C_UNSIGNED }, { "int16_t", C_SHORT }, { "uint16_t", C_UNSIGNED_SHORT },
+    { "int8_t", C_SIGNED_CHAR }, { "uint8_t", C_UNSIGNED_CHAR }, { "bool", C_UNSIGNED_CHAR }, { "_Bool", C_UNSIGNED_CHAR },
+    { "void", C_VOID }, { "float", C_FLOAT },
+};
+
+/* The next name in "text", or NULL. Goes past it. */
+static const char *next_word(const char **text, const char *end, size_t *length) {
+    while (*text < end && !isalnum((unsigned char)**text) && **text != '_') (*text)++;
+    const char *word = *text;
+    while (*text < end && (isalnum((unsigned char)**text) || **text == '_')) (*text)++;
+    *length = (size_t)(*text - word);
+    return *length > 0 ? word : NULL;
+}
+
+/* "const char *text" or "unsigned int": the type of one parameter, or of what comes back. A name after the type is fine.
+ * False when it's none that edit can pass; *unknown is the word then, or NULL if there's no type at all. */
+static bool read_c_type(const char *text, const char *end, CType *type, const char **unknown, size_t *unknown_length) {
+    static const char *const SAY_NOTHING[] = { "const", "volatile", "restrict", "__restrict", "register", "extern", "static", "inline" };
+    size_t size = (size_t)(end - text), length;
+    *unknown = NULL;
+    *unknown_length = 0;
+    if (memchr(text, '*', size) || memchr(text, '[', size) || memchr(text, '(', size)) { *type = C_WORD; return true; }   /* an address */
+    enum { UNSIGNED = 1, SIGNED = 2, LONG = 4, SHORT = 8, CHAR = 16, INT = 32, DOUBLE = 64, OTHER = 128 };
+    static const char *const WORDS[] = { "unsigned", "signed", "long", "short", "char", "int", "double" };
+    int found = 0;
+    for (const char *word; (word = next_word(&text, end, &length)); ) {
+#define IS(name) (strlen(name) == length && memcmp(word, name, length) == 0)
+        size_t i = 0;
+        while (i < sizeof(SAY_NOTHING) / sizeof(SAY_NOTHING[0]) && !IS(SAY_NOTHING[i])) i++;
+        if (i < sizeof(SAY_NOTHING) / sizeof(SAY_NOTHING[0])) continue;
+        i = 0;
+        while (i < sizeof(WORDS) / sizeof(WORDS[0]) && !IS(WORDS[i])) i++;
+        if (i < sizeof(WORDS) / sizeof(WORDS[0])) { found |= 1 << i; continue; }
+        if (found) break;   /* the name */
+        i = 0;
+        while (i < sizeof(C_TYPES) / sizeof(C_TYPES[0]) && !IS(C_TYPES[i].name)) i++;
+#undef IS
+        if (i == sizeof(C_TYPES) / sizeof(C_TYPES[0])) { *unknown = word; *unknown_length = length; return false; }
+        *type = C_TYPES[i].type;
+        found = OTHER;
+    }
+    if (!found || (found & OTHER)) return found != 0;
+    if ((found & DOUBLE) && (found & LONG)) { *unknown = "long double"; *unknown_length = strlen(*unknown); return false; }
+    bool no_sign = (found & UNSIGNED) || ((found & CHAR) && !(found & SIGNED) && (char)-1 > 0);   /* a char has a sign on x86-64, and none on ARM64 */
+    *type = found & DOUBLE ? C_DOUBLE : found & LONG ? C_WORD : found & SHORT ? (no_sign ? C_UNSIGNED_SHORT : C_SHORT) :
+            found & CHAR ? (no_sign ? C_UNSIGNED_CHAR : C_SIGNED_CHAR) : no_sign ? C_UNSIGNED : C_INT;
+    return true;
+}
+
+/* Where the parameter that starts at "text" ends: at its comma, or at the ) of the function. NULL if there's none. */
+static const char *parameter_end(const char *text) {
+    for (int inside = 0; *text; text++) {
+        if (*text == '(') inside++;
+        else if (*text == ')' && inside-- == 0) return text;
+        else if (*text == ',' && inside == 0) return text;
+    }
+    return NULL;
+}
+
+/* Reads "double pow(double x, double y)" into "stub", and its name. An error stops the program. */
+static bool read_c_line(Runtime *rt, void *caller, const char *line, CStub *stub, char *name, size_t name_size) {
+    static const char like[] = "like \"double pow(double x, double y)\"";
+    const char *open = strchr(line, '('), *name_end = open, *unknown;
+    size_t length;
+    while (name_end > line && isspace((unsigned char)name_end[-1])) name_end--;
+    const char *start = name_end;
+    while (start > line && (isalnum((unsigned char)start[-1]) || start[-1] == '_')) start--;
+    if (start == name_end) { rt_error(rt, caller, "library_function: the line from C needs the name of the function before its (, %s", like); return false; }
+    snprintf(name, name_size, "%.*s", (int)(name_end - start), start);
+    bool known = read_c_type(line, start, &stub->result, &unknown, &length);
+    const char *at = open + 1;
+    if (known) for (;;) {
+        const char *end = parameter_end(at);
+        if (!end) { rt_error(rt, caller, "library_function: the line from C has no ) at its end, %s", like); return false; }
+        while (at < end && isspace((unsigned char)*at)) at++;
+        if (at == end && *end == ')' && stub->count == 0) break;   /* f() */
+        if (strncmp(at, "...", 3) == 0) {
+            rt_error(rt, caller, "library_function: write what you give it, and not ...: \"int printf(const char *format, double x)\"");
+            return false;
+        }
+        CType type = C_WORD;
+        known = read_c_type(at, end, &type, &unknown, &length);
+        if (!known) break;
+        if (type == C_VOID) {
+            if (stub->count == 0 && *end == ')') break;   /* f(void) */
+            unknown = "void"; length = 4; known = false;
+            break;
+        }
+        if (stub->count >= EDIT_MAX_ARGS) { rt_error(rt, caller, "library_function: %s takes more than %d values, and that's the most edit can give", name, EDIT_MAX_ARGS); return false; }
+        stub->types[stub->count++] = type == C_DOUBLE || type == C_FLOAT ? type : C_WORD;
+        if (*end == ')') break;
+        at = end + 1;
+    }
+    if (known) return true;
+    if (unknown) rt_error(rt, caller, "library_function: edit can't pass the C type \"%.*s\" (it can: int, long, char, double, float, ..., and every pointer)", (int)length, unknown);
+    else rt_error(rt, caller, "library_function: the line from C needs a type before every name, %s", like);
+    return false;
+}
+
+/* The code that calls "stub->target" with its values where C wants them, or the function itself when they are there already */
+static int64_t c_stub(Runtime *rt, void *caller, const CStub *stub) {
+    bool needed = stub->result != C_WORD;
+    for (int i = 0; i < stub->count; i++) if (stub->types[i] != C_WORD) needed = true;
+    if (!needed) return (int64_t)(uintptr_t)stub->target;
+    for (size_t i = 0; i < g_stub_count; i++) {
+        const CStub *old = &g_stubs[i];
+        if (old->target == stub->target && old->result == stub->result && old->count == stub->count &&
+            memcmp(old->types, stub->types, (size_t)stub->count * sizeof(CType)) == 0) return (int64_t)(uintptr_t)old->stub;
+    }
+    CStub made = *stub;
+    uint8_t code[EDIT_C_STUB_SIZE], *writable;
+    size_t length = codegen_make_c_stub(code, stub->types, stub->count, stub->result, stub->target);
+    CStub *next = realloc(g_stubs, (g_stub_count + 1) * sizeof(CStub));
+    if (!next) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    g_stubs = next;
+    if (!arena_take(rt, &rt->trampolines, length, &made.stub, &writable)) { rt_error(rt, caller, "cannot map memory for a C function"); return 0; }
+    arena_write_begin(rt, &rt->trampolines, made.stub, length);
+    memcpy(writable, code, length);
+    arena_write_end(rt, &rt->trampolines, made.stub, length);
+    g_stubs[g_stub_count++] = made;
+    return (int64_t)(uintptr_t)made.stub;
+}
+
+/* library_function(library, "strlen"): its address, for address.(...). With the whole line from C it can also take and give decimals. */
 int64_t rt_builtin_library_function(Runtime *rt, int64_t library, const char *name) {
     if (!need_library(rt, CALLER, "library_function", (void *)(uintptr_t)library)) return 0;
     if (!rt_is_text((int64_t)(uintptr_t)name)) { rt_error(rt, CALLER, "library_function: the name goes in as a text, like \"strlen\""); return 0; }
+    CStub stub = { .result = C_WORD };
+    char only_name[256];
+    bool line = strchr(name, '(') != NULL;
+    if (line) {
+        if (!read_c_line(rt, CALLER, name, &stub, only_name, sizeof(only_name))) return 0;
+        name = only_name;
+    }
     dlerror();
     void *function = dlsym((void *)(uintptr_t)library, name);
     if (!function) rt_error(rt, CALLER, "library_function: there's no \"%.100s\" in this library", name);
-    return (int64_t)(uintptr_t)function;
+    stub.target = function;
+    return line ? c_stub(rt, CALLER, &stub) : (int64_t)(uintptr_t)function;
 }
 
 int64_t rt_builtin_library_close(Runtime *rt, int64_t library) {

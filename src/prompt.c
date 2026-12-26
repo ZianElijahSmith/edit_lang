@@ -179,6 +179,13 @@ static void show_item(void *context, int64_t key, int64_t value) {
     show_part(value, shown->whole, shown->level);
 }
 
+/* Nothing in a word says that it's a decimal. But as a whole number, a decimal of an everyday size is about 4 or -5
+ * billion times a billion, which hardly ever is what's meant. */
+static bool looks_like_float(int64_t value) {
+    double size = float_of(value & INT64_MAX);
+    return size >= 1e-9 && size <= 1e15;
+}
+
 static void show_part(int64_t value, bool whole, int level) {
     HandedKind kind = rt_kind_of(value);
     const char *text = rt_known_text(value);
@@ -199,7 +206,14 @@ static void show_part(int64_t value, bool whole, int level) {
         rt_show_func(value, whole, stdout, whole || level == 0 ? show_captured : NULL);
         if ((whole || level == 0) && rt_func_cell(value)->ast->captures.count > 0) putchar(')');
     }
-    else printf("%s%lld%s", color(COLOR_NUMBER), (long long)value, color_end());
+    else {
+        printf("%s%lld%s", color(COLOR_NUMBER), (long long)value, color_end());
+        if (!whole && looks_like_float(value)) {   /* [1.5] at the prompt */
+            char text[40];
+            float_to_text(float_of(value), text, sizeof(text));
+            printf(" %s(%s)%s", color(COLOR_INFO), text, color_end());
+        }
+    }
 }
 
 void show_value(int64_t value, bool whole) { show_part(value, whole, 0); }
@@ -216,6 +230,10 @@ static void show_word(int64_t value) {
     if (has_contents(value)) {
         fputs("  ", stdout);
         show_value(value, false);
+    } else if (looks_like_float(value)) {
+        char text[40];
+        float_to_text(float_of(value), text, sizeof(text));
+        printf("  %s(as a decimal: %s)%s", color(COLOR_INFO), text, color_end());
     }
     putchar('\n');
 }
@@ -499,6 +517,12 @@ static void show_result(Runtime *rt, const Expr *last, int64_t value) {
     }
     if (g_number > 0) printf("%sOut[%zu]:%s ", color(COLOR_RESULT), g_number, color_end());
     else fputs("=> ", stdout);
+    if (expr_is_float(last)) {
+        char text[40];
+        float_to_text(float_of(value), text, sizeof(text));
+        printf("%s%s%s\n", color(COLOR_NUMBER), text, color_end());
+        return;
+    }
     show_word(value);
 }
 

@@ -390,6 +390,12 @@ static int64_t read_bits(const unsigned char *bytes, size_t at, uint16_t format)
             value |= (uint64_t)((bytes[from / 8] >> (7 - from % 8)) & 1) << to;
         }
     }
+    if ((format & BYTES_FLOAT) && bits == 32) {
+        uint32_t half = (uint32_t)value;
+        float number;
+        memcpy(&number, &half, sizeof(number));
+        return word_of(number);
+    }
     if ((format & BYTES_SIGNED) && bits < 64 && (value >> (bits - 1) & 1)) value |= ~0ull << bits;
     return (int64_t)value;
 }

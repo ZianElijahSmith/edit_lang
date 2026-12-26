@@ -491,8 +491,8 @@ static void emit_pattern_match(Emitter *e, const Expr *pattern, int value_slot, 
         }
         return;
     }
-    if (pattern->kind == EXPR_INT || pattern->kind == EXPR_ATOM) {
-        if (pattern->kind == EXPR_INT) load_constant(e, ARM64_X1, (uint64_t)pattern->as.int_value, NULL);
+    if (pattern->kind == EXPR_INT || pattern->kind == EXPR_FLOAT || pattern->kind == EXPR_ATOM) {
+        if (pattern->kind != EXPR_ATOM) load_constant(e, ARM64_X1, (uint64_t)pattern->as.int_value, NULL);
         else load_constant(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, pattern->as.string_value), pattern->as.string_value);
         load_slot(e, ARM64_X0, value_slot);
         emit_word(e, arm64_cmp(ARM64_X0, ARM64_X1), "cmp x0, x1");
@@ -710,11 +710,42 @@ static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
     e->current_line = saved_line;
 }
 
+/* The words in x0 and x1 as decimals: they go into the registers for those, d0 and d1, and the result comes back to x0.
+ * With nan every comparison is 0, and only != is 1: mi and ls are the "less" for decimals that see to that. */
+static void emit_float_operator(Emitter *e, OpKind op) {
+    emit_word(e, arm64_fmov_from_x(0, ARM64_X0), "fmov d0, x0");
+    emit_word(e, arm64_fmov_from_x(1, ARM64_X1), "fmov d1, x1");
+    int condition = ARM64_EQ;
+    const char *name = "eq";
+    switch (op) {
+        case OP_FLOAT_PLUS:  emit_word(e, arm64_fadd(0, 0, 1), "fadd d0, d0, d1"); break;
+        case OP_FLOAT_MINUS: emit_word(e, arm64_fsub(0, 0, 1), "fsub d0, d0, d1"); break;
+        case OP_FLOAT_STAR:  emit_word(e, arm64_fmul(0, 0, 1), "fmul d0, d0, d1"); break;
+        case OP_FLOAT_SLASH: emit_word(e, arm64_fdiv(0, 0, 1), "fdiv d0, d0, d1"); break;
+        case OP_FLOAT_NEQ:   condition = ARM64_NE; name = "ne"; break;
+        case OP_FLOAT_LT:    condition = ARM64_MI; name = "mi"; break;
+        case OP_FLOAT_LE:    condition = ARM64_LS; name = "ls"; break;
+        case OP_FLOAT_GT:    condition = ARM64_GT; name = "gt"; break;
+        case OP_FLOAT_GE:    condition = ARM64_GE; name = "ge"; break;
+        default: break;
+    }
+    if (op <= OP_FLOAT_SLASH) { emit_word(e, arm64_fmov_to_x(ARM64_X0, 0), "fmov x0, d0"); return; }
+    emit_word(e, arm64_fcmp(0, 1), "fcmp d0, d1");
+    emit_word(e, arm64_cset(ARM64_X0, condition), "cset x0, %s", name);
+}
+
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
     switch (expr->kind) {
         case EXPR_INT:
             load_constant(e, ARM64_X0, (uint64_t)expr->as.int_value, NULL);
             break;
+
+        case EXPR_FLOAT: {
+            char text[40];
+            float_to_text(float_of(expr->as.int_value), text, sizeof(text));
+            load_constant(e, ARM64_X0, (uint64_t)expr->as.int_value, text);
+            break;
+        }
 
         case EXPR_ATOM:
         case EXPR_STRING:
@@ -949,6 +980,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (e->failed) return;
             if (expr->as.unary.op == OP_MINUS) {
                 emit_word(e, arm64_neg(ARM64_X0, ARM64_X0), "neg x0, x0");
+            } else if (expr->as.unary.op == OP_FLOAT_MINUS) {
+                emit_word(e, arm64_flip_sign(ARM64_X0, ARM64_X0), "eor x0, x0, #0x8000000000000000  ; turns the sign of a decimal around");
             } else if (expr->as.unary.op == OP_NOT) {
                 emit_word(e, arm64_cmp_immediate(ARM64_X0, 0), "cmp x0, #0");
                 emit_word(e, arm64_cset(ARM64_X0, ARM64_EQ), "cset x0, eq");
@@ -986,6 +1019,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (e->failed) return;
             emit_word(e, arm64_mov(ARM64_X1, ARM64_X0), "mov x1, x0");
             load_slot(e, ARM64_X0, left_slot);
+
+            if (op_is_float(expr->as.binary.op)) { emit_float_operator(e, expr->as.binary.op); break; }
 
             switch (expr->as.binary.op) {
                 case OP_PLUS:    emit_word(e, arm64_add(0, 0, 1), "add x0, x0, x1"); break;
@@ -1394,6 +1429,46 @@ void codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t 
     arena_write_begin(rt, &rt->trampolines, stub, sizeof(code));
     memcpy(writable, code, sizeof(code));
     arena_write_end(rt, &rt->trampolines, stub, sizeof(code));
+}
+
+/* The code between edit and a C function with decimals, for library_function(m, "double pow(double x, double y)"). Edit
+ * puts every value in the ordinary registers. C wants its decimals in d0, d1, ..., and the rest in the ordinary ones,
+ * without gaps. Gives the length. */
+size_t codegen_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target) {
+    size_t n = 0;
+    int words = 0, floats = 0;
+#define PUT(word) do { put_u32(code + n, word); n += 4; } while (0)
+    PUT(ARM64_PUSH_FRAME);
+    PUT(ARM64_SET_FRAME);
+    for (int i = 0; i < count; i++) {
+        if (types[i] == C_DOUBLE || types[i] == C_FLOAT) {
+            PUT(arm64_fmov_from_x(floats, i));
+            if (types[i] == C_FLOAT) PUT(arm64_fcvt_to_32(floats, floats));
+            floats++;
+        } else {
+            if (words != i) PUT(arm64_mov(words, i));
+            words++;
+        }
+    }
+    size_t load = n;
+    PUT(0);                                                   /* ldr x16, target: below, when its place is known */
+    PUT(ARM64_BLR_X16);
+    if (result == C_FLOAT) PUT(arm64_fcvt_to_64(0, 0));
+    if (result == C_FLOAT || result == C_DOUBLE) PUT(arm64_fmov_to_x(ARM64_X0, 0));
+    else if (result == C_INT) PUT(arm64_sxtw(ARM64_X0, ARM64_X0));
+    else if (result == C_UNSIGNED) PUT(arm64_uxtw(ARM64_X0, ARM64_X0));
+    else if (result == C_SHORT) PUT(arm64_sxth(ARM64_X0, ARM64_X0));
+    else if (result == C_UNSIGNED_SHORT) PUT(arm64_uxth(ARM64_X0, ARM64_X0));
+    else if (result == C_SIGNED_CHAR) PUT(arm64_sxtb(ARM64_X0, ARM64_X0));
+    else if (result == C_UNSIGNED_CHAR) PUT(arm64_uxtb(ARM64_X0, ARM64_X0));
+    else if (result == C_VOID) PUT(arm64_movz(ARM64_X0, 0));
+    PUT(ARM64_POP_FRAME);
+    PUT(ARM64_RET);
+    if (n % 8 != 0) PUT(ARM64_NOP);
+    put_u32(code + load, arm64_ldr_literal(ARM64_X16, (int32_t)(n - load)));
+    put_u64(code + n, (uint64_t)(uintptr_t)target);
+#undef PUT
+    return n + 8;
 }
 
 /* A func starts with the address of its captures in x9: each one goes into a slot, and is a variable from then on. */

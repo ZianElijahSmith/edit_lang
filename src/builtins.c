@@ -23,6 +23,15 @@ static const Builtin BUILTINS[] = {
     BUILTIN("integer_to_string", 1, false, rt_builtin_integer_to_string),
     BUILTIN("hex_to_string",     1, false, rt_builtin_hex_to_string),
     BUILTIN("string_to_integer", 1, false, rt_builtin_string_to_integer),
+    BUILTIN("print_float",       1, false, rt_builtin_print_float),
+    BUILTIN("float_to_string",   1, false, rt_builtin_float_to_string),
+    BUILTIN("float_to_string",   2, true,  rt_builtin_float_to_string_digits),
+    BUILTIN("string_to_float",   1, false, rt_builtin_string_to_float),
+    BUILTIN("integer_to_float",  1, false, rt_builtin_integer_to_float),
+    BUILTIN("float_to_integer",  1, true,  rt_builtin_float_to_integer),
+    BUILTIN("float_round",       1, false, rt_builtin_float_round),
+    BUILTIN("float_round",       2, true,  rt_builtin_float_round_digits),
+    BUILTIN("float_sqrt",        1, false, rt_builtin_float_sqrt),
     BUILTIN("print_value",       1, false, rt_builtin_print_value),
     BUILTIN("raise",             1, true,  rt_builtin_raise),
     BUILTIN("free_all",          1, true,  rt_builtin_free_all),
@@ -129,6 +138,10 @@ static const struct { const char *short_name; const char *full_name; } SHORT_NAM
     { "inspect_bin", "inspect_binary" },
     { "code_len",    "code_length" },
     { "alloc",       "allocate" },
+    { "int_to_float", "integer_to_float" },
+    { "float_to_int", "float_to_integer" },
+    { "str_to_float", "string_to_float" },
+    { "float_to_str", "float_to_string" },
     { "unquote",     "bake" },   /* Elixir's name; not short, but people will try it */
 };
 

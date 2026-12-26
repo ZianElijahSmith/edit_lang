@@ -444,7 +444,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         }
         return;
     }
-    if (pat->kind == EXPR_INT) {
+    if (pat->kind == EXPR_INT || pat->kind == EXPR_FLOAT) {
         x64_mov_rax_imm(e, pat->as.int_value);
         uint8_t mov_rcx_rax[3] = { 0x48, 0x89, 0xc1 };
         emit_insn(e, mov_rcx_rax, 3, "mov rcx, rax");
@@ -657,11 +657,50 @@ static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
     e->current_line = saved_line;
 }
 
+/* The words in rax and rcx as decimals: they go into the registers for those, xmm0 and xmm1, and the result comes back to rax. */
+static void emit_float_operator(Emitter *e, OpKind op) {
+    uint8_t left[5] = { 0x66, 0x48, 0x0f, 0x6e, 0xc0 }, right[5] = { 0x66, 0x48, 0x0f, 0x6e, 0xc9 };
+    emit_insn(e, left, 5, "movq xmm0, rax");
+    emit_insn(e, right, 5, "movq xmm1, rcx");
+    if (op <= OP_FLOAT_SLASH) {
+        uint8_t code = op == OP_FLOAT_PLUS ? 0x58 : op == OP_FLOAT_MINUS ? 0x5c : op == OP_FLOAT_STAR ? 0x59 : 0x5e;
+        const char *name = op == OP_FLOAT_PLUS ? "addsd" : op == OP_FLOAT_MINUS ? "subsd" : op == OP_FLOAT_STAR ? "mulsd" : "divsd";
+        uint8_t work[4] = { 0xf2, 0x0f, code, 0xc1 }, back[5] = { 0x66, 0x48, 0x0f, 0x7e, 0xc0 };
+        emit_insn(e, work, 4, "%s xmm0, xmm1", name);
+        emit_insn(e, back, 5, "movq rax, xmm0");
+        return;
+    }
+    /* With nan every comparison is 0, and only != is 1. "above" is false then, and for == and != the parity flag tells. */
+    bool turned = op == OP_FLOAT_LT || op == OP_FLOAT_LE;   /* a < b is b > a */
+    uint8_t compare[4] = { 0x66, 0x0f, 0x2e, turned ? 0xc8 : 0xc1 };
+    emit_insn(e, compare, 4, turned ? "ucomisd xmm1, xmm0" : "ucomisd xmm0, xmm1");
+    if (op == OP_FLOAT_EQ || op == OP_FLOAT_NEQ) {
+        bool equal = op == OP_FLOAT_EQ;
+        uint8_t set[3] = { 0x0f, equal ? 0x94 : 0x95, 0xc0 }, parity[3] = { 0x0f, equal ? 0x9b : 0x9a, 0xc1 }, both[2] = { equal ? 0x20 : 0x08, 0xc8 };
+        emit_insn(e, set, 3, equal ? "sete al" : "setne al");
+        emit_insn(e, parity, 3, equal ? "setnp cl  ; not nan" : "setp cl  ; nan");
+        emit_insn(e, both, 2, equal ? "and al, cl" : "or al, cl");
+    } else {
+        bool or_equal = op == OP_FLOAT_LE || op == OP_FLOAT_GE;
+        uint8_t set[3] = { 0x0f, or_equal ? 0x93 : 0x97, 0xc0 };
+        emit_insn(e, set, 3, or_equal ? "setae al" : "seta al");
+    }
+    uint8_t extend[4] = { 0x48, 0x0f, 0xb6, 0xc0 };
+    emit_insn(e, extend, 4, "movzx rax, al");
+}
+
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
     switch (expr->kind) {
         case EXPR_INT:
             x64_mov_rax_imm(e, expr->as.int_value);
             break;
+
+        case EXPR_FLOAT: {
+            char text[40];
+            float_to_text(float_of(expr->as.int_value), text, sizeof(text));
+            x64_mov_reg_imm64(e, REG_RAX, (uint64_t)expr->as.int_value, text);
+            break;
+        }
 
         case EXPR_ATOM:
         case EXPR_STRING: {
@@ -940,6 +979,9 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (expr->as.unary.op == OP_MINUS) {
                 uint8_t b[3] = { 0x48, 0xf7, 0xd8 };
                 emit_insn(e, b, 3, "neg rax");
+            } else if (expr->as.unary.op == OP_FLOAT_MINUS) {
+                uint8_t b[5] = { 0x48, 0x0f, 0xba, 0xf8, 0x3f };
+                emit_insn(e, b, 5, "btc rax, 63  ; turns the sign of a decimal around");
             } else if (expr->as.unary.op == OP_NOT) {
                 uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
                 uint8_t sete[3]    = { 0x0f, 0x94, 0xc0 };
@@ -1001,6 +1043,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             uint8_t mov_rcx_rax[3] = { 0x48, 0x89, 0xc1 };
             emit_insn(e, mov_rcx_rax, 3, "mov rcx, rax");
             x64_mov_reg_from_rbp(e, REG_RAX, lhs_slot);
+
+            if (op_is_float(expr->as.binary.op)) { emit_float_operator(e, expr->as.binary.op); break; }
 
             switch (expr->as.binary.op) {
                 case OP_PLUS:    { uint8_t b[3] = { 0x48, 0x01, 0xc8 }; emit_insn(e, b, 3, "add rax, rcx"); break; }
@@ -1439,6 +1483,46 @@ void codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t 
     arena_write_begin(rt, &rt->trampolines, stub, sizeof(code));
     memcpy(writable, code, sizeof(code));
     arena_write_end(rt, &rt->trampolines, stub, sizeof(code));
+}
+
+/* The code between edit and a C function with decimals, for library_function(m, "double pow(double x, double y)"). Edit
+ * puts every value in the ordinary registers. C wants its decimals in xmm0, xmm1, ..., and the rest in the ordinary ones,
+ * without gaps. Gives the length. */
+size_t codegen_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target) {
+    static const uint8_t NUMBER[EDIT_MAX_ARGS] = { 7, 6, 2, 1, 8, 9 };   /* rdi, rsi, rdx, rcx, r8, r9 */
+    size_t n = 0;
+    int words = 0, floats = 0;
+#define PUT(...) do { const uint8_t bytes[] = { __VA_ARGS__ }; memcpy(code + n, bytes, sizeof(bytes)); n += sizeof(bytes); } while (0)
+    PUT(0x55);                                                /* push rbp */
+    PUT(0x48, 0x89, 0xe5);                                    /* mov rbp, rsp */
+    for (int i = 0; i < count; i++) {
+        uint8_t from = NUMBER[i];
+        if (types[i] == C_DOUBLE || types[i] == C_FLOAT) {
+            uint8_t to = (uint8_t)floats++;
+            PUT(0x66, 0x48 | from >> 3, 0x0f, 0x6e, (uint8_t)(0xc0 | to << 3 | (from & 7)));                        /* movq xmm_to, from */
+            if (types[i] == C_FLOAT) PUT(0xf2, 0x0f, 0x5a, (uint8_t)(0xc0 | to << 3 | to));                         /* cvtsd2ss */
+        } else {
+            uint8_t to = NUMBER[words++];
+            if (to != from) PUT((uint8_t)(0x48 | (from >> 3) << 2 | to >> 3), 0x89, (uint8_t)(0xc0 | (from & 7) << 3 | (to & 7)));   /* mov to, from */
+        }
+    }
+    PUT(0xb8, (uint8_t)floats, 0, 0, 0);                      /* mov eax, how many: functions like printf want to know */
+    PUT(0x49, 0xbb);                                          /* mov r11, target */
+    put_u64(code + n, (uint64_t)(uintptr_t)target);
+    n += 8;
+    PUT(0x41, 0xff, 0xd3);                                    /* call r11 */
+    if (result == C_FLOAT) PUT(0xf3, 0x0f, 0x5a, 0xc0);       /* cvtss2sd xmm0, xmm0 */
+    if (result == C_FLOAT || result == C_DOUBLE) PUT(0x66, 0x48, 0x0f, 0x7e, 0xc0);   /* movq rax, xmm0 */
+    else if (result == C_INT) PUT(0x48, 0x63, 0xc0);          /* movsxd rax, eax */
+    else if (result == C_UNSIGNED) PUT(0x89, 0xc0);           /* mov eax, eax */
+    else if (result == C_SHORT) PUT(0x48, 0x0f, 0xbf, 0xc0);  /* movsx rax, ax */
+    else if (result == C_UNSIGNED_SHORT) PUT(0x0f, 0xb7, 0xc0);
+    else if (result == C_SIGNED_CHAR) PUT(0x48, 0x0f, 0xbe, 0xc0);
+    else if (result == C_UNSIGNED_CHAR) PUT(0x0f, 0xb6, 0xc0);
+    else if (result == C_VOID) PUT(0x31, 0xc0);               /* xor eax, eax */
+    PUT(0x5d, 0xc3);                                          /* pop rbp; ret */
+#undef PUT
+    return n;
 }
 
 /* A func starts with the address of its captures in rax: each one goes into a slot, and is a variable from then on. */

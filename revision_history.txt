@@ -681,20 +681,6 @@ tests now
   two thirds of the time they took. Not run on the phone yet.
 
 
-2026-12-26: :help explains everything
--------------------------------------
-- :help NAME used to give one line. Now every word of the language, every operator, every
-  special name and every function has a longer text too: what it does, what it gives back,
-  what to look out for, an example that you can type in, and what to look at next.
-  :help bake was the reason for it.
-- The texts are in src/help_details.c. "make test" runs every example and compares what it
-  prints with the comments in it, and it fails if a word or function has no text.
-- :help knows the operators now (+ & == % |> and the others), defmodule, main and atom.
-- :help print explains the function print. The topic of that name is called printing.
-- Fixed: about once in 6000 times, a Ctrl+C right after Enter was ignored until the next
-  key. The terminal threw away the typed keys just before edit read them, and edit then
-  waited for more with Ctrl+C on hold.
-
 2026-12-26: bake instead of unquote  [8ad33f1]
 ----------------------------------------------
 
@@ -711,3 +697,49 @@ removed
 
 tests now
 - edit: 236 (1 new). melbox: 105. prompt at a terminal: 42. Not run on the phone yet.
+
+
+2026-12-26: :help explains everything  [9a6f6c6]
+------------------------------------------------
+- :help NAME used to give one line. Now every word of the language, every operator, every
+  special name and every function has a longer text too: what it does, what it gives back,
+  what to look out for, an example that you can type in, and what to look at next.
+  :help bake was the reason for it.
+- The texts are in src/help_details.c. "make test" runs every example and compares what it
+  prints with the comments in it, and it fails if a word or function has no text.
+- :help knows the operators now (+ & == % |> and the others), defmodule, main and atom.
+- :help print explains the function print. The topic of that name is called printing.
+- Fixed: about once in 6000 times, a Ctrl+C right after Enter was ignored until the next
+  key. The terminal threw away the typed keys just before edit read them, and edit then
+  waited for more with Ctrl+C on hold.
+
+
+2026-12-26: Decimals
+--------------------
+
+new: numbers with a point
+- 3.5, 1_000.25 and 1.5e-3 are decimals: 64-bit floats, one word each.
+- They have operators of their own: +. -. *. /. and <. <=. >. >=. ==. !=. and -.x for minus
+  x. A word doesn't say what it is, and the processor has different instructions for the
+  two, so the program picks with + or +.
+- print_float, float_to_string, string_to_float, integer_to_float, float_to_integer,
+  float_round and float_sqrt. float_round(x, 2) and float_to_string(x, 2) take a number of
+  digits, for prices: "2.50".
+- <<x::32-float>> and <<x::64-float>> write and read them in binaries, also with little.
+- C functions with double and float: library_function(m, "double pow(double x, double y)").
+  The line is the one from the C manual. With it, a function that gives an int doesn't need
+  signed_32 anymore.
+- The prompt shows 3.5 +. 1.0 as 4.5. For a variable it can't be sure, so it adds a remark:
+  4616752568008179712  (as a decimal: 4.5).
+- 10_decimals.edit is an example with all of it.
+
+mistakes that are errors now
+- 1.5 + 2, 1.5 +. 2, print(1.5), float_sqrt(2), "#{1.5}", <<1.5>>: each says what to write.
+  edit doesn't follow variables, so x + 1 with a decimal in x still gives a strange number.
+
+changed
+- There's no "every number is a whole number" error anymore.
+- edit_lang is linked with the math library (-lm), so library_open("") has sin and pow too.
+
+tests now
+- edit: 251 (13 new). melbox: 105. prompt at a terminal: 42. Not run on the phone yet.

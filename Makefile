@@ -13,7 +13,7 @@ else
 $(error edit makes x86-64 or ARM64 machine code; this machine is $(MACHINE) (a 32-bit OS on a Raspberry Pi says armv7l: install the 64-bit one))
 endif
 
-SOURCES := src/ast.c src/syntax_elixir.c src/builtins.c $(BACKEND) src/runtime.c src/library.c src/functions.c src/help.c src/help_details.c src/colors.c src/history.c src/complete.c src/line_editor.c src/prompt.c src/main.c
+SOURCES := src/ast.c src/syntax_elixir.c src/builtins.c $(BACKEND) src/runtime.c src/library.c src/functions.c src/decimals.c src/help.c src/help_details.c src/colors.c src/history.c src/complete.c src/line_editor.c src/prompt.c src/main.c
 OBJECTS := $(SOURCES:.c=.o)
 TARGET := edit_lang
 
@@ -34,7 +34,7 @@ sandbox:
 	$(MAKE) -C sandbox CC=$(CC)
 
 $(TARGET): $(OBJECTS)
-	$(CC) $(CFLAGS) -o $@ $(OBJECTS) -ldl
+	$(CC) $(CFLAGS) -o $@ $(OBJECTS) -ldl -lm
 
 src/%.o: src/%.c src/edit.h src/builtins.h src/arm64.h src/colors.h src/prompt.h
 	$(CC) $(CFLAGS) -c -o $@ $<

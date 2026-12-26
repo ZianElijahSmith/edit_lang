@@ -21,7 +21,7 @@ enum {
 
 /* Condition codes, for b.cond and cset. */
 enum {
-    ARM64_EQ = 0, ARM64_NE = 1, ARM64_GE = 10, ARM64_LT = 11, ARM64_GT = 12, ARM64_LE = 13
+    ARM64_EQ = 0, ARM64_NE = 1, ARM64_MI = 4, ARM64_LS = 9, ARM64_GE = 10, ARM64_LT = 11, ARM64_GT = 12, ARM64_LE = 13
 };
 
 #define ARM64_RD(r)  ((uint32_t)(r) & 31u)
@@ -74,6 +74,25 @@ static inline uint32_t arm64_cmp_immediate(int n, uint32_t value) { return 0xf10
 static inline uint32_t arm64_cmn_immediate(int n, uint32_t value) { return 0xb100001fu | ((value & 0xfffu) << 10) | ARM64_RN(n); }
 /* cset xD, condition (csinc xD, xzr, xzr, the opposite condition) */
 static inline uint32_t arm64_cset(int d, int condition)      { return 0x9a9f07e0u | ((uint32_t)(condition ^ 1) << 12) | ARM64_RD(d); }
+
+/* Decimals. fmov dD, xN and fmov xD, dN copy the 64 bits between the two kinds of registers. */
+static inline uint32_t arm64_fmov_from_x(int d, int n)   { return 0x9e670000u | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_fmov_to_x(int d, int n)     { return 0x9e660000u | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_fadd(int d, int n, int m)   { return 0x1e602800u | ARM64_RM(m) | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_fsub(int d, int n, int m)   { return 0x1e603800u | ARM64_RM(m) | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_fmul(int d, int n, int m)   { return 0x1e600800u | ARM64_RM(m) | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_fdiv(int d, int n, int m)   { return 0x1e601800u | ARM64_RM(m) | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_fcmp(int n, int m)          { return 0x1e602000u | ARM64_RM(m) | ARM64_RN(n); }
+static inline uint32_t arm64_fcvt_to_32(int d, int n)    { return 0x1e624000u | ARM64_RN(n) | ARM64_RD(d); }   /* fcvt sD, dN */
+static inline uint32_t arm64_fcvt_to_64(int d, int n)    { return 0x1e22c000u | ARM64_RN(n) | ARM64_RD(d); }   /* fcvt dD, sN */
+/* eor xD, xN, #0x8000000000000000: the highest bit, a decimal's sign */
+static inline uint32_t arm64_flip_sign(int d, int n)     { return 0xd2410000u | ARM64_RN(n) | ARM64_RD(d); }
+/* A small number in the low bits of a register, made into a whole word */
+static inline uint32_t arm64_sxtb(int d, int n)          { return 0x93401c00u | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_sxth(int d, int n)          { return 0x93403c00u | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_sxtw(int d, int n)          { return 0x93407c00u | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_uxtb(int d, int n)          { return 0x53001c00u | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_uxtw(int d, int n)          { return 0x2a0003e0u | ARM64_RM(n) | ARM64_RD(d); }   /* mov wD, wN */
 
 /* Byte order: rev xD, xN (all 8 bytes); rev wD, wN (low 4, clears the top half);
  * rev16 wD, wN then uxth wD, wD (low 2 bytes only) */

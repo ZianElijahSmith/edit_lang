@@ -1,0 +1,32 @@
+# Decimals: numbers with a point. Each one is a word of 64 bits, like everything in edit.
+
+x = 3.5 +. 4.2                       # +. takes both words as decimals
+print_float(x)
+print_hex(1.5)                       # the 64 bits of 1.5
+
+# the average of some temperatures
+days = [21.5, 19.0, 24.25]
+total = list_reduce(days, 0.0, func sum, day -> sum +. day end)
+average = total /. integer_to_float(list_length(days))
+print_string("average: #{float_to_string(average, 1)}")
+
+def fahrenheit(celsius) do: celsius *. 1.8 +. 32.0
+for day in days do: print_string("#{float_to_string(day, 1)} C is #{float_to_string(fahrenheit(day), 1)} F")
+
+# a sensor sends 32-bit decimals, the lowest byte first
+packet = <<7, 21.5::32-little-float, 1013.25::32-little-float>>
+<<sensor, warm::32-little-float, pressure::32-little-float>> = packet
+print_string("sensor #{sensor}: #{float_to_string(warm)} C, #{float_to_string(pressure)} hPa")
+
+# C functions with decimals: give library_function the whole line from the C manual
+c = library_open("")
+pow = library_function(c, "double pow(double x, double y)")
+sin = library_function(c, "double sin(double x)")
+print_float(pow.(2.0, 10.0))
+print_float(float_round(sin.(3.14159265358979 /. 6.0), 6))
+
+# the same 64 bits, taken as a whole number, show how a decimal is built
+def exponent(number) do: ((number >> 52) & 0x7ff) - 1023
+print(exponent(8.0))                 # 8.0 is 1.0 * 2^3
+free_all(days)
+free(packet)

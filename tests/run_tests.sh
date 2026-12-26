@@ -442,8 +442,8 @@ assert_eq "a call to an address without code" "edit: segmentation fault (0x10 wa
 edit: segmentation fault (0x0 was called, but there is no code there) in top level, line 1
 edit: line 1: :f is a name, not an address: use f(...) or code_address(:f).(...)
 edit: line 1: too many arguments (max 6)
-edit: line 1:8: unexpected character '.' (every number is a whole number)" \
-  "$(code $'def f(x) do\n  y = x.(1)\n  y\nend\nf(16)'; code 'code_address(:none).()'; code ':f.(1)'; code '9.(1, 2, 3, 4, 5, 6, 7)'; code 'print(1.5)')"
+edit: line 1:4: unexpected character '.' (a number has only one point)" \
+  "$(code $'def f(x) do\n  y = x.(1)\n  y\nend\nf(16)'; code 'code_address(:none).()'; code ':f.(1)'; code '9.(1, 2, 3, 4, 5, 6, 7)'; code '1.2.3')"
 assert_eq "a line can start with @name and any operator" $'=> 7\n=> 1\n=> 1\n=> 3\n=> 3' \
   "$(printf '@x = 7\n@x %% 2\n@x and 1\n@x >> 1\n@x 3\n' | "$BIN" 2>&1)"
 assert_eq "--version" "yes" "$("$BIN" --version | grep -qE '^edit_lang [0-9]+\.[0-9]+\.[0-9]+ \((x86-64|ARM64)\)$' && echo yes)"
@@ -761,7 +761,7 @@ done
 assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
 
 # ... and so does every word of the language, with a longer text and an example (src/help_details.c)
-names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{"
+names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{ +. -. *. /. <. <=. >. >=. ==. !=. float decimal"
 missing=$(set -f; for name in $names; do printf 'print_string("=== %s")\n:help %s\n' "${name//#/\\#}" "$name"; done | "$BIN" 2>&1 |
   awk '/^=== / { if (name != "" && !seen) print name; name = $2; seen = 0 } /^Example$/ { seen = 1 } END { if (!seen) print name }')
 assert_eq "every word and builtin has a longer help text" "" "$missing"
@@ -851,7 +851,7 @@ assert_eq "a binary in alter, with bake" "9 97 98" \
 assert_eq "mistakes in a binary say what's wrong" \
 "edit: line 1:7: a binary holds whole bytes, and these sizes leave 3 bits over (add 0::5 to fill the last byte)
 edit: line 1:12: this text would start in the middle of a byte: the sizes before it leave 4 bits over
-edit: line 1:6: after :: comes a number of bits from 1 to 64, little, big or binary, like x::16 or x::32-little
+edit: line 1:6: after :: comes a number of bits from 1 to 64, little, big, float or binary, like x::16 or x::32-little
 edit: line 1:15: little turns whole bytes around, so the bits have to be 8, 16, 24, ... 64
 edit: line 1:9: the >> before this ends the binary (a shift inside << >> needs parentheses: <<(x >> 1)>>)
 edit: <<...>> = x takes a text or a binary apart, and this is 5 (bytes_at(address, length) makes a binary from memory), called from top level, line 1
@@ -1128,6 +1128,64 @@ assert_eq "mistakes with C libraries" $'library_function: there\'s no "nope" in 
   "$(for c in 'library_function(library_open(""), "nope")' 'library_function(5, "a")' 'c = library_open(""); library_close(c); library_function(c, "strlen")' 'library_open("libnope.so")'; do code "$c"; done | sed "s/^edit: //;s/, called from.*//;s/^library_open: libnope.so: .*/1/")"
 assert_eq "an error in C code, and one that leaves C code, get to the rescue" "segmentation fault stop 1" \
   "$(code $'c = library_open("")\ntry do\n  library_function(c, "strlen").(5)\nrescue e\n  write_string(string_slice(e, 0, 18) <> " ")\nend\nm = allocate(16)\ntry do\n  library_function(c, "qsort").(m, 2, 8, func a, b -> raise("stop") end)\nrescue e\n  print_string(string_slice(e, 0, 4) <> " 1")\nend')"
+
+# ---- decimals ----
+
+assert_eq "decimals: + - * /, their order, and minus" "7.7|0.30000000000000004|0.5|-9.0|-1.5|-2.5|2.0" \
+  "$(code $'x = 1.5\nprint_float(3.5 +. 4.2); print_float(0.1 +. 0.2); print_float(10.0 /. 4.0 -. 1.0 *. 2.0)\nprint_float((1.0 -. 4.0) *. 3.0); print_float(-.x); print_float(-2.5); print_float(3.5 -.x)' | paste -sd'|')"
+assert_eq "decimals: comparing, also with nan and -0.0" "[1, 0, 0, 1, 1, 0]|[0, 0, 1, 1, 0, 1]|[1, 0, 0, 1, 1]|[0, 0, 0, 0, 0, 1]|infinity -infinity nan" \
+  "$(code $'nan = 0.0 /. 0.0\ndef all(a, b) do: print_value([a <. b, a >. b, a ==. b, a !=. b, a <=. b, a >=. b])\nall(1.0, 2.0)\nprint_value([2.0 <. 1.0, 2.0 <=. 1.0, 2.0 >. 1.0, 2.0 >=. 1.0, 2.0 ==. 1.0, 2.0 !=. 1.0])\nprint_value([0.0 ==. -0.0, 0.0 !=. -0.0, 1.5 >. 1.5, 1.5 >=. 1.5, 1.5 <=. 1.5])\nprint_value([nan <. 1.0, nan <=. 1.0, 1.0 >. nan, nan >=. nan, nan ==. nan, nan !=. nan])\nprint_string(float_to_string(1.0 /. 0.0) <> " " <> float_to_string(-1.0 /. 0.0) <> " " <> float_to_string(nan))' | paste -sd'|')"
+assert_eq "decimals are written so that they read back the same" "1000.25 1.5e-7 1.0e20 123456789.125 1.7976931348623157e308 2.2250738585072014e-308 5.0e-324 0.1 0.3333333333333333|0x3ff8000000000000" \
+  "$(code $'for x in [1_000.25, 1.5e-7, 1.0E+20, 123456789.125, 1.7976931348623157e308, 2.2250738585072014e-308, 5.0e-324, 0.1, 1.0 /. 3.0] do: write_string(float_to_string(x) <> " ")\nprint_string("")\nprint_hex(1.5)' | sed 's/ $//' | paste -sd'|')"
+assert_eq "decimals: rounding, a half goes away from 0" "3.0 -3.0 0.0 3.14 2.68 1.0 5.0|2.50 0.13 -0.13 0.00 3 1.00 100000000000000000000.0 -721370819895969.63 10 -1.00" \
+  "$(code $'for x in [float_round(2.5), float_round(-2.5), float_round(-0.2), float_round(3.14159, 2), float_round(2.6751, 2), float_round(1.005, 2), float_round(5.0, 20)] do: write_string(float_to_string(x) <> " ")\nprint_string("")\nfor x in [float_to_string(2.5, 2), float_to_string(0.125, 2), float_to_string(-0.125, 2), float_to_string(-0.001, 2), float_to_string(2.5, 0), float_to_string(1.005, 2), float_to_string(1.0e20, 1), float_to_string(-721370819895969.625, 2), float_to_string(9.5, 0), float_to_string(-0.99609375, 2)] do: write_string(x <> " ")\nprint_string("")' | sed 's/ $//' | paste -sd'|')"
+assert_eq "decimals to whole numbers, texts, and back" "-3|7.0|2.5 5.0 0.0 -0.5|3.0|9223372036854774784" \
+  "$(code $'print(float_to_integer(-3.99)); print_float(integer_to_float(7))\nprint_string("#{float_to_string(string_to_float("2.5 kg"))} #{float_to_string(string_to_float("5"))} #{float_to_string(string_to_float("x"))} #{float_to_string(string_to_float(" -.5"))}")\nprint_float(float_sqrt(9.0)); print(float_to_integer(9223372036854774784.0))' | paste -sd'|')"
+assert_eq "mix-ups of decimals and whole numbers say what to write" "line 1:5: + is for whole numbers, and one side is a decimal: use +.
+line 1:3: +. is for decimals, and 2 is a whole number: write 2.0
+line 1:10: /. is for decimals, and one side is a whole number: integer_to_float(...) makes a decimal of it
+line 1:5: == is for whole numbers, and one side is a decimal: use ==.
+line 1:5: % is for whole numbers, and one side is a decimal
+line 1:1: - is for whole numbers, and this is a decimal: use -.
+line 1:1: a decimal needs a digit before its point: -0.5
+line 1:1: print is for whole numbers: use print_float for a decimal
+line 1:5: print is for whole numbers: use print_float for a decimal
+line 1:1: float_sqrt takes a decimal, and 2 is a whole number: write 2.0
+line 1:1: print_float takes a decimal, and this is a whole number: integer_to_float(...) makes a decimal of it
+line 1:9: a decimal in a text needs float_to_string: \"#{float_to_string(1.5)}\"
+line 1:1: unexpected character '.' (a decimal needs a digit before its point: 0.5)
+line 1:2: unexpected character '.' (a decimal needs a digit after its point: 5.0)
+line 1:1: this number is too big for a decimal (the biggest is about 1.8e308)
+float_to_integer: 1.0e30 doesn't fit in a 64-bit whole number
+float_to_integer: nan doesn't fit in a 64-bit whole number
+float_round: 0 to 20 digits behind the point, not 21" \
+  "$(for c in '1.5 + 2' 'x +. 2' '1.5 *. x /. list_length(y)' '1.5 == x' '1.5 % 2.0' '-(x +. 1.0)' '-.5' 'print(1.5)' '1.5 |> print' 'float_sqrt(2)' 'print_float(1 + 2)' '"#{1.5}"' '.5' '5.' '1.0e999' 'float_to_integer(1.0e30)' 'float_to_integer(0.0 /. 0.0)' 'float_round(1.5, 21)'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
+assert_eq "decimals in <<...>>" "<<63, 192, 0, 0, 0, 0, 0, 0, 0, 0, 2, 64, 64, 12, 0, 0, 0, 0, 0, 0, 205, 204, 204, 61>>|1.5 2.25 3.5 0.10000000149011612|8|<<31, 224, 0, 0, 0>>|1.5" \
+  "$(code $'b = <<1.5::32-float, 2.25::64-float-little, 3.5::float, 0.1::32-little-float>>\nprint_value(b)\n<<w::32-float, x::64-little-float, y::float, z::little-float-32>> = b\nfor n in [w, x, y, z] do: write_string(float_to_string(n) <> " ")\nprint_string("")\nprint(string_length(<<1.5::float>>))\ns = <<0::1, 1.5::32-float, 0::7>>\n<<_::1, r::32-float, _::7>> = s\nprint_value(s)\nprint_float(r)' | sed 's/ $//' | paste -sd'|')"
+assert_eq "mistakes with decimals in <<...>>" "a decimal needs ::64-float or ::32-float after it, like <<1.5::64-float>>
+::float writes a decimal, and this is a whole number: write 2.0, or integer_to_float(x)
+a float has 32 or 64 bits: x::32-float, x::64-float
+a float can always be below 0, so leave out the signed
+a decimal can't be a part that has to be there: give the part a name (<<x::32-float>>), and compare it with ==." \
+  "$(for c in '<<1.5>>' '<<2::32-float>>' '<<2.0::16-float>>' '<<x::32-float-signed>> = "abcd"' '<<1.5::32-float>> = "abcd"'; do code "$c"; done | sed 's/^edit: line [0-9:]* //')"
+assert_eq "decimals in case, when, bake, source, rewrite and snapshot" "yes 12.56636 0.0|121.0 121.0|((p *. 1.21) -. -.p)|(x /. (1.0 /. 0.0))|221.0" \
+  "$(code $'def area(r) when r >. 0.0 do: 3.14159 *. r *. r\ndef area(_) do: 0.0\ndef price(p) do: p\ndef none(x) do: x /. 1.0\nwrite_string(case 1.5 do\n  2.5 -> "no"\n  1.5 -> "yes"\nend <> " ")\nprint_string(float_to_string(area(2.0)) <> " " <> float_to_string(area(-1.0)))\nrate = 1.21\nalter price(p) do p *. bake(rate) end\nwrite_string(float_to_string(price(100.0)) <> " ")\nrewrite(source(:price))\nprint_float(price(100.0))\nalter price(p) do p *. bake(rate) -. -.p end\nprint_string(string_slice(source(:price), 18, 20))\nalter none(x) do x /. bake(1.0 /. 0.0) end\nprint_string(string_slice(source(:none), 17, 19))\nsnapshot("'"$TMP"$'/float_snapshot.edit")\nload_file("'"$TMP"$'/float_snapshot.edit")\nprint_float(price(100.0))' | paste -sd'|')"
+assert_eq "decimals at the prompt" "=> 4.5|=> 1.5|=> 4609434218613702656  (as a decimal: 1.5)|[4609434218613702656 (1.5), 2]|=> 5|2.5" \
+  "$(prompt '3.5 +. 1.0' 'x = 1.5' 'x' '[1.5, 2]' '5' 'print_float(2.5)' | sed 's/^=> [0-9]*  \[/[/' | paste -sd'|')"
+assert_eq "C functions with decimals: the line from C" "1024.0|24.0|1.5|3|10.5|-7|1.5 2 2.5 3 4|[2.0, 3.0]|5|-5 1" \
+  "$(code $'c = library_open("")\nprint_float(library_function(c, "double pow(double x, double y)").(2.0, 10.0))\nprint_float(library_function(c, "double ldexp(double, int)").(1.5, 4))\nprint_float(library_function(c, "extern float sqrtf(float x);").(2.25))\nprint(library_function(c, "long lround(double)").(2.5))\nprint_float(library_function(c, "float fmaf(float, float, float)").(2.0, 3.0, 4.5))\nprint(library_function(c, "int atoi(const char *text)").("-7"))\nlibrary_function(c, "int printf(const char *format, double a, int b, double c, int d, long e)").("%g %d %g %d %ld\\n", 1.5, 2, 2.5, 3, 4)\nroots = list_map([4.0, 9.0], library_function(c, "double sqrt(double)"))\nprint_string("[" <> float_to_string(list_get(roots, 0)) <> ", " <> float_to_string(list_get(roots, 1)) <> "]")\nprint(library_function(c, "size_t strlen(const char *)").("hello"))\nabsolute = library_function(c, "double fabs(double)")\nprint_string("#{library_function(c, "int atoi(const char *)").("-5")} #{absolute == library_function(c, "double fabs(double x)")}")' | paste -sd'|')"
+assert_eq "mistakes in the line from C" "edit can't pass the C type \"foo\" (it can: int, long, char, double, float, ..., and every pointer)
+the line from C needs a type before every name, like \"double pow(double x, double y)\"
+write what you give it, and not ...: \"int printf(const char *format, double x)\"
+the line from C has no ) at its end, like \"double pow(double x, double y)\"
+edit can't pass the C type \"long double\" (it can: int, long, char, double, float, ..., and every pointer)
+the line from C needs the name of the function before its (, like \"double pow(double x, double y)\"
+there's no \"nope\" in this library
+f takes more than 6 values, and that's the most edit can give
+segmentation fault" \
+  "$(for c in 'double pow(foo x)' 'pow(double)' 'int printf(const char *, ...)' 'double f(double' 'long double f(double)' '(double)' 'double nope(double)' 'int f(int, int, int, int, int, int, double)'; do code "library_function(library_open(\"\"), \"$c\")"; done | sed 's/^edit: library_function: //;s/, called from.*//'
+     code 'library_function(library_open(""), "double strtod(const char *text, void *end)").(5, 0)' | grep -oE 'segmentation fault|called from top level, line 2')"
+assert_eq "example 10 (decimals)" "7.7|0x3ff8000000000000|average: 21.6|21.5 C is 70.7 F|19.0 C is 66.2 F|24.3 C is 75.7 F|sensor 7: 21.5 C, 1013.25 hPa|1024.0|0.5|3" "$(run 10_decimals.edit | paste -sd'|')"
 
 # the example of EXTENDING.txt, with its C half (EDIT_CC: a compiler for another machine)
 CC=${EDIT_CC:-$(command -v gcc || command -v cc)}
