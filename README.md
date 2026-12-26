@@ -1,14 +1,11 @@
 # Edit_lang 
 A language that can edit itself! <br>
 Comes with a sandbox (melbox) for dealing with unverified code from hardware!<br>
+Can deal with 64 bit raw machine code!<br>
 
+https://github.com/user-attachments/assets/256fa035-e474-4dc2-9dcc-fb45918e2dd9
 
-
-https://github.com/user-attachments/assets/53b1e1d1-398e-4c4d-9955-410dcc10752a
-
-
-
-**In Experimental phase, not stable**<br>
+**In Experimental phase**<br>
 Currently works on Linux x86-64 and ARM64 (tested on an Android phone in Termux)<br>
 
 Inspired by Mel Kaye, who wrote self-rewriting programs in raw hexadecimal on the LGP-30, **Edit_lang** is a self-rewriting programming language built around raw 64-bit machine words that can edit itself.
