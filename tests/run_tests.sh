@@ -698,6 +698,16 @@ for name in $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/built
 done
 assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
 
+# every word of the language has a color and can be finished with Tab
+missing=
+for word in $(sed -n '/^static ExTokenKind ex_keyword/,/^}/p' src/syntax_elixir.c | grep -oE '"[a-z]+"' | tr -d '"'); do
+  grep -q "{ \"$word\", COLOR_" src/colors.c || missing="$missing $word"
+done
+assert_eq "every word of the language has its color" "" "$missing"
+printf '1 + 1\n:source f\n:help\n:colors dark\n' | EDIT_COLORS=dark EDIT_HISTORY="$TMP/history" "$BIN" > "$TMP/piped.txt" 2>&1
+assert_eq "no colors, no history and no Out[1] in a pipe" $'=> 2\n0\nerror: only a terminal has colors' \
+  "$(head -1 "$TMP/piped.txt"; { cat "$TMP/piped.txt"; ls "$TMP/history" 2>/dev/null; } | grep -cE $'\e|^/'; tail -1 "$TMP/piped.txt")"
+
 if command -v python3 > /dev/null; then
   assert_eq "the prompt at a terminal (tests/prompt.py)" "0" "$(python3 tests/prompt.py "$BIN" > "$TMP/prompt.txt" 2>&1 || cat "$TMP/prompt.txt"; tail -1 "$TMP/prompt.txt" | grep -oE '[0-9]+ failed' | cut -d' ' -f1)"
 else

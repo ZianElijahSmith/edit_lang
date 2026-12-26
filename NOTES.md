@@ -151,6 +151,15 @@ What a script needs before it's a tool:
 - **`source` lost parentheses** around an assignment inside an operator: `(x = 5) + 1` came out as `x = 5 + 1`, which gives `x` another value. `return` would have had the same problem.
 - **melbox `check`** lists calls to an address, since it can't see what they run.
 
+## 2026-12-25: a prompt like Eli's
+
+- **One input is a whole block,** not a line. The line editor holds all of it and asks the prompt on Enter whether it's finished (`Question.finished`, which uses the tokenizer). So a line further up can still be changed, and history gives blocks back whole.
+- **A text longer than the window** is shown through a window of rows around the cursor. Otherwise its first rows would scroll away, and every key would leave another copy of them behind. When it runs, all of it is drawn once.
+- **The colors have their own small lexer** (`colors.c`), because the real one stops at the first error and half-typed code is full of them. It gives every byte a color, so the drawing doesn't need to know anything about code. A test checks that it knows every word the real one knows.
+- **Colors are off until the prompt turns them on,** so a file or a pipe gets the same bytes as before.
+- **A paste doesn't run by itself** any more, not even its first lines.
+- **Ctrl+C together with another key:** the key was read first, though the terminal had thrown away everything typed before Ctrl+C. Now Ctrl+C goes first.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

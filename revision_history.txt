@@ -344,8 +344,8 @@ tests now
   the phone yet.
 
 
-2026-12-25: a better prompt  [not committed yet]
-------------------------------------------------
+2026-12-25: a better prompt  [ab1630a]
+--------------------------------------
 
 fixed: stability
 - Ctrl+C could end edit_lang, or hang it, when it came while a builtin used the C
@@ -390,8 +390,8 @@ tests now
   phone yet.
 
 
-2026-12-25: an example that reads another program's memory  [not committed yet]
--------------------------------------------------------------------------------
+2026-12-25: an example that reads another program's memory  [ab1630a]
+---------------------------------------------------------------------
 
 one new file
 - 08_memory_scan.edit: finds a text (a password, an SSID) in a running program's memory and
@@ -399,3 +399,36 @@ one new file
   readable one from /proc/PID/mem with open/seek/read, and looks for the word byte by byte.
   Same user as the program (or sudo), and ptrace_scope 0 on some systems.
 - README lists it; a test checks its usage message and exit code.
+
+
+2026-12-25: a prompt like Eli's, with colors  [not committed yet]
+-----------------------------------------------------------------
+
+new at the prompt
+- Colors while typing, and in :source, :asm, :history, :help, results and errors. Eli's dark
+  and light themes: :colors light, or EDIT_COLORS=light for always. NO_COLOR works.
+- In [1]: and Out[1]:. Commands and empty lines aren't counted.
+- A block is one input: every line of it can be changed until it runs. New lines are
+  indented, and end and else go back to where their block started. Alt+Enter: a new line.
+- Tab finishes functions, variables, @attributes, words, commands, :names and files. On a
+  finished name it shows how to call it.
+- Earlier inputs are kept between sessions (~/.local/share/edit_lang/history, 5,000 of them,
+  only readable by you). Up after a few letters shows only what starts with them; Ctrl+R
+  searches. An input that starts with one space isn't kept.
+- Ctrl+_ undoes, Ctrl+Y puts back what was cut.
+
+changed
+- A paste of many lines waits for Enter, and runs as one input.
+- Ctrl+D in an unfinished block no longer drops it; Ctrl+C does.
+
+fixed
+- Another key at the same moment as Ctrl+C was handled before it.
+- When the window got narrower, the line being typed was drawn in the wrong place.
+
+files
+- New: src/colors.c, src/colors.h, src/complete.c, src/history.c. In a pipe the prompt is as it was.
+
+tests now
+- edit: 125 (2 new); tests/prompt.py has 33 tests (12 new), and takes part of a test's name
+  to run only that one. Also with clang -O3, on ARM64 under qemu, and under
+  AddressSanitizer/UBSan with 14,000 bursts of random keys. melbox: 100. Not run on the phone yet.

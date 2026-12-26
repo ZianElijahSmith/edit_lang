@@ -272,17 +272,29 @@ melbox: the code wants to write 5 bytes to /dev/ttyUSB0: 68 65 6c 6c 6f
 `:help` shows how it works, `:help print` explains one function, and `:help text` lists a group of them.
 
 ```
-edit> def add(x, y) do: x + y
-add(x, y) is defined
-edit> name = "Ada" <> "!"
-=> 94705781874736  "Ada!"
-edit> print
+In [1]: def grade(score) do
+   ...:   if score >= 90 do: "top" else: "#{score} points"
+   ...: end
+grade(score) is defined
+In [2]: grade(72)
+Out[2]: 94705781874736  "72 points"
+In [3]: print
 error: line 1: undefined variable 'print' (print is a function: print(x))
-edit> alter add(x, y) do x - y end
-add is now version 2 (:revert add goes back)
+In [4]: alter grade(score) do "always top" end
+grade is now version 2 (:revert grade goes back)
 ```
 
 A word doesn't know that it's a text. The prompt shows the text next to the number when Edit itself put a text at that address.
+
+It works like [Eli](https://github.com/ZianElijahSmith/Eli):
+
+- **Colors** while you type, and in `:source`, `:asm` and `:help`. `:colors light` is for a light window, `:colors off` turns them off. `EDIT_COLORS=light` (or `dark`, `off`) in your shell's settings is for always; `NO_COLOR` works too.
+- **Whole blocks.** Enter runs what's finished, and otherwise starts a new, indented line. `end` moves back to where its block started. The arrow keys go through all the lines. Alt+Enter always starts a new line.
+- **Tab** finishes names of functions, variables, `@attributes`, commands and files. On a finished name it shows how to call it.
+- **Earlier inputs** are kept between sessions, in `~/.local/share/edit_lang/history` (`EDIT_HISTORY=FILE` for another place, `EDIT_HISTORY=` for none). Type a few letters and press Up to see only what starts with them, or search with Ctrl+R. An input that starts with one space isn't kept.
+- **A paste** is one input, and nothing of it runs before Enter. Ctrl+_ undoes a change, and Ctrl+Y puts back what Ctrl+K, Ctrl+U or Ctrl+W took out.
+
+With a pipe, or a terminal that can't move its cursor, the prompt is a plain `edit>` and results start with `=>`.
 
 ## Errors and crash recovery
 
@@ -332,7 +344,9 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/main.c` | The command line |
 | `src/prompt.c`, `src/prompt.h` | The interactive prompt: its commands, and what it shows |
-| `src/line_editor.c` | Typing at the prompt: arrow keys, earlier lines, pasted text |
+| `src/line_editor.c` | Typing at the prompt: blocks, arrow keys, undo, search, pasted text |
+| `src/colors.c`, `src/colors.h` | The colors: themes, and which part of the code gets which |
+| `src/complete.c`, `src/history.c` | What Tab can add; earlier inputs and their file |
 | `src/help.c` | The text behind `:help`, and the hints in error messages |
 | `tests/run_tests.sh`, `tests/prompt.py` | Test suite (`make test` runs it and the sandbox's); `prompt.py` types at a real terminal |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |

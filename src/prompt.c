@@ -6,13 +6,27 @@
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
+static size_t g_number = 0;   /* of the input that's running, at a terminal; 0: a pipe, or a terminal without cursor keys */
+
 static void show_error(const char *message) {
     fflush(stdout);
-    fprintf(stderr, "error: %s\n", message);
+    fprintf(stderr, "%serror: %s%s\n", error_color(), message, error_color_end());
+}
+
+/* What edit_lang says itself, next to what the program shows. */
+__attribute__((format(printf, 1, 2)))
+static void show_info(const char *format, ...) {
+    va_list values;
+    va_start(values, format);
+    fputs(color(COLOR_INFO), stdout);
+    vprintf(format, values);
+    printf("%s\n", color_end());
+    va_end(values);
 }
 
 /* What the program wrote may have ended in the middle of a line. */
@@ -23,7 +37,8 @@ static void start_new_line(void) {
 /* ---------- Commands ---------- */
 
 typedef enum { COMMAND_FUNCTIONS, COMMAND_VARIABLES, COMMAND_HELP, COMMAND_QUIT, COMMAND_LOAD,
-               COMMAND_SOURCE, COMMAND_ASM, COMMAND_HEX, COMMAND_BINARY, COMMAND_ALL, COMMAND_HISTORY, COMMAND_REVERT } Command;
+               COMMAND_SOURCE, COMMAND_ASM, COMMAND_HEX, COMMAND_BINARY, COMMAND_ALL, COMMAND_HISTORY, COMMAND_REVERT,
+               COMMAND_COLORS } Command;
 
 /* The first one of each kind is its name. The others are what people try, too. */
 static const struct { const char *name; Command command; } COMMANDS[] = {
@@ -39,8 +54,11 @@ static const struct { const char *name; Command command; } COMMANDS[] = {
     { "all", COMMAND_ALL }, { "inspect_all", COMMAND_ALL },
     { "history", COMMAND_HISTORY }, { "versions", COMMAND_HISTORY },
     { "revert", COMMAND_REVERT },
+    { "colors", COMMAND_COLORS }, { "color", COMMAND_COLORS },
 };
 #define COMMAND_COUNT (sizeof(COMMANDS) / sizeof(COMMANDS[0]))
+
+const char *prompt_command(size_t index) { return index < COMMAND_COUNT ? COMMANDS[index].name : NULL; }
 
 static bool find_command(const char *word, Command *command) {
     for (size_t i = 0; i < COMMAND_COUNT; i++) {
@@ -94,17 +112,17 @@ static void list_functions(Runtime *rt) {
         if (!cell->ast) continue;
         char who[EDIT_MAX_NAME + 16];
         snprintf(who, sizeof(who), "%s/%d", cell->name, cell->arity);
-        printf("  %-20s v%-4llu (%zu older) %5zu bytes @ %p%s\n",
-               who, (unsigned long long)cell->version, cell->history_count, cell->code_length, (void *)cell->code,
-               cell->raw_patched ? " [raw-patched]" : "");
+        printf("  %-20s %sv%-4llu (%zu older) %5zu bytes @ %p%s%s\n",
+               who, color(COLOR_INFO), (unsigned long long)cell->version, cell->history_count, cell->code_length, (void *)cell->code,
+               cell->raw_patched ? " [raw-patched]" : "", color_end());
         count++;
     }
-    if (count == 0) printf("(no functions of yours yet: def add(x, y) do: x + y makes one. :help all lists edit's own)\n");
+    if (count == 0) show_info("(no functions of yours yet: def add(x, y) do: x + y makes one. :help all lists edit's own)");
 }
 
 /* "a text\n", cut off when it's long. The bytes that aren't letters are written \xNN. */
 static void show_text(const char *text) {
-    putchar('"');
+    printf("%s\"", color(COLOR_STRING));
     size_t shown = 0;
     for (; *text && shown < 60; text++) {
         unsigned char c = (unsigned char)*text;
@@ -116,12 +134,12 @@ static void show_text(const char *text) {
         if ((c & 0xc0) != 0x80) shown++;
         if (shown == 60) while (((unsigned char)text[1] & 0xc0) == 0x80) putchar(*++text);   /* the rest of this letter */
     }
-    fputs(*text ? "\"..." : "\"", stdout);
+    printf("%s%s", *text ? "\"..." : "\"", color_end());
 }
 
 /* "5", or "94705781874736  "hello"" when that's the address of a text edit made */
 static void show_word(Runtime *rt, int64_t value) {
-    printf("%lld", (long long)value);
+    printf("%s%lld%s", color(COLOR_NUMBER), (long long)value, color_end());
     const char *text = rt_known_text(rt, value);
     if (text) {
         fputs("  ", stdout);
@@ -136,10 +154,10 @@ static void list_variables(Runtime *rt) {
         show_word(rt, rt->variables[i]->value);
     }
     for (int i = 0; i < rt->attr_count; i++) {
-        printf("  @%s = ", rt->attrs[i]->name);
+        printf("  %s@%s%s = ", color(COLOR_ATTRIBUTE), rt->attrs[i]->name, color_end());
         show_word(rt, rt->attrs[i]->table[1]);
     }
-    if (rt->variable_count == 0 && rt->attr_count == 0) printf("(no variables yet: x = 5 makes one)\n");
+    if (rt->variable_count == 0 && rt->attr_count == 0) show_info("(no variables yet: x = 5 makes one)");
 }
 
 static void show_replaced(Runtime *rt, const char *name, int arity, bool existed) {
@@ -148,7 +166,7 @@ static void show_replaced(Runtime *rt, const char *name, int arity, bool existed
     if (!existed) {
         char call[160];
         describe_call(cell, call, sizeof(call));
-        printf("%s is defined\n", call);
+        show_info("%s is defined", call);
         return;
     }
     char who[EDIT_MAX_NAME + 16];
@@ -156,7 +174,7 @@ static void show_replaced(Runtime *rt, const char *name, int arity, bool existed
     for (int i = 0; i < rt->cell_count; i++) {
         if (rt->cells[i] != cell && rt->cells[i]->ast && strcmp(rt->cells[i]->name, name) == 0) snprintf(who, sizeof(who), "%s/%d", name, arity);
     }
-    printf("%s is now version %llu (:revert %s goes back)\n", who, (unsigned long long)cell->version, who);
+    show_info("%s is now version %llu (:revert %s goes back)", who, (unsigned long long)cell->version, who);
 }
 
 static void show_help(Runtime *rt, char *argument) {
@@ -186,13 +204,12 @@ static void load(Runtime *rt, char *path) {
     start_new_line();
     if (!ok) {
         fflush(stdout);
-        fprintf(stderr, "error: %s: %s\n", full, error);
+        fprintf(stderr, "%serror: %s: %s%s\n", error_color(), full, error, error_color_end());
         return;
     }
     for (int i = 0; i < rt->cell_count; i++) after += rt->cells[i]->ast != NULL;
-    printf("loaded %s", full);
-    if (after > before) printf(" (%d new function%s: :functions lists them)", after - before, after - before == 1 ? "" : "s");
-    putchar('\n');
+    if (after > before) show_info("loaded %s (%d new function%s: :functions lists them)", full, after - before, after - before == 1 ? "" : "s");
+    else show_info("loaded %s", full);
 }
 
 static void run_function_command(Runtime *rt, Command command, char *argument) {
@@ -228,7 +245,7 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
         case COMMAND_HISTORY: rt_print_history(rt, name); break;
         default:
             if (!rt_revert_cell(rt, name, error, sizeof(error))) show_error(error);
-            else printf("reverted %s/%d to v%llu\n", cell->name, cell->arity, (unsigned long long)cell->version);
+            else show_info("reverted %s/%d to v%llu", cell->name, cell->arity, (unsigned long long)cell->version);
             break;
     }
 }
@@ -251,54 +268,86 @@ static void unknown_command(Runtime *rt, const char *word) {
     show_error(message);
 }
 
-typedef enum { NOT_A_COMMAND, COMMAND_DONE, COMMAND_LEAVE } CommandResult;
+static void choose_colors(const char *theme) {
+    if (g_number == 0) show_error("only a terminal has colors");
+    else if (!colors_choose(*theme ? theme : "?")) show_error("which colors? :colors dark, :colors light or :colors off");
+}
+
+typedef struct {
+    char    *line;       /* the caller frees it */
+    char     word[EDIT_MAX_NAME];
+    bool     known;      /* or else ":word" isn't a command there is */
+    Command  command;
+    char    *argument;
+} CommandLine;
 
 /* ":asm add" is a command. So is "asm add", because no code looks like that, and "functions", unless there's a
  * variable with that name. "source(:add)" is code: source is a builtin. */
-static CommandResult run_command(Runtime *rt, const char *input) {
-    char *line = copy_string(input + strspn(input, " \t"));
+static bool read_command(Runtime *rt, const char *input, CommandLine *out) {
+    *out = (CommandLine){ .command = COMMAND_HELP, .line = copy_string(input + strspn(input, " \t")) };
+    char *line = out->line, *rest = NULL;
     trim_end(line);
-    CommandResult result = NOT_A_COMMAND;
-    char word[EDIT_MAX_NAME], *rest = NULL;
-    Command command = COMMAND_HELP;
+    if (strchr(line, '\n')) return false;
     bool colon = line[0] == ':';
 
-    if (strcmp(line, "?") == 0 || strcmp(line, ":?") == 0) { help_show(); result = COMMAND_DONE; goto done; }
-    if (!take_word(line + colon, word, sizeof(word), &rest)) goto done;
-    bool known = find_command(word, &command);
+    if (strcmp(line, "?") == 0 || strcmp(line, ":?") == 0) {
+        out->known = true;
+        out->argument = line + strlen(line);
+        return true;
+    }
+    if (!take_word(line + colon, out->word, sizeof(out->word), &rest)) return false;
+    out->known = find_command(out->word, &out->command);
     bool apart = isspace((unsigned char)*rest);
     rest += strspn(rest, " \t");
 
     if (*rest == '(' && !apart) {   /* quit(), help(print), load("tools.edit") */
         size_t length = strlen(rest);
-        const CodeCell *own = rt_find_cell_by_name(rt, word);
-        if (!known || (own && own->ast) || rest[length - 1] != ')') goto done;
+        const CodeCell *own = rt_find_cell_by_name(rt, out->word);
+        if (!out->known || (own && own->ast) || rest[length - 1] != ')') return false;
         rest[length - 1] = '\0';
         rest++;
-        if (*rest && (is_builtin_name(word) || !is_plain_name(rest))) goto done;
+        if (*rest && (is_builtin_name(out->word) || !is_plain_name(rest))) return false;
     } else if (colon) {
-        if (!known) {
-            if (*rest && !isalnum((unsigned char)*rest)) goto done;   /* :add |> code_length() */
-            unknown_command(rt, word);
-            result = COMMAND_DONE;
-            goto done;
-        }
-    } else if (!known || strlen(word) == 1 || rt_find_variable(rt, word) || (*rest && (!apart || !is_plain_name(rest)))) {
-        goto done;
+        if (!out->known && *rest && !isalnum((unsigned char)*rest)) return false;   /* :add |> code_length() */
+    } else if (!out->known || strlen(out->word) == 1 || rt_find_variable(rt, out->word) || (*rest && (!apart || !is_plain_name(rest)))) {
+        return false;
     }
+    out->argument = rest;
+    return true;
+}
 
-    result = COMMAND_DONE;
-    switch (command) {
-        case COMMAND_FUNCTIONS: list_functions(rt); break;
-        case COMMAND_VARIABLES: list_variables(rt); break;
-        case COMMAND_HELP:      show_help(rt, rest); break;
-        case COMMAND_LOAD:      load(rt, rest); break;
-        case COMMAND_QUIT:      result = COMMAND_LEAVE; break;
-        default:                run_function_command(rt, command, rest); break;
+typedef enum { NOT_A_COMMAND, COMMAND_DONE, COMMAND_LEAVE } CommandResult;
+
+static CommandResult run_command(Runtime *rt, const char *input) {
+    CommandLine line;
+    CommandResult result = NOT_A_COMMAND;
+    if (read_command(rt, input, &line)) {
+        result = COMMAND_DONE;
+        if (!line.known) unknown_command(rt, line.word);
+        else switch (line.command) {
+            case COMMAND_FUNCTIONS: list_functions(rt); break;
+            case COMMAND_VARIABLES: list_variables(rt); break;
+            case COMMAND_HELP:      show_help(rt, line.argument); break;
+            case COMMAND_LOAD:      load(rt, line.argument); break;
+            case COMMAND_COLORS:    choose_colors(line.argument); break;
+            case COMMAND_QUIT:      result = COMMAND_LEAVE; break;
+            default:                run_function_command(rt, line.command, line.argument); break;
+        }
     }
-done:
-    free(line);
+    free(line.line);
     return result;
+}
+
+/* For the colors while typing: the bytes of the command at the start, or 0. */
+static size_t command_length(Runtime *rt, const char *text) {
+    CommandLine line;
+    size_t length = 0;
+    if (read_command(rt, text, &line) && line.known) {
+        length = strspn(text, " \t");
+        length += strcspn(text + length, " \t\n(");
+    }
+    free(line.line);
+    return length;
 }
 
 /* ---------- Code ---------- */
@@ -324,7 +373,8 @@ static void show_result(Runtime *rt, const Expr *last, int64_t value) {
         }
         return;
     }
-    fputs("=> ", stdout);
+    if (g_number > 0) printf("%sOut[%zu]:%s ", color(COLOR_RESULT), g_number, color_end());
+    else fputs("=> ", stdout);
     show_word(rt, value);
 }
 
@@ -376,9 +426,30 @@ static void stopped(int signal_number) {
     raise(signal_number);
 }
 
-/* One line, without its end. "interactive" is for a terminal the line editor can't use, or a pipe. */
-static LineResult read_line(const char *prompt, bool editor, bool interactive, char **line) {
-    if (editor) return line_editor_read(prompt, line);
+/* A command in the middle of a block is only a line of it. */
+static bool is_lost_command(const char *line) {
+    char word[EDIT_MAX_NAME], *rest, *copy = copy_string(line + strspn(line, " \t"));
+    Command command;
+    bool lost = copy[0] == ':' && take_word(copy + 1, word, sizeof(word), &rest) && find_command(word, &command);
+    free(copy);
+    return lost;
+}
+#define LOST_COMMAND "that's now a line of the unfinished code above. Ctrl+C drops all of it"
+
+/* Whether Enter runs this, or starts a new line. */
+static bool finished(Runtime *rt, const char *text, char *note, size_t size) {
+    if (rt->syntax->incomplete_depth(text) <= 0) return true;
+    CommandLine line;
+    bool command = read_command(rt, text, &line);
+    free(line.line);
+    if (command) return true;
+    const char *last = strrchr(text, '\n');
+    if (last && is_lost_command(last + 1)) snprintf(note, size, LOST_COMMAND);
+    return false;
+}
+
+/* One line, without its end, from a pipe or a terminal the line editor can't use ("interactive"). */
+static LineResult read_line(const char *prompt, bool interactive, char **line) {
     if (interactive) {
         fputs(prompt, stdout);
         fflush(stdout);
@@ -407,69 +478,70 @@ static LineResult read_line(const char *prompt, bool editor, bool interactive, c
     return LINE_END;
 }
 
+/* A command, or lines until they're a whole piece of code. */
+static LineResult read_block(Runtime *rt, bool interactive, char **text) {
+    char *block = NULL;
+    size_t length = 0;
+    for (;;) {
+        char *line;
+        LineResult result = read_line(block ? " ...> " : "edit> ", interactive, &line);
+        if (result == LINE_END && block && !interactive) break;   /* a pipe ended inside a block: running it says what's missing */
+        if (result == LINE_END && block) { clearerr(stdin); result = LINE_CANCELLED; }
+        if (result != LINE_READ) { free(block); return result; }
+        if (!block) {
+            CommandLine command;
+            bool is_command = read_command(rt, line, &command);
+            free(command.line);
+            if (is_command) { *text = line; return LINE_READ; }
+        } else if (interactive && is_lost_command(line)) printf("(" LOST_COMMAND ")\n");
+
+        size_t line_length = strlen(line);
+        char *longer = realloc(block, length + line_length + 2);
+        if (!longer) { free(line); free(block); return LINE_END; }
+        block = longer;
+        memcpy(block + length, line, line_length);
+        length += line_length;
+        block[length++] = '\n';
+        block[length] = '\0';
+        free(line);
+        if (rt->syntax->incomplete_depth(block) <= 0) break;
+    }
+    *text = block;
+    return LINE_READ;
+}
+
 int run_prompt(Runtime *rt) {
     bool interactive = isatty(STDIN_FILENO) != 0;
     bool editor = line_editor_works();
     rt_open_prompt(dying);
     signal(SIGTERM, stopped);
     signal(SIGHUP, stopped);
-    if (interactive) printf("edit_lang " EDIT_VERSION " (" EDIT_MACHINE_NAME "). :help shows how it works, :quit leaves.\n");
-
-    size_t capacity = 1024, length = 0;   /* the lines of an unfinished block */
-    char *block = malloc(capacity);
-    if (!block) return 1;
-    block[0] = '\0';
+    if (editor) {
+        g_number = 1;
+        colors_start();
+        history_open();
+    }
+    if (interactive) show_info("edit_lang " EDIT_VERSION " (" EDIT_MACHINE_NAME "). :help shows how it works, :quit leaves.");
 
     for (;;) {
         start_new_line();
         fflush(stdout);   /* keep results and error messages in order when piped */
         rt_take_interrupt();   /* one that came when nothing was running any more */
-        char *line;
-        LineResult read = read_line(length == 0 ? "edit> " : " ...> ", editor, interactive, &line);
-        if (read == LINE_CANCELLED || (read == LINE_END && interactive && length > 0)) {
-            length = 0;
-            block[0] = '\0';
-            continue;
-        }
-        if (read == LINE_END) {
-            if (length > 0) run_code(rt, block);   /* a pipe ended inside a block: say what's missing */
-            break;
-        }
-        line_editor_remember(line);
+        char *text = NULL, prompt[40];
+        snprintf(prompt, sizeof(prompt), "In [%zu]: ", g_number);
+        const Question question = { .rt = rt, .prompt = prompt, .finished = finished, .command_length = command_length };
+        LineResult read = editor ? line_editor_read(&question, &text) : read_block(rt, interactive, &text);
+        if (read == LINE_CANCELLED) continue;
+        if (read == LINE_END) break;
+        if (editor) history_add(text);
 
-        if (length == 0) {
-            CommandResult result = run_command(rt, line);
-            if (result != NOT_A_COMMAND) {
-                free(line);
-                if (result == COMMAND_LEAVE) break;
-                continue;
-            }
-        } else if (interactive) {
-            char word[EDIT_MAX_NAME], *rest;
-            Command command;
-            char *start = line + strspn(line, " \t");
-            if (*start == ':' && take_word(start + 1, word, sizeof(word), &rest) && find_command(word, &command)) {
-                printf("(that's now a line of the unfinished code above. Ctrl+C drops all of it)\n");
-            }
+        CommandResult result = run_command(rt, text);
+        if (result == NOT_A_COMMAND && text[strspn(text, " \t\r\n")] != '\0') {
+            run_code(rt, text);
+            if (editor) g_number++;
         }
-
-        size_t line_length = strlen(line);
-        if (length + line_length + 2 > capacity) {
-            capacity = (length + line_length + 2) * 2;
-            block = realloc(block, capacity);
-            if (!block) return 1;
-        }
-        memcpy(block + length, line, line_length);
-        length += line_length;
-        block[length++] = '\n';
-        block[length] = '\0';
-        free(line);
-
-        if (rt->syntax->incomplete_depth(block) > 0) continue;
-        if (block[strspn(block, " \t\r\n")] != '\0') run_code(rt, block);
-        length = 0;
-        block[0] = '\0';
+        free(text);
+        if (result == COMMAND_LEAVE) break;
     }
-    free(block);
     return 0;
 }

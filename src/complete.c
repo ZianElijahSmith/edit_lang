@@ -1,0 +1,176 @@
+/* What Tab can add at the prompt: names of functions and variables, words of the language, commands, file names. */
+#include "prompt.h"
+#include "builtins.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+typedef struct {
+    Choices    *choices;
+    const char *typed;       /* the word before the cursor */
+    size_t      length;
+} Offer;
+
+static void offer(void *context, const char *name) {
+    const Offer *to = context;
+    Choices *choices = to->choices;
+    if (strncmp(name, to->typed, to->length) != 0) return;
+    if (choices->count == choices->capacity) {
+        size_t capacity = choices->capacity ? choices->capacity * 2 : 32;
+        char **items = realloc(choices->items, capacity * sizeof(char *));
+        if (!items) return;
+        choices->items = items;
+        choices->capacity = capacity;
+    }
+    choices->items[choices->count++] = copy_string(name);
+}
+
+void choices_free(Choices *choices) {
+    for (size_t i = 0; i < choices->count; i++) free(choices->items[i]);
+    free(choices->items);
+    *choices = (Choices){ 0 };
+}
+
+static int in_order(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+
+static void sort(Choices *choices) {
+    if (choices->count == 0) return;
+    qsort(choices->items, choices->count, sizeof(char *), in_order);
+    size_t kept = 1;
+    for (size_t i = 1; i < choices->count; i++) {
+        if (strcmp(choices->items[i], choices->items[kept - 1]) == 0) free(choices->items[i]);
+        else choices->items[kept++] = choices->items[i];
+    }
+    choices->count = kept;
+}
+
+static void offer_own_functions(Runtime *rt, Offer *to) {
+    for (int i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) offer(to, rt->cells[i]->name);
+}
+
+/* The path typed so far, up to the last slash, and what's in that folder. */
+static void offer_files(Offer *to, bool only_code) {
+    const char *slash = memrchr(to->typed, '/', to->length);
+    size_t folder_length = slash ? (size_t)(slash - to->typed) + 1 : 0;
+    char folder[4096], path[4096 + 256], choice[4096 + 256];
+    const char *home = getenv("HOME");
+    bool in_home = to->length >= 2 && to->typed[0] == '~' && to->typed[1] == '/' && home;
+    int length = snprintf(folder, sizeof(folder), "%s%.*s", in_home ? home : folder_length ? "" : ".",
+                          (int)folder_length - in_home, to->typed + in_home);
+    if (length < 0 || (size_t)length >= sizeof(folder)) return;
+    DIR *files = opendir(folder);
+    if (!files) return;
+    bool hidden = to->length > folder_length && to->typed[folder_length] == '.';
+    for (struct dirent *file; (file = readdir(files));) {
+        const char *name = file->d_name, *c = name;
+        if (name[0] == '.' && (!hidden || strcmp(name, ".") == 0 || strcmp(name, "..") == 0)) continue;
+        while (*c && (unsigned char)*c >= 32 && *c != 127 && *c != '"' && *c != '\\') c++;
+        if (*c) continue;   /* it couldn't be typed like that */
+        struct stat about;
+        snprintf(path, sizeof(path), "%s/%s", folder, name);
+        bool is_folder = stat(path, &about) == 0 && S_ISDIR(about.st_mode);
+        size_t size = strlen(name);
+        if (only_code && !is_folder && !(size > 5 && strcmp(name + size - 5, ".edit") == 0)) continue;
+        snprintf(choice, sizeof(choice), "%.*s%s%s", (int)folder_length, to->typed, name, is_folder ? "/" : "");
+        offer(to, choice);
+    }
+    closedir(files);
+}
+
+/* The names used in the text itself: parameters and variables of a function that isn't finished. */
+static void offer_words(const char *text, size_t cursor, size_t start, Offer *to) {
+    size_t length = strlen(text);
+    unsigned char *colors = malloc(length + 1);
+    if (!colors) return;
+    color_code(text, length, colors);
+    for (size_t at = 0; at < length;) {
+        size_t first = at;
+        while (at < length && (isalnum((unsigned char)text[at]) || text[at] == '_')) at++;
+        if (at == first) { at++; continue; }
+        if (colors[first] != COLOR_PLAIN || first == start || (first < cursor && at >= cursor) || at - first >= EDIT_MAX_NAME) continue;
+        if (first > 0 && (text[first - 1] == ':' || text[first - 1] == '@')) continue;
+        char name[EDIT_MAX_NAME];
+        snprintf(name, sizeof(name), "%.*s", (int)(at - first), text + first);
+        offer(to, name);
+    }
+    free(colors);
+}
+
+/* ":load too": the command, and where its argument starts. 0 if the text doesn't start with a command. */
+static size_t find_argument(const char *text, size_t cursor, char *command, size_t size) {
+    size_t at = strspn(text, " \t");
+    if (text[at] == ':') at++;
+    size_t start = at;
+    while (at < cursor && (isalnum((unsigned char)text[at]) || text[at] == '_')) at++;
+    if (at == start || at >= cursor || !isspace((unsigned char)text[at]) || at - start >= size) return 0;
+    snprintf(command, size, "%.*s", (int)(at - start), text + start);
+    bool known = false;
+    for (size_t i = 0; prompt_command(i); i++) known = known || strcmp(prompt_command(i), command) == 0;
+    at += strspn(text + at, " \t");
+    return known && at <= cursor ? at : 0;
+}
+
+void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices) {
+    Offer to = { .choices = choices };
+    size_t start = cursor;
+    while (start > 0 && (isalnum((unsigned char)text[start - 1]) || text[start - 1] == '_')) start--;
+
+    char command[EDIT_MAX_NAME];
+    size_t argument = find_argument(text, cursor, command, sizeof(command));
+    unsigned char *colors = malloc(cursor + 1);
+    if (!colors) return;
+    size_t quote = color_code(text, cursor, colors);
+    bool comment = start > 0 && colors[start - 1] == COLOR_COMMENT;
+    free(colors);
+
+    bool a_function = false;   /* the word is one that can be called */
+    if (argument && strcmp(command, "load") == 0) {
+        start = argument + (text[argument] == '"');
+        if (start > cursor) start = cursor;
+        to.typed = text + start; to.length = cursor - start;
+        offer_files(&to, true);
+    } else if (quote < cursor) {
+        start = quote + 1;
+        to.typed = text + start; to.length = cursor - start;
+        offer_files(&to, false);
+    } else if (!comment) {
+        to.typed = text + start; to.length = cursor - start;
+        char before = start > 0 ? text[start - 1] : 0;
+        if (argument && start <= argument + 1 && strspn(command, "abcdefghijklmnopqrstuvwxyz_") == strlen(command)) {
+            if (strcmp(command, "colors") == 0) { offer(&to, "dark"); offer(&to, "light"); offer(&to, "off"); }
+            else offer_own_functions(rt, &to);
+            if (strcmp(command, "help") == 0 || strcmp(command, "h") == 0) {
+                help_each_name(offer, &to);
+                for (size_t i = 0; language_word(i); i++) offer(&to, language_word(i));
+                for (size_t i = 0; help_topic(i); i++) offer(&to, help_topic(i));
+                offer(&to, "all");
+            }
+        } else if (before == ':') {
+            static const char *const MODES[] = { "read", "write", "append", "read_write", "start", "current", "end" };
+            if (start - 1 == strspn(text, " \t")) for (size_t i = 0; prompt_command(i); i++) offer(&to, prompt_command(i));
+            else for (size_t i = 0; i < sizeof(MODES) / sizeof(MODES[0]); i++) offer(&to, MODES[i]);
+            offer_own_functions(rt, &to);
+        } else if (before == '@') {
+            for (int i = 0; i < rt->attr_count; i++) offer(&to, rt->attrs[i]->name);
+        } else if (to.length > 0 && !isdigit((unsigned char)*to.typed)) {
+            a_function = true;
+            help_each_name(offer, &to);
+            offer_own_functions(rt, &to);
+            for (size_t i = 0; language_word(i); i++) offer(&to, language_word(i));
+            for (size_t i = 0; i < rt->variable_count; i++) offer(&to, rt->variables[i]->name);
+            offer_words(text, cursor, start, &to);
+        }
+    }
+    choices->start = start;
+    sort(choices);
+
+    if (a_function && choices->count == 1 && strlen(choices->items[0]) == to.length) {
+        const char *name = choices->items[0];
+        const CodeCell *cell = rt_find_cell_by_name(rt, name);
+        if (cell && cell->ast) describe_call(cell, choices->note, sizeof(choices->note));
+        else if (is_builtin_name(name)) help_describe(name, choices->note, sizeof(choices->note));
+    }
+}

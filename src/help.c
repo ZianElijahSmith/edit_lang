@@ -143,12 +143,41 @@ static const HelpEntry *find_entry(const char *name) {
     return NULL;
 }
 
+const char *help_topic(size_t index) { return index < TOPIC_COUNT ? TOPICS[index].name : NULL; }
+
+void help_each_name(void (*visit)(void *context, const char *name), void *context) {
+    for (size_t i = 0; i < ENTRY_COUNT; i++) {
+        if (strcmp(ENTRIES[i].topic, "language") == 0) continue;
+        const char *word = ENTRIES[i].words ? ENTRIES[i].words : ENTRIES[i].usage;
+        while (*word) {
+            char name[EDIT_MAX_NAME];
+            size_t length = strcspn(word, " (");
+            snprintf(name, sizeof(name), "%.*s", (int)length, word);
+            visit(context, name);
+            word += length;
+            if (*word == '(') break;
+            word += strspn(word, " ");
+        }
+    }
+}
+
+bool help_describe(const char *name, char *buffer, size_t size) {
+    const HelpEntry *entry = find_entry(name);
+    if (!entry) return false;
+    snprintf(buffer, size, "%s  %s", entry->usage, entry->text);
+    return true;
+}
+
 static void show_entry(const HelpEntry *entry) {
-    printf(strlen(entry->usage) > 34 ? "  %s\n  %-34s  %s\n" : "  %-34s%s  %s\n", entry->usage, "", entry->text);
+    int length = (int)strlen(entry->usage);
+    fputs("  ", stdout);
+    show_code(stdout, entry->usage);
+    if (length > 34) printf("\n  %-34s  %s\n", "", entry->text);
+    else             printf("%*s  %s\n", 34 - length, "", entry->text);
 }
 
 static void show_topic(const Topic *topic) {
-    printf("%s\n", topic->title);
+    printf("%s%s%s\n", color(COLOR_INFO), topic->title, color_end());
     for (size_t i = 0; i < ENTRY_COUNT; i++) if (strcmp(ENTRIES[i].topic, topic->name) == 0) show_entry(&ENTRIES[i]);
 }
 
@@ -159,28 +188,55 @@ void help_show_all(void) {
     }
 }
 
+/* One line of the text below: the code before the gap in it gets its colors, and a command its own. */
+static void show_help_line(const char *line) {
+    const char *gap = strstr(line + strspn(line, " "), "  ");
+    size_t length = gap ? (size_t)(gap - line) : strlen(line), start = strspn(line, " ");
+    char part[160];
+    snprintf(part, sizeof(part), "%.*s", (int)(length - start), line + start);
+    printf("%*s", (int)start, "");
+    if (part[0] == ':') {
+        size_t word = strcspn(part, " ");
+        printf("%s%.*s%s%s", color(COLOR_COMMAND), (int)word, part, color_end(), part + word);
+    } else show_code(stdout, part);
+    printf("%s\n", gap ? gap : "");
+}
+
 void help_show(void) {
-    printf("Type code and it runs. For example, line by line:\n"
-           "  def add(x, y) do: x + y\n"
-           "  add(20, 3)\n"
-           "  :asm add                       its " EDIT_MACHINE_NAME " machine code\n"
-           "  alter add(x, y) do x - y end   replaces it while it runs\n"
-           "  add(20, 3)\n"
-           "  :revert add                    goes back\n"
-           "\n"
-           "Commands (functions, help add, quit, ... work without the colon too):\n"
-           "  :functions       the functions you made\n"
-           "  :variables       your variables and @attributes\n"
-           "  :source f        a function's source\n"
-           "  :asm f           its instructions; :hex f its bytes, :binary f its bits, :all f everything\n"
-           "  :history f       all its versions; :revert f goes back to the one before\n"
-           "  :load FILE       runs a file here\n"
-           "  :help NAME       one function or word, like :help print\n"
-           "  :help TOPIC      ");
+    static const char *const FIRST[] = {
+        "  def add(x, y) do: x + y",
+        "  add(20, 3)",
+        "  :asm add                       its " EDIT_MACHINE_NAME " machine code",
+        "  alter add(x, y) do x - y end   replaces it while it runs",
+        "  add(20, 3)",
+        "  :revert add                    goes back",
+    };
+    static const char *const COMMAND_LINES[] = {
+        "  :functions       the functions you made",
+        "  :variables       your variables and @attributes",
+        "  :source f        a function's source",
+        "  :asm f           its instructions; :hex f its bytes, :binary f its bits, :all f everything",
+        "  :history f       all its versions; :revert f goes back to the one before",
+        "  :load FILE       runs a file here",
+        "  :colors light    for a light window; or dark, or off (EDIT_COLORS=light is for always)",
+        "  :help NAME       one function or word, like :help print",
+    };
+    printf("Type code and it runs. For example, line by line:\n");
+    for (size_t i = 0; i < sizeof(FIRST) / sizeof(FIRST[0]); i++) show_help_line(FIRST[i]);
+    printf("\nCommands (functions, help add, quit, ... work without the colon too):\n");
+    for (size_t i = 0; i < sizeof(COMMAND_LINES) / sizeof(COMMAND_LINES[0]); i++) show_help_line(COMMAND_LINES[i]);
+    printf("  %s:help%s TOPIC      ", color(COLOR_COMMAND), color_end());
     for (size_t i = 0; i < TOPIC_COUNT; i++) printf("%s%s", TOPICS[i].name, i + 1 < TOPIC_COUNT ? ", " : ", or all\n");
-    printf("  :quit            leaves (Ctrl+D too)\n"
+    show_help_line("  :quit            leaves (Ctrl+D too)");
+    printf("\n"
+           "Keys\n"
+           "  Enter            runs it, or starts a new line in a block that isn't finished (Alt+Enter always does)\n"
+           "  Up, Down         the lines of a block, then what you typed before; type a few letters first\n"
+           "                   to see only what starts with them. Ctrl+R searches\n"
+           "  Tab              finishes a name, or shows which ones there are\n"
+           "  Ctrl+_  Ctrl+Y   undoes a change; puts back what Ctrl+K, Ctrl+U or Ctrl+W took out\n"
+           "  Ctrl+C           stops what's running, or drops what you're typing\n"
            "\n"
-           "Ctrl+C stops what's running, or drops what you're typing.\n"
            "Every value is a 64-bit number. A text is the address of its bytes, so print(\"hi\") shows\n"
            "an address, and print_string(\"hi\") shows the text.\n");
 }

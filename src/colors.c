@@ -1,0 +1,204 @@
+/* Colors for the prompt: the themes, and which part of the code gets which color. The themes are the ones of Eli
+ * (github.com/ZianElijahSmith/Eli). */
+#include "colors.h"
+
+#include <ctype.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+typedef const char *Theme[COLOR_COUNT];
+
+static const Theme DARK = {
+    [COLOR_KEYWORD] = "\x1b[35m",  [COLOR_MACRO] = "\x1b[94m",    [COLOR_CONSTANT] = "\x1b[95m", [COLOR_ATOM] = "\x1b[36m",
+    [COLOR_KEY] = "\x1b[36m",      [COLOR_NUMBER] = "\x1b[33m",   [COLOR_STRING] = "\x1b[32m",   [COLOR_INSERTED] = "\x1b[92m",
+    [COLOR_COMMENT] = "\x1b[90m",  [COLOR_ATTRIBUTE] = "\x1b[96m", [COLOR_COMMAND] = "\x1b[95m", [COLOR_PROMPT] = "\x1b[32m",
+    [COLOR_RESULT] = "\x1b[31m",   [COLOR_ERROR] = "\x1b[31m",    [COLOR_INFO] = "\x1b[90m",
+};
+
+static const Theme LIGHT = {
+    [COLOR_KEYWORD] = "\x1b[38;5;127m", [COLOR_MACRO] = "\x1b[38;5;25m",     [COLOR_CONSTANT] = "\x1b[38;5;91m", [COLOR_ATOM] = "\x1b[38;5;31m",
+    [COLOR_KEY] = "\x1b[38;5;31m",      [COLOR_NUMBER] = "\x1b[38;5;166m",   [COLOR_STRING] = "\x1b[38;5;28m",   [COLOR_INSERTED] = "\x1b[38;5;70m",
+    [COLOR_COMMENT] = "\x1b[38;5;245m", [COLOR_ATTRIBUTE] = "\x1b[38;5;24m", [COLOR_COMMAND] = "\x1b[38;5;91m",  [COLOR_PROMPT] = "\x1b[38;5;28m",
+    [COLOR_RESULT] = "\x1b[38;5;160m",  [COLOR_ERROR] = "\x1b[38;5;160m",    [COLOR_INFO] = "\x1b[38;5;245m",
+};
+
+static const Theme *g_theme = NULL;   /* NULL: no colors */
+
+bool colors_choose(const char *theme) {
+    if (strcmp(theme, "dark") == 0)       g_theme = &DARK;
+    else if (strcmp(theme, "light") == 0) g_theme = &LIGHT;
+    else if (strcmp(theme, "off") == 0)   g_theme = NULL;
+    else return false;
+    return true;
+}
+
+void colors_start(void) {
+    const char *without = getenv("NO_COLOR"), *theme = getenv("EDIT_COLORS");
+    colors_choose("dark");
+    if (without && *without) colors_choose("off");
+    if (theme) colors_choose(theme);
+}
+
+const char *color(Color which) { return g_theme && (*g_theme)[which] ? (*g_theme)[which] : ""; }
+const char *color_end(void)    { return g_theme ? "\x1b[0m" : ""; }
+
+const char *error_color(void)     { return isatty(STDERR_FILENO) ? color(COLOR_ERROR) : ""; }
+const char *error_color_end(void) { return isatty(STDERR_FILENO) ? color_end() : ""; }
+
+/* ---------- Edit code ---------- */
+
+/* tests/run_tests.sh checks that every word syntax_elixir.c knows is here. */
+static const struct { const char *word; Color color; } WORDS[] = {
+    { "def", COLOR_MACRO },     { "defmodule", COLOR_MACRO }, { "alter", COLOR_MACRO },  { "unquote", COLOR_MACRO },
+    { "bake", COLOR_MACRO },    { "once", COLOR_MACRO },      { "if", COLOR_MACRO },     { "unless", COLOR_MACRO },
+    { "cond", COLOR_MACRO },    { "case", COLOR_MACRO },      { "while", COLOR_MACRO },  { "break", COLOR_MACRO },
+    { "return", COLOR_MACRO },  { "do", COLOR_KEYWORD },      { "end", COLOR_KEYWORD },  { "else", COLOR_KEYWORD },
+    { "when", COLOR_KEYWORD },  { "and", COLOR_KEYWORD },     { "or", COLOR_KEYWORD },   { "not", COLOR_KEYWORD },
+    { "true", COLOR_CONSTANT }, { "false", COLOR_CONSTANT },  { "nil", COLOR_CONSTANT },
+};
+#define WORD_COUNT (sizeof(WORDS) / sizeof(WORDS[0]))
+
+const char *language_word(size_t index) { return index < WORD_COUNT ? WORDS[index].word : NULL; }
+
+static bool starts_name(char c) { return isalpha((unsigned char)c) || c == '_'; }
+static bool in_name(char c)     { return isalnum((unsigned char)c) || c == '_'; }
+
+static Color word_color(const char *word, size_t length) {
+    for (size_t i = 0; i < WORD_COUNT; i++) {
+        if (strlen(WORDS[i].word) == length && memcmp(WORDS[i].word, word, length) == 0) return WORDS[i].color;
+    }
+    return COLOR_PLAIN;
+}
+
+#define MAX_TEXTS_IN_TEXTS 50   /* "#{"#{"... */
+
+static size_t color_part(const char *code, size_t at, size_t end, unsigned char *colors, int depth);
+
+/* A text, from its first quote. Gives the place after it, and sets *unfinished if it has no end. */
+static size_t color_text(const char *code, size_t at, size_t end, unsigned char *colors, int depth, bool *unfinished) {
+    colors[at++] = COLOR_STRING;
+    while (at < end) {
+        if (code[at] == '\\' && at + 1 < end) {
+            colors[at++] = COLOR_STRING;
+            colors[at++] = COLOR_STRING;
+        } else if (code[at] == '"') {
+            colors[at++] = COLOR_STRING;
+            return at;
+        } else if (code[at] == '#' && at + 1 < end && code[at + 1] == '{' && depth < MAX_TEXTS_IN_TEXTS) {
+            colors[at] = colors[at + 1] = COLOR_INSERTED;
+            size_t start = at + 2;
+            int braces = 1;
+            /* the same way as elixir_tokenize: every brace counts, also one inside a text */
+            for (at = start; at < end; at++) {
+                if (code[at] == '{') braces++;
+                else if (code[at] == '}' && --braces == 0) break;
+            }
+            color_part(code, start, at, colors, depth + 1);
+            if (at < end) colors[at++] = COLOR_INSERTED;
+        } else {
+            colors[at++] = COLOR_STRING;
+        }
+    }
+    *unfinished = true;
+    return at;
+}
+
+static size_t color_part(const char *code, size_t at, size_t end, unsigned char *colors, int depth) {
+    while (at < end) {
+        char c = code[at];
+        size_t start = at;
+        Color which = COLOR_PLAIN;
+        if (c == '"') {
+            bool unfinished = false;
+            at = color_text(code, at, end, colors, depth, &unfinished);
+            if (unfinished) return start;
+            continue;
+        }
+        if (c == '#') {
+            while (at < end && code[at] != '\n') at++;
+            which = COLOR_COMMENT;
+        } else if (isdigit((unsigned char)c)) {
+            char base = at + 1 < end ? (char)tolower((unsigned char)code[at + 1]) : 0;
+            bool hex = c == '0' && base == 'x', binary = c == '0' && base == 'b';
+            if (hex || binary) at += 2;
+            while (at < end && (code[at] == '_' || (hex ? isxdigit((unsigned char)code[at]) != 0 : binary ? code[at] == '0' || code[at] == '1'
+                                                        : isdigit((unsigned char)code[at]) != 0))) at++;
+            which = COLOR_NUMBER;
+        } else if ((c == ':' || c == '@') && at + 1 < end && starts_name(code[at + 1])) {
+            at++;
+            while (at < end && in_name(code[at])) at++;
+            if (at < end && (code[at] == '?' || code[at] == '!')) at++;
+            if (c == ':' && at + 1 < end && code[at] == '/' && isdigit((unsigned char)code[at + 1]) && !(at + 2 < end && in_name(code[at + 2]))) at += 2;
+            which = c == ':' ? COLOR_ATOM : COLOR_ATTRIBUTE;
+        } else if (starts_name(c)) {
+            while (at < end && in_name(code[at])) at++;
+            which = word_color(code + start, at - start);
+            bool can_have_colon = (at - start == 2 && memcmp(code + start, "do", 2) == 0) || (at - start == 4 && memcmp(code + start, "else", 4) == 0);
+            if (can_have_colon && at < end && code[at] == ':' && !(at + 1 < end && code[at + 1] == ':')) { at++; which = COLOR_KEY; }
+            else if (at < end && (code[at] == '?' || (code[at] == '!' && !(at + 1 < end && code[at + 1] == '=')))) { at++; which = COLOR_PLAIN; }
+        } else {
+            at++;
+        }
+        memset(colors + start, which, at - start);
+    }
+    return end;
+}
+
+size_t color_code(const char *code, size_t length, unsigned char *colors) { return color_part(code, 0, length, colors, 0); }
+
+void show_code(FILE *out, const char *code) {
+    size_t length = strlen(code);
+    unsigned char *colors = g_theme ? malloc(length + 1) : NULL;
+    if (!colors) { fputs(code, out); return; }
+    color_code(code, length, colors);
+    for (size_t start = 0, at = 0; at < length; start = at) {
+        while (at < length && colors[at] == colors[start]) at++;
+        const char *begin = color(colors[start]);
+        fprintf(out, "%s%.*s%s", begin, (int)(at - start), code + start, *begin ? color_end() : "");
+    }
+    free(colors);
+}
+
+size_t block_indent(const char *code, size_t length) {
+    size_t indents[256], depth = 0, line = 0;
+    unsigned char *colors = malloc(length + 1);
+    if (!colors) return 0;
+    color_code(code, length, colors);
+    for (size_t at = 0; at < length;) {
+        if (code[at] == '\n') line = at + 1;
+        size_t start = at++;
+        if (!starts_name(code[start])) continue;
+        while (at < length && in_name(code[at])) at++;
+        if (colors[start] != COLOR_KEYWORD) continue;
+        if (at - start == 2 && memcmp(code + start, "do", 2) == 0) {
+            size_t indent = 0;
+            while (code[line + indent] == ' ') indent++;
+            if (depth < 256) indents[depth] = indent;
+            depth++;
+        } else if (at - start == 3 && memcmp(code + start, "end", 3) == 0 && depth > 0) depth--;
+    }
+    free(colors);
+    return depth == 0 ? 0 : indents[depth < 256 ? depth - 1 : 255];
+}
+
+/* ---------- Machine code ---------- */
+
+/* "mov rax, 0x5   ; what for" */
+void show_instruction(FILE *out, const char *nasm) {
+    if (!g_theme) { fputs(nasm, out); return; }
+    bool first = true;
+    while (*nasm) {
+        size_t length = 1;
+        Color which = COLOR_PLAIN;
+        if (*nasm == ';') { length = strlen(nasm); which = COLOR_COMMENT; }
+        else if (isalnum((unsigned char)*nasm) || *nasm == '_' || *nasm == '.') {
+            while (isalnum((unsigned char)nasm[length]) || nasm[length] == '_' || nasm[length] == '.') length++;
+            which = isdigit((unsigned char)*nasm) ? COLOR_NUMBER : first ? COLOR_MACRO : COLOR_ATOM;
+            first = false;
+        }
+        const char *begin = color(which);
+        fprintf(out, "%s%.*s%s", begin, (int)length, nasm, *begin ? color_end() : "");
+        nasm += length;
+    }
+}

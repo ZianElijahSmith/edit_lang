@@ -1,10 +1,28 @@
-/* The prompt and its parts: prompt.c (reads, runs, shows), line_editor.c (typing), help.c (what everything is). */
+/* The prompt and its parts: prompt.c (reads, runs, shows), line_editor.c (typing), history.c (earlier inputs),
+ * complete.c (Tab), colors.c, help.c (what everything is). */
 #ifndef EDIT_PROMPT_H
 #define EDIT_PROMPT_H
 
+#include "colors.h"
 #include "edit.h"
 
 int  run_prompt(Runtime *rt);
+
+/* The commands: "functions", ... NULL after the last one. */
+const char *prompt_command(size_t index);
+
+/* ---------- complete.c ---------- */
+
+/* What the word before the cursor can become. */
+typedef struct {
+    size_t start;             /* where that word starts */
+    char **items;
+    size_t count, capacity;
+    char   note[256];         /* about the word, when there's nothing left to add to it; or "" */
+} Choices;
+
+void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices);
+void choices_free(Choices *choices);
 
 /* ---------- line_editor.c ---------- */
 
@@ -14,15 +32,33 @@ typedef enum {
     LINE_END          /* Ctrl+D, or no terminal any more */
 } LineResult;
 
+/* What the line editor has to know from the prompt. */
+typedef struct {
+    Runtime    *rt;
+    const char *prompt;                                         /* "In [1]: " */
+    /* Does Enter run this, or start another line? "note" is for what the user should know then. */
+    bool      (*finished)(Runtime *rt, const char *text, char *note, size_t size);
+    size_t    (*command_length)(Runtime *rt, const char *text); /* the ":asm" of ":asm add"; 0 for code */
+} Question;
+
 bool       line_editor_works(void);                             /* a terminal that can move its cursor? */
-LineResult line_editor_read(const char *prompt, char **line);   /* the caller frees *line (no new line at its end) */
-void       line_editor_remember(const char *line);              /* for the up arrow */
+LineResult line_editor_read(const Question *question, char **text);   /* the caller frees *text */
 void       line_editor_restore(void);                           /* gives the terminal back; fine in a signal handler */
+
+/* ---------- history.c ---------- */
+
+void        history_open(void);                                 /* reads the ones of earlier sessions */
+void        history_add(const char *text);
+size_t      history_count(void);
+const char *history_at(size_t index);                           /* 0 is the oldest */
 
 /* ---------- help.c ---------- */
 
 void help_show(void);                                           /* :help */
 void help_show_all(void);                                       /* every topic */
 bool help_show_topic(Runtime *rt, const char *name);            /* :help NAME; false if there's no such thing */
+bool help_describe(const char *name, char *buffer, size_t size);   /* "print(x)  a number; ..." for a builtin */
+const char *help_topic(size_t index);                           /* NULL after the last one */
+void help_each_name(void (*visit)(void *context, const char *name), void *context);   /* every builtin */
 
 #endif

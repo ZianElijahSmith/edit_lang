@@ -1,4 +1,5 @@
 #include "edit.h"
+#include "colors.h"
 #include "builtins.h"
 
 #include <arpa/inet.h>
@@ -114,6 +115,17 @@ bool rt_take_interrupt(void) {
     bool interrupted = g_prompt_interrupted != 0;
     g_prompt_interrupted = 0;
     return interrupted;
+}
+
+/* "edit: ..." on stderr, for what goes wrong without stopping the program */
+__attribute__((format(printf, 1, 2)))
+static void complain(const char *format, ...) {
+    va_list values;
+    va_start(values, format);
+    fprintf(stderr, "%sedit: ", error_color());
+    vfprintf(stderr, format, values);
+    fprintf(stderr, "%s\n", error_color_end());
+    va_end(values);
 }
 
 static const char *signal_reason(int signal_number) {
@@ -975,21 +987,27 @@ bool rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_siz
     return true;
 }
 
+static void show_source(Runtime *rt, const FnDef *fn) {
+    char *source = syntax_fndef_to_string(rt->syntax, fn);
+    show_code(stdout, source);
+    free(source);
+}
+
 void rt_print_history(Runtime *rt, const char *name) {
     char why[320];
     CodeCell *cell = rt_resolve_cell(rt, name, NULL, why, sizeof(why));
-    if (!cell) { fprintf(stderr, "edit: %s\n", why); return; }
+    if (!cell) { complain("%s", why); return; }
     for (size_t i = 0; i < cell->history_count; i++) {
-        printf("=== %s/%d v%llu (%zu bytes @ %p) [previous] ===\n",
-               cell->name, cell->arity, (unsigned long long)cell->history[i].version,
-               cell->history[i].code_length, (void *)cell->history[i].code);
-        rt->syntax->print_fndef(stdout, cell->history[i].ast);
+        printf("%s=== %s/%d v%llu (%zu bytes @ %p) [previous] ===%s\n",
+               color(COLOR_INFO), cell->name, cell->arity, (unsigned long long)cell->history[i].version,
+               cell->history[i].code_length, (void *)cell->history[i].code, color_end());
+        show_source(rt, cell->history[i].ast);
     }
-    printf("=== %s/%d v%llu (%zu bytes @ %p) [live%s] ===\n",
-           cell->name, cell->arity, (unsigned long long)cell->version,
+    printf("%s=== %s/%d v%llu (%zu bytes @ %p) [live%s] ===%s\n",
+           color(COLOR_INFO), cell->name, cell->arity, (unsigned long long)cell->version,
            cell->code_length, (void *)cell->code,
-           cell->raw_patched ? ", raw-patched" : "");
-    rt->syntax->print_fndef(stdout, cell->ast);
+           cell->raw_patched ? ", raw-patched" : "", color_end());
+    show_source(rt, cell->ast);
     fflush(stdout);
 }
 
@@ -1626,8 +1644,8 @@ int64_t rt_builtin_tcp_close(int64_t fd) {
 static CodeCell *need_cell(Runtime *rt, const char *name, bool need_code) {
     char why[320];
     CodeCell *cell = rt_resolve_cell(rt, name, NULL, why, sizeof(why));
-    if (!cell) { fprintf(stderr, "edit: %s\n", why); return NULL; }
-    if (need_code && !cell->code) { fprintf(stderr, "edit: unknown function :%s\n", name); return NULL; }
+    if (!cell) { complain("%s", why); return NULL; }
+    if (need_code && !cell->code) { complain("unknown function :%s", name); return NULL; }
     return cell;
 }
 
@@ -1637,21 +1655,21 @@ static CodeCell *look_up_cell(Runtime *rt, const char *name) {
     char why[320];
     bool ambiguous = false;
     CodeCell *cell = rt_resolve_cell(rt, name, &ambiguous, why, sizeof(why));
-    if (ambiguous) fprintf(stderr, "edit: %s\n", why);
+    if (ambiguous) complain("%s", why);
     return cell;
 }
 
 int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
     CodeCell *cell = need_cell(rt, name, false);
     if (!cell) return 0;
-    printf("--- source [%s/%d v%llu%s] ---\n", cell->name, cell->arity,
-           (unsigned long long)cell->version, cell->raw_patched ? ", raw-patched" : "");
-    rt->syntax->print_fndef(stdout, cell->ast);
+    printf("%s--- source [%s/%d v%llu%s] ---%s\n", color(COLOR_INFO), cell->name, cell->arity,
+           (unsigned long long)cell->version, cell->raw_patched ? ", raw-patched" : "", color_end());
+    show_source(rt, cell->ast);
     if (cell->raw_patched) {
         for (size_t i = 0; i < cell->patch_count; i++) {
-            printf("  # raw patch @ +0x%02zx: 0x%02x -> 0x%02x (%s)\n",
+            printf("  %s# raw patch @ +0x%02zx: 0x%02x -> 0x%02x (%s)%s\n", color(COLOR_COMMENT),
                    cell->patches[i].offset, cell->patches[i].old_byte,
-                   cell->patches[i].new_byte, cell->patches[i].note);
+                   cell->patches[i].new_byte, cell->patches[i].note, color_end());
         }
     }
     fflush(stdout);
@@ -1661,13 +1679,13 @@ int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
 int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
     CodeCell *cell = need_cell(rt, name, true);
     if (!cell) return 0;
-    printf("--- " EDIT_MACHINE_NAME " [%s/%d v%llu, %zu bytes @ %p, trampoline @ %p%s] ---\n",
-           cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length,
+    printf("%s--- " EDIT_MACHINE_NAME " [%s/%d v%llu, %zu bytes @ %p, trampoline @ %p%s] ---%s\n",
+           color(COLOR_INFO), cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length,
            (void *)cell->code, (void *)cell->trampoline,
-           cell->raw_patched ? ", raw-patched" : "");
+           cell->raw_patched ? ", raw-patched" : "", color_end());
     for (size_t i = 0; i < cell->insn_count; i++) {
         const InsnInfo *insn = &cell->insns[i];
-        printf("  +0x%03zx: ", insn->offset);
+        printf("  %s+0x%03zx:%s ", color(COLOR_INFO), insn->offset, color_end());
         for (size_t k = 0; k < 10; k++) {
             if (k < insn->length) printf("%02x ", cell->code[insn->offset + k]);
             else                  fputs("   ", stdout);
@@ -1678,7 +1696,9 @@ int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
                 patched = true; break;
             }
         }
-        printf(" %s%s\n", insn->nasm, patched ? "   ; [patched live]" : "");
+        fputc(' ', stdout);
+        show_instruction(stdout, insn->nasm);
+        printf("%s%s%s\n", color(COLOR_ERROR), patched ? "   ; [patched live]" : "", color_end());
     }
     fflush(stdout);
     return 1;
@@ -1687,9 +1707,9 @@ int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
 int64_t rt_builtin_inspect_hex(Runtime *rt, const char *name) {
     CodeCell *cell = need_cell(rt, name, true);
     if (!cell) return 0;
-    printf("--- hex [%s/%d v%llu, %zu bytes] ---\n", cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length);
+    printf("%s--- hex [%s/%d v%llu, %zu bytes] ---%s\n", color(COLOR_INFO), cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length, color_end());
     for (size_t i = 0; i < cell->code_length; i += 16) {
-        printf("  +0x%03zx:", i);
+        printf("  %s+0x%03zx:%s", color(COLOR_INFO), i, color_end());
         for (size_t j = 0; j < 16 && i + j < cell->code_length; j++) printf(" %02x", cell->code[i + j]);
         fputc('\n', stdout);
     }
@@ -1700,9 +1720,9 @@ int64_t rt_builtin_inspect_hex(Runtime *rt, const char *name) {
 int64_t rt_builtin_inspect_binary(Runtime *rt, const char *name) {
     CodeCell *cell = need_cell(rt, name, true);
     if (!cell) return 0;
-    printf("--- binary [%s/%d v%llu, %zu bytes] ---\n", cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length);
+    printf("%s--- binary [%s/%d v%llu, %zu bytes] ---%s\n", color(COLOR_INFO), cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length, color_end());
     for (size_t i = 0; i < cell->code_length; i += 4) {
-        printf("  +0x%03zx:", i);
+        printf("  %s+0x%03zx:%s", color(COLOR_INFO), i, color_end());
         for (size_t j = 0; j < 4 && i + j < cell->code_length; j++) {
             fputc(' ', stdout);
             print_byte_bits(stdout, cell->code[i + j]);
@@ -1733,12 +1753,12 @@ int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
     char error[256];
     Program program;
     if (!rt->syntax->parse(source, &program, error, sizeof(error))) {
-        fprintf(stderr, "edit: rewrite: %s\n", error);
+        complain("rewrite: %s", error);
         return 0;
     }
     if (program.def_count == 0) {
         program_free(&program);
-        fprintf(stderr, "edit: rewrite expects at least one def\n");
+        complain("rewrite expects at least one def");
         return 0;
     }
     int64_t last_version = 0;
@@ -1749,7 +1769,7 @@ int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
         snprintf(name, sizeof(name), "%s", fn->name);
         int arity = fn->param_count;
         if (!rt_define_and_compile(rt, fn, error, sizeof(error))) {
-            fprintf(stderr, "edit: rewrite: %s\n", error);
+            complain("rewrite: %s", error);
             program_free(&program);
             return 0;
         }
@@ -1763,7 +1783,7 @@ int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
 int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var, const char *new_var) {
     if (!fn_name || !old_var || !new_var) return 0;
     if (strlen(new_var) >= EDIT_MAX_NAME) {
-        fprintf(stderr, "edit: rename: a name can be at most %d characters long\n", EDIT_MAX_NAME - 1);
+        complain("rename: a name can be at most %d characters long", EDIT_MAX_NAME - 1);
         return 0;
     }
     CodeCell *cell = need_cell(rt, fn_name, false);
@@ -1772,14 +1792,14 @@ int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var,
     FnDef *cloned = fndef_clone(cell->ast);
     int changes = fndef_rename_var(cloned, old_var, new_var, NULL);
     if (changes == 0) {
-        fprintf(stderr, "edit: warning: rename(:%s, :%s, :%s) found no variable named %s\n",
+        complain("warning: rename(:%s, :%s, :%s) found no variable named %s",
                 fn_name, old_var, new_var, old_var);
         fndef_free(cloned);
         return 0;
     }
     char error[256];
     if (!rt_define_and_compile(rt, cloned, error, sizeof(error))) {
-        fprintf(stderr, "edit: rename: %s\n", error);
+        complain("rename: %s", error);
         return 0;
     }
     return (int64_t)cell->version;
@@ -1794,7 +1814,7 @@ int64_t rt_builtin_versions(Runtime *rt, const char *name) {
 int64_t rt_builtin_revert(Runtime *rt, const char *name) {
     char error[320];
     if (!rt_revert_cell(rt, name, error, sizeof(error))) {
-        fprintf(stderr, "edit: revert: %s\n", error);
+        complain("revert: %s", error);
         return 0;
     }
     CodeCell *cell = look_up_cell(rt, name);
@@ -1820,13 +1840,13 @@ int64_t rt_builtin_read_byte(Runtime *rt, const char *name, int64_t offset) {
 int64_t rt_builtin_patch_byte(Runtime *rt, const char *name, int64_t offset, int64_t byte_value) {
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || offset < 0) {
-        fprintf(stderr, "edit: patch_byte: no machine code for :%s at %lld\n", name ? name : "?", (long long)offset);
+        complain("patch_byte: no machine code for :%s at %lld", name ? name : "?", (long long)offset);
         return 0;
     }
     uint8_t byte = (uint8_t)(byte_value & 0xff);
     char error[160];
     if (!codegen_patch_bytes(rt, cell, (size_t)offset, &byte, 1, "patch_hex", error, sizeof(error))) {
-        fprintf(stderr, "edit: %s\n", error);
+        complain("%s", error);
         return 0;
     }
     return (int64_t)cell->version;
@@ -1836,7 +1856,7 @@ int64_t rt_builtin_patch_bit(Runtime *rt, const char *name, int64_t byte_offset,
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || byte_offset < 0 || (size_t)byte_offset >= cell->code_length ||
         bit_index < 0 || bit_index > 7) {
-        fprintf(stderr, "edit: patch_bit: offset or bit out of range for :%s\n", name ? name : "?");
+        complain("patch_bit: offset or bit out of range for :%s", name ? name : "?");
         return 0;
     }
     uint8_t current = cell->code[byte_offset];
@@ -1845,7 +1865,7 @@ int64_t rt_builtin_patch_bit(Runtime *rt, const char *name, int64_t byte_offset,
     snprintf(note, sizeof(note), "patch_bit bit %lld = %lld", (long long)bit_index, (long long)(bit_value ? 1 : 0));
     char error[160];
     if (!codegen_patch_bytes(rt, cell, (size_t)byte_offset, &next, 1, note, error, sizeof(error))) {
-        fprintf(stderr, "edit: %s\n", error);
+        complain("%s", error);
         return 0;
     }
     return (int64_t)cell->version;

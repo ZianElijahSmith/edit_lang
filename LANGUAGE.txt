@@ -408,8 +408,8 @@ the end of your own memory isn't checked.
 It shows the value of what you type. Variables and functions stay. If the value
 is the address of a text that edit made, it shows the text too:
 
-    edit> name = "Ada"
-    => 94705781874736  "Ada"
+    In [1]: name = "Ada"
+    Out[1]: 94705781874736  "Ada"
 
   :functions               every function, with its version and size
   :variables               every variable and @attribute
@@ -418,6 +418,7 @@ is the address of a text that edit made, it shows the text too:
   :all f                   all four
   :history f  :revert f    its versions; back to the one before
   :load FILE               run a file
+  :colors light            for a light window; or dark, or off
   :help                    how the prompt works
   :help NAME  :help TOPIC  one function or word; a group of them, such as text
   :quit                    leave (Ctrl+D too)
@@ -430,9 +431,24 @@ and stops a program that's running. If the program is inside a builtin, it stops
 as soon as the builtin is done. If that takes longer than a second, press Ctrl+C
 again.
 
-Keys: the arrows, Home, End, Delete; up and down for earlier lines; Ctrl+Left and
-Ctrl+Right for words; Ctrl+A E K U W L as in a shell. Earlier lines are kept
-until you leave.
+Keys:
+  Enter                    run it, or a new line in a block that isn't finished
+  Alt+Enter                always a new line
+  Up, Down                 the lines of a block, then earlier inputs; after a few
+                           letters, only the ones that start with them
+  Ctrl+R                   search the earlier inputs (Ctrl+R again: an older one)
+  Tab                      finish a name, or show which ones there are
+  Ctrl+_                   undo
+  Ctrl+Y                   put back what Ctrl+K, Ctrl+U or Ctrl+W took out
+  Home, End, Delete, Ctrl+Left, Ctrl+Right, and Ctrl+A E K U W L as in a shell
+
+Settings, in the shell:
+  EDIT_COLORS=light        or dark, or off; NO_COLOR=1 is the same as off
+  EDIT_HISTORY=FILE        where earlier inputs are kept; EDIT_HISTORY= keeps none.
+                           Usually ~/.local/share/edit_lang/history
+An input that starts with one space isn't kept.
+
+In a pipe there are no colors, the prompt is "edit>", and a result starts with "=>".
 
 
 12. LIMITS
