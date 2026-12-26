@@ -761,8 +761,8 @@ done
 assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
 
 # ... and so does every word of the language, with a longer text and an example (src/help_details.c)
-names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{ +. -. *. /. <. <=. >. >=. ==. !=. float decimal"
-missing=$(set -f; for name in $names; do printf 'print_string("=== %s")\n:help %s\n' "${name//#/\\#}" "$name"; done | "$BIN" 2>&1 |
+names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{ +. -. *. /. <. <=. >. >=. ==. !=. float decimal += -= *= /= %= <<= >>= >>>= &= |= ^= +.= -.= *.= /.= \"\"\" [|]"
+missing=$(set -f; for name in $names; do safe=${name//#/\\#}; printf 'print_string("=== %s")\n:help %s\n' "${safe//\"/\\\"}" "$name"; done | "$BIN" 2>&1 |
   awk '/^=== / { if (name != "" && !seen) print name; name = $2; seen = 0 } /^Example$/ { seen = 1 } END { if (!seen) print name }')
 assert_eq "every word and builtin has a longer help text" "" "$missing"
 
@@ -946,7 +946,7 @@ assert_eq "a list used after free, and a key given to free" "2" \
   "$(for c in $'x = [1]\nfree(x)\nlist_get(x, 0)' $'def grab(k) do: free(k)\nx = %{"a#{1}" => 1}\nfree(list_get(map_keys(x), 0))\nlist_get(x, 0)'; do code "$c"; done | grep -c "this isn't a list")"
 assert_eq "syntax that other languages have says what edit has" \
 "line 1:2: there's no x[0]: list_get(x, 0) reads an item of a list, and map_get(x, key) one of a map
-line 1:8: a list can't be taken apart with = (list_get(x, 0) reads its first item)
+[a, b] = x doesn't fit: this isn't a list, but 5, called from top level, line 1
 line 1:4: expected '=>' and the value for this key, like %{\"a\" => 1}
 line 1:10: a try needs a rescue: try do: x rescue: y
 line 1:10: leave out the comma before 'rescue:'" \
@@ -968,16 +968,15 @@ assert_eq "a for doesn't mind a change of its list, or of its own name" "[1, 2, 
 assert_eq "source, rename and alter know for" $'def f(x) do\n  for y in x do\n    print(y)\n  end\nend\n1\n2\n7\n8' \
   "$(code $'def f(x) do: for y in x do: print(y)\nwrite_string(source(:f))\nrewrite(source(:f))\nrename(:f, :y, :item)\nf([1, 2])\nn = 7\nalter f(x) do for y in range(bake(n), x) do: print(y) end\nf(9)')"
 assert_eq "mistakes with for and range say what edit has" \
-"for goes through a list, and this is 5 (for x in range(5) counts from 0 to 4)
-for goes through a list, and this is a text (string_split(x, \"\") is a list of its letters)
-for goes through a list, and this is a map (map_keys(x) is a list of its keys)
+"for goes through a list or a map, and this is 5 (for x in range(5) counts from 0 to 4)
+for goes through a list or a map, and this is a text (string_split(x, \"\") is a list of its letters)
 for: the list was freed while for went through it
 range: a list of 999999999999 numbers is too long (for x in range(...) can count that far, because it makes no list)
 line 1:7: expected 'in' after the name: for x in list do
 line 1:5: after for comes a name for the item: for x in list do
 line 1: range takes 1 to 3 arguments, but got 4: range(max) range(min, max) range(min, max, step)
 range: a step of 0 never gets anywhere" \
-  "$(for c in 'for x in 5 do: x' 'for x in "abc" do: x' 'for x in %{1 => 2} do: x' 'q = [1, 2]; for x in q do: free(q)' 'range(0, 999999999999)' 'for x <- [1] do: x' 'for 5 in x do: 1' 'for i in range(1, 2, 3, 4) do: i' 'range(5, 1, 0)'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
+  "$(for c in 'for x in 5 do: x' 'for x in "abc" do: x' 'q = [1, 2]; for x in q do: free(q)' 'range(0, 999999999999)' 'for x <- [1] do: x' 'for 5 in x do: 1' 'for i in range(1, 2, 3, 4) do: i' 'range(5, 1, 0)'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
 
 # ---------- text, input, time, the system ----------
 assert_eq "find, replace, split, upper, lower" '2 -1 0 "a+b+" "abc" ["a", "b", "", "c"] ["h", "é"] ["abc"] "HÉ!"|"abc1"' \
@@ -1186,6 +1185,322 @@ segmentation fault" \
   "$(for c in 'double pow(foo x)' 'pow(double)' 'int printf(const char *, ...)' 'double f(double' 'long double f(double)' '(double)' 'double nope(double)' 'int f(int, int, int, int, int, int, double)'; do code "library_function(library_open(\"\"), \"$c\")"; done | sed 's/^edit: library_function: //;s/, called from.*//'
      code 'library_function(library_open(""), "double strtod(const char *text, void *end)").(5, 0)' | grep -oE 'segmentation fault|called from top level, line 2')"
 assert_eq "example 10 (decimals)" "7.7|0x3ff8000000000000|average: 21.6|21.5 C is 70.7 F|19.0 C is 66.2 F|24.3 C is 75.7 F|sensor 7: 21.5 C, 1013.25 hPa|1024.0|0.5|3" "$(run 10_decimals.edit | paste -sd'|')"
+
+# A program from the lines below the call, joined with | (or the separator you give)
+program() { cat > "$TMP/program.edit"; run "$TMP/program.edit" | sed 's/^edit: [^ ]*program.edit: /edit: /' | paste -sd"${1:-|}"; }
+
+# ---- taking lists apart ----
+assert_eq "[a, b] = x and [first | rest] = x" "3|5 [6, 7]|[]|two 9|1 2 [3]" "$(program <<'EOF'
+[a, b] = [1, 2]
+print(a + b)
+[first | rest] = [5, 6, 7]
+write_string("#{first} ")
+print_value(rest)
+[_ | none] = [1]
+print_value(none)
+["name", word, [_, n]] = ["name", "two", [8, 9]]
+print_string("#{word} #{n}")
+[x, y | z] = [1, 2, 3]
+write_string("#{x} #{y} ")
+print_value(z)
+EOF
+)"
+assert_eq "lists in def, case and func, with when" "6|empty|one 5|equal|big 9|other|7" "$(program <<'EOF'
+def sum([]) do: 0
+def sum([x | others]) do: x + sum(others)
+print(sum([1, 2, 3]))
+def what([]) do: "empty"
+def what([x]) do: "one #{x}"
+def what([x, x]) do: "equal"
+def what([x | _]) when x > 8 do: "big #{x}"
+def what(_) do: "other"
+print_string(what([]))
+print_string(what([5]))
+print_string(what([4, 4]))
+print_string(what([9, 1]))
+print_string(what(77))
+print(case [3, 4] do
+  [1, _] -> 0
+  [a, b] -> a + b
+end)
+EOF
+)"
+assert_eq "a list that doesn't fit is an error that says why" "2 items|a list|there" \
+  "$(for c in '[a, b, c] = [1, 2]' '[a, b] = 5' '[1, b] = [2, 3]'; do code "$c" | grep -oE "2 items|a list|there" | head -1; done | paste -sd'|')"
+assert_eq "the everyday functions for lists" '["a", "b", "c"]|[6, 7] [8] []|[1, 2, 3]|[3, 2, 1]|0 1 0 1|[36, 40]|1 0' "$(program <<'EOF'
+x = ["a", "c"]
+list_insert(x, 1, "b")
+print_value(x)
+y = [5, 6, 7, 8]
+write_string("[6, 7] ")
+assert(list_equal(list_slice(y, 1, 2), [6, 7]))
+assert(list_equal(list_slice(y, 3, 100), [8]))
+write_string("[8] ")
+print_value(list_slice(y, 4, 1))
+print_value(list_concat([1, 2], [3]))
+print_value(list_reverse([1, 2, 3]))
+print_string("#{[1] == [1]} #{list_equal([1, ["a"]], [1, ["a"]])} #{list_equal([1], [1, 2])} #{list_equal([], [])}")
+print_value(map_values(%{"Ada" => 36, "Mel" => 40}))
+print_string("#{map_equal(%{1 => 2, 3 => 4}, %{3 => 4, 1 => 2})} #{map_equal(%{1 => 2}, %{1 => 3})}")
+EOF
+)"
+
+# ---- for with two names, +=, """ and assert ----
+assert_eq "for key, value: maps, lists, ranges, _" "Ada 36|Mel 40|0 x|1 y|5|3|2" "$(program <<'EOF'
+for name, age in %{"Ada" => 36, "Mel" => 40} do: print_string("#{name} #{age}")
+for i, x in ["x", "y"] do: print_string("#{i} #{x}")
+for _, x in [5] do: print(x)
+def count(map) do
+  n = 0
+  for key, _ in map do: n += key
+  n
+end
+print(count(%{1 => 0, 2 => 0}))
+for key in %{2 => 3} do: print(key)
+EOF
+)"
+assert_eq "x += 5 and the others, for @names and decimals too" "15 12 24 6 2 8 2 3 1 7 5|1 3.5|11" "$(program <<'EOF'
+x = 10
+def show(x) do: write_string("#{x} ")
+x += 5
+show(x)
+x -= 3
+show(x)
+x *= 2
+show(x)
+x /= 4
+show(x)
+x %= 4
+show(x)
+x <<= 2
+show(x)
+x >>= 2
+show(x)
+x |= 1
+show(x)
+x &= 5
+show(x)
+x ^= 6
+show(x)
+print(5)
+write_string("1 ")
+y = 1.5
+y +.= 2.0
+print_float(y)
+@n = 10
+def more() do: @n += 1
+more()
+print(@n)
+EOF
+)"
+assert_eq "+= with a decimal, and without a value yet, say what to write" "line 1:12: += is for whole numbers, and one side is a decimal: use +.=" \
+  "$(code 'y = 1.5; y += 1.5' | sed 's/^edit: //')"
+assert_eq 'texts of several lines: """' $'Dear Ada,\n  you said "hi".\n42\n--\none line\nno end' "$(cat > "$TMP/long.edit" <<'EOF'
+name = "Ada"
+write_string("""
+  Dear #{name},
+    you said "hi".
+  #{6 * 7}
+  """)
+print_string("--")
+print_string("""one line""")
+print_string("""
+  no end""")
+EOF
+run "$TMP/long.edit")"
+assert_eq "assert says what was on both sides" "fine|assert failed: 5 == 6|assert failed: mine|assert failed" "$(program <<'EOF'
+def add(a, b) do: a + b
+assert(add(2, 3) == 5)
+print_string("fine")
+try do
+  assert(add(2, 3) == 6)
+rescue problem
+  print_string("assert failed: #{if string_contains(problem, "5") and string_contains(problem, "6") do: "5 == 6" else: problem}")
+end
+try do
+  assert(false, "mine")
+rescue problem
+  print_string(string_slice(problem, 0, 19))
+end
+print_string(try do: assert(list_equal([1], [2])) rescue: "assert failed")
+EOF
+)"
+
+# ---- modules ----
+assert_eq "defmodule: names of its own, inside and outside" "60 7|75|20|60|12|2" "$(program <<'EOF'
+defmodule Money do
+  @tax = 20
+  def tax(x) do: x * @tax / 100
+  def total(x) do: x + tax(x)
+end
+defmodule Time do
+  def total(x) do: x + 2
+end
+print_string("#{Money.total(50)} #{Time.total(5)}")
+alter Money.tax(x) do x / 2 end
+print(Money.total(50))
+print(@Money.tax)
+revert(:Money.tax)
+print(Money.total(50))
+defmodule Shop do
+  defmodule Cart do
+    def add(x) do: x + 10
+  end
+  def go(x) do: Cart.add(x)
+end
+print(Shop.go(2))
+def total(x) do: x
+print(total(2))
+EOF
+)"
+assert_eq "defmodule: main runs, snapshot keeps the names" "hello from main|60" "$( (printf 'defmodule App do\n  def main() do: print_string("hello from main")\nend\n' > "$TMP/app.edit"; run "$TMP/app.edit"
+  printf 'defmodule Money do\n  @tax = 20\n  def tax(x) do: x * @tax / 100\n  def total(x) do: x + tax(x)\nend\nsnapshot("%s")\n' "$TMP/money_snapshot.edit" > "$TMP/money.edit"; run "$TMP/money.edit" > /dev/null
+  echo 'print(Money.total(50))' >> "$TMP/money_snapshot.edit"; run "$TMP/money_snapshot.edit") | paste -sd'|')"
+assert_eq "defmodule: mistakes say what to write" "could be Door.free or edit's own|a capital letter|it's called Money.tax" \
+  "$(for c in $'defmodule Door do\n  def free(x) do free(x) end\nend' $'defmodule money do\nend' $'defmodule Money do\n  def tax(x) do: x\nend\ntax(1)'; do code "$c" | grep -oE "could be Door.free or edit's own|a capital letter|it's called Money.tax" | head -1; done | paste -sd'|')"
+
+# ---- everyday functions ----
+assert_eq "texts: trim, pad, repeat, starts, ends" "[hi there] [] [Ada   ] [   42] [007] [Adaline] [é  ] [ababab] [] |1 0 1 0 1" "$(program <<'EOF'
+for x in [string_trim("  hi there \n"), string_trim(" \t "), string_pad("Ada", 6), string_pad_left("42", 5), string_pad_left("7", 3, "0"), string_pad("Adaline", 3), string_pad("é", 3), string_repeat("ab", 3), string_repeat("ab", 0)] do: write_string("[#{x}] ")
+print_string("")
+print_string("#{string_starts("photo.jpg", "photo")} #{string_starts("a", "ab")} #{string_ends("photo.jpg", ".jpg")} #{string_ends("photo.JPG", ".jpg")} #{string_ends("x", "")}")
+EOF
+)"
+assert_eq "numbers: absolute, minimum, maximum" "5 5 -8 3|2.5 1.5 2.5" "$(program <<'EOF'
+print_string("#{absolute(-5)} #{absolute(5)} #{minimum(3, -8)} #{maximum(3, -8)}")
+print_string("#{float_to_string(float_absolute(-2.5))} #{float_to_string(float_minimum(1.5, 2.5))} #{float_to_string(float_maximum(1.5, 2.5))}")
+EOF
+)"
+assert_eq "files: write, append, exists, rename, delete, folders" "6 4|hello|you|0 1 0|0 0 0|File exists|No such file or directory" "$(cd "$TMP" && cat > files.edit <<'EOF'
+print_string("#{write_file("a.txt", "hello\n")} #{append_file("a.txt", "you\n")}")
+write_string(read_file("a.txt"))
+print_string("#{rename_file("a.txt", "b.txt")} #{file_exists("b.txt")} #{file_exists("a.txt")}")
+write_string("#{delete_file("b.txt")} #{make_folder("new")} ")
+problem = error_text(make_folder("new"))
+print(delete_file("new"))
+print_string(problem)
+print_string(error_text(delete_file("new")))
+EOF
+"$full_path" files.edit 2>&1 | paste -sd'|')"
+assert_eq "format_time, in the time zone of the computer" "1976-05-03 19:33:20|19:33|1970-01-01 00:00:00" \
+  "$(TZ=UTC0 code $'print_string(format_time(200000000))\nprint_string(format_time(200000000, "%H:%M"))\nprint_string(format_time(0))' | paste -sd'|')"
+
+# ---- JSON ----
+assert_eq "JSON to values and back" '{"name":"Ada","list":[1,-2,2.5,[]],"map":{}}|1 0 0 é A 1000.0|{"a\"b":"x\ny","t":true,"f":false,"n":null}' "$(program <<'EOF'
+x = json_to_value("{\"name\": \"Ada\", \"list\": [1, -2, 2.5, []], \"map\": {}}")
+print_string(value_to_json(x))
+free_all(x)
+[t, f, n, e, a, d] = json_to_value("[true, false, null, \"\\u00e9\", \"\\u0041\", 1e3]")
+print_string("#{t} #{f} #{n} #{e} #{a} #{float_to_string(d)}")
+print_string(value_to_json(%{"a\"b" => "x\ny", "t" => json_true(), "f" => json_false(), "n" => json_null()}))
+EOF
+)"
+assert_eq "JSON: a mistake says what and where" "line 2 of the text: expected ',' or ']', but here is '2'|line 1 of the text: expected the end, but here is 'x'|line 1 of the text: expected a value, but the text ends here" \
+  "$(for c in '"[1\n 2]"' '"[] x"' '""'; do code "json_to_value($c)"; done | sed 's/^edit: json_to_value: //;s/, called from.*//' | paste -sd'|')"
+
+# ---- code of other machines ----
+assert_eq "disassemble: 32-bit ARM, with the constants behind the code" "$(cat <<'EOF'
+0x00008000: 04 00 9f e5  ldr r0, [pc, #4]               ; 0x20200000
+0x00008004: 01 18 a0 e3  mov r1, #0x10000
+0x00008008: 1e ff 2f e1  bx lr
+0x0000800c: 00 00 20 20  .word 0x20200000
+3
+EOF
+)" "$(code 'print(disassemble(<<4, 0, 0x9f, 0xe5, 1, 0x18, 0xa0, 0xe3, 0x1e, 0xff, 0x2f, 0xe1, 0, 0, 0x20, 0x20>>, "arm", 0x8000))')"
+# one line for every processor. The expected ones come from llvm-objdump, binutils, ndisasm and da65, spelled edit's way
+shown() { code "for i in instructions(<<$2>>, \"$1\", ${3:-0}) do: write_string(map_get(i, \"text\") <> \"; \")" | sed 's/; $//'; }
+assert_eq "6502" "lda #0x05; sta 0xd020; bne 0x1000; lda (0x10),y; jmp (0x1234); .byte 0x02; rts" "$(shown 6502 '0xa9, 5, 0x8d, 0x20, 0xd0, 0xd0, 0xf9, 0xb1, 0x10, 0x6c, 0x34, 0x12, 2, 0x60' 0x1000)"
+assert_eq "z80" "ld a,0x05; ld (0x4000),a; ld a,(ix-0x02); bit 3,(iy+0x01); ldir; djnz 0x0100; ret" "$(shown z80 '0x3e, 5, 0x32, 0, 0x40, 0xdd, 0x7e, 0xfe, 0xfd, 0xcb, 1, 0x5e, 0xed, 0xb0, 0x10, 0xf0, 0xc9' 0x100)"
+assert_eq "gameboy" "ld a,0x91; ldh (0xff40),a; ld (hl+),a; swap a; jr nz,0x0150; reti" "$(shown gameboy '0x3e, 0x91, 0xe0, 0x40, 0x22, 0xcb, 0x37, 0x20, 0xf7, 0xd9' 0x150)"
+assert_eq "avr" "ldi r24, 0x20; out 0x04, r24; sbi 0x05, 5; call 0x68; rjmp 0x2; ret" "$(shown avr '0x80, 0xe2, 0x84, 0xb9, 0x2d, 0x9a, 0x0e, 0x94, 0x34, 0, 0xfb, 0xcf, 8, 0x95')"
+assert_eq "8086" "mov ah, 0x9; mov dx, 0x109; int 0x21; mov ax, [es:bx+si+0x10]; rep movsw; loop 0x100; ret" "$(shown 8086 '0xb4, 9, 0xba, 9, 1, 0xcd, 0x21, 0x26, 0x8b, 0x40, 0x10, 0xf3, 0xa5, 0xe2, 0xf1, 0xc3' 0x100)"
+assert_eq "80386" "push ebp; mov ebp, esp; mov eax, [ebp+0x8]; lea edx, [eax+eax*4+0x10]; movzx eax, byte [edx]; jz 0x1000; fld qword [esp]; ret" "$(shown 80386 '0x55, 0x89, 0xe5, 0x8b, 0x45, 8, 0x8d, 0x54, 0x80, 0x10, 0x0f, 0xb6, 2, 0x74, 0xf1, 0xdd, 4, 0x24, 0xc3' 0x1000)"
+assert_eq "arm: conditions, shifts, many registers, decimals, the system" "push {r4, lr}; addeq r0, r1, r2, lsl #2; ldrb r3, [r4], #1; vadd.f32 s0, s1, s2; mrc p15, #0, r0, c0, c0, #0; svc #0" \
+  "$(shown arm '0x10, 0x40, 0x2d, 0xe9, 2, 1, 0x81, 0, 1, 0x30, 0xd4, 0xe4, 0x81, 0x0a, 0x30, 0xee, 0x10, 0x0f, 0x10, 0xee, 0, 0, 0, 0xef')"
+assert_eq "thumb" "push {r4, lr}; movs r0, #5; ldr r1, [pc, #4]; bl 0x100; pop {r4, pc}; .word 0x20200000" "$(shown thumb '0x10, 0xb5, 5, 0x20, 1, 0x49, 0xff, 0xf7, 0xfb, 0xff, 0x10, 0xbd, 0, 0, 0x20, 0x20' 0x100)"
+assert_eq "arm: what ARMv7 added (Raspberry Pi 2)" "movw r0, #4660; movt r0, #16160; ubfx r1, r0, #4, #8; bfi r2, r1, #0, #5; udiv r3, r1, r2; mls r4, r3, r2, r1; dmb sy; vfma.f64 d16, d17, d18; vmov.f32 s0, #1" \
+  "$(shown arm '0x34, 2, 1, 0xe3, 0x20, 0x0f, 0x43, 0xe3, 0x50, 0x12, 0xe7, 0xe7, 0x11, 0x20, 0xc4, 0xe7, 0x11, 0xf2, 0x33, 0xe7, 0x93, 0x12, 0x64, 0xe0, 0x5f, 0xf0, 0x7f, 0xf5, 0xa2, 0x0b, 0xe1, 0xee, 0, 0x0a, 0xb7, 0xee')"
+assert_eq "arm: 32 registers fit in the text" "vldmia r0!, {d0, d15}" "$(shown arm '0x20, 0x0b, 0xb0, 0xec' | sed -E 's/(\{d0), .*, (d15\})/\1, \2/')"
+assert_eq "thumb: it, and instructions of 4 bytes" "cmp r0, #0; ite eq; moveq r1, #1; movne r1, #2; push {r4, r5, r6, r7, r8, lr}; ldr r0, [r1, r2, lsl #2]; movw r3, #4660; cbz r0, 0x18; bl 0x100" \
+  "$(shown thumb '0, 0x28, 0x0c, 0xbf, 1, 0x21, 2, 0x21, 0x2d, 0xe9, 0xf0, 0x41, 0x51, 0xf8, 0x22, 0, 0x41, 0xf2, 0x34, 0x23, 0, 0xb1, 0, 0xf0, 0x73, 0xf8')"
+assert_eq "instructions: what runs next, and where" 'call 36864|branch 32771|next nil 53280|return nil' "$(program <<'EOF'
+for i in instructions(<<0x20, 0, 0x90, 0xd0, 0xfe, 0x8d, 0x20, 0xd0, 0x60>>, "6502", 0x8000) do
+  flow = map_get(i, "flow")
+  target = if map_has(i, "target") do: "#{map_get(i, "target")}" else: "nil"
+  print_string("#{flow} #{target}" <> if map_has(i, "data") do: " #{map_get(i, "data")}" else: "")
+end
+EOF
+)"
+assert_eq "find_texts and the positions of hex_dump" '%{2 => "hello", 11 => "word"} %{2 => "hello", 8 => "ab", 11 => "word"} %{}|0000c000: 4142 |-1 127 -32768 5' \
+  "$(code $'x = <<0, 1, "hello", 0, "ab", 0, "word">>\nwrite_string("")\nprint_value(find_texts(x))\nprint_value(find_texts(x, 2))\nprint_value(find_texts(""))\nhex_dump("AB", 2, 0xc000)\nprint_string("#{signed_8(255)} #{signed_8(127)} #{signed_16(0x8000)} #{signed_16(65541)}")' | sed 's/^\(0000c000: 4142 \).*/\1/' | paste -sd'|' | sed 's/}|%/} %/g')"
+assert_eq "mistakes with disassemble" "disassemble doesn't know the processor \"arm64\": it knows \"6502\", \"z80\", \"gameboy\", \"avr\", \"8086\", \"80386\", \"arm\", \"thumb\"
+disassemble takes a binary, like <<0x01, 0x10, 0xa0, 0xe3>> or read_file(path); bytes_at(address, length) makes one from memory
+instructions takes the name of a processor as a text: \"6502\", \"z80\", \"gameboy\", \"avr\", \"8086\", \"80386\", \"arm\", \"thumb\"
+instructions: a z80 has addresses from 0 to 0xffff
+find_texts: the shortest text has 1 letter or more, not 0" \
+  "$(for c in 'disassemble(<<1>>, "arm64")' 'disassemble(5, "arm")' 'instructions(<<1>>, 5)' 'instructions(<<1>>, "z80", 65536)' 'find_texts("abc", 0)'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
+assert_eq "no bytes from outside the code are read, whatever is in it" "8 fine" "$(program <<'EOF'
+seed = 7
+bytes = allocate(3000)
+for i in range(2999) do
+  seed = (seed * 1103515245 + 12345) & 0x7fffffff
+  store_byte(bytes + i, (seed >> 16) & 255)
+end
+fine = 0
+for processor in ["6502", "z80", "gameboy", "avr", "8086", "80386", "arm", "thumb"] do
+  all = instructions(bytes_at(bytes, 2999), processor)
+  sum = 0
+  for i in all do: sum += map_get(i, "length")
+  if sum == 2999 do: fine += 1
+  free_all(all)
+end
+print_string("#{fine} fine")
+EOF
+)"
+assert_eq "example 11 (other machines)" "43 0x3f200000: GPIO (the pins and the LED) 0x802c is called 2 times" \
+  "$(run 11_other_machines.edit > "$TMP/machines.txt"; wc -l < "$TMP/machines.txt" | tr -d '\n'; grep GPIO "$TMP/machines.txt" | tr -s ' ' | tr -d '\n'; grep '802c is called' "$TMP/machines.txt" | tr -s ' ')"
+
+# ---- https: a server and a visitor, both edit, with a certificate made here ----
+if command -v openssl > /dev/null && ! code 'tls_connect("127.0.0.1", 1)' | grep -qi 'openssl'; then
+  openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost' -keyout "$TMP/key.pem" -out "$TMP/certificate.pem" 2> /dev/null
+  cat > "$TMP/tls_server.edit" <<'EOF'
+folder = argument(0)
+port = 20000 + random(20000)
+server = tcp_listen("127.0.0.1", port)
+while server < 0 do
+  port += 1
+  server = tcp_listen("127.0.0.1", port)
+end
+write_file(folder <> "/port.new", "#{port}")
+rename_file(folder <> "/port.new", folder <> "/port")
+visits = 0
+while visits < 3 do
+  try do
+    fd = tls_accept(server, folder <> "/certificate.pem", folder <> "/key.pem")
+    asked = tcp_recv(fd, 4096)
+    [first | _] = string_split(asked, "\r\n")
+    body = "you asked: #{first}"
+    tcp_send(fd, "HTTP/1.1 200 OK\r\nContent-Length: #{string_length(body)}\r\nX-Test: yes\r\nConnection: close\r\n\r\n" <> body)
+    tcp_close(fd)
+  rescue _
+    0
+  end
+  visits += 1
+end
+EOF
+  rm -f "$TMP/port"
+  "$BIN" "$TMP/tls_server.edit" "$TMP" > "$TMP/tls_server.txt" 2>&1 &
+  tls_server=$!
+  for _ in $(seq 100); do [ -e "$TMP/port" ] && break; sleep 0.1; done
+  port=$(cat "$TMP/port")
+  assert_eq "https: get and post between two edits, and a certificate nobody vouches for is refused" "200 yes you asked: GET /a?b=1 HTTP/1.1|you asked: POST /new HTTP/1.1|refused" \
+    "$(SSL_CERT_FILE="$TMP/certificate.pem" timeout 20 "$BIN" -e "page = http_get(\"https://localhost:$port/a?b=1\")
+print_string(\"#{map_get(page, \"status\")} #{map_get(map_get(page, \"headers\"), \"x-test\")} #{map_get(page, \"body\")}\")
+print_string(map_get(http_request(\"POST\", \"https://localhost:$port/new\", %{\"X-A\" => \"b\"}, \"hello\"), \"body\"))" 2>&1 | paste -sd'|')|$(SSL_CERT_FILE=/dev/null timeout 20 "$BIN" -e "http_get(\"https://localhost:$port/\")" 2>&1 | grep -q certificate && echo refused)"
+  kill $tls_server 2> /dev/null
+else
+  echo "SKIP https between two edits (no openssl command or library here)"
+fi
 
 # the example of EXTENDING.txt, with its C half (EDIT_CC: a compiler for another machine)
 CC=${EDIT_CC:-$(command -v gcc || command -v cc)}

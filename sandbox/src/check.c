@@ -44,6 +44,11 @@ static const Rule RULES[] = {
     { "file_size",   KIND_FILES,  "looks at a file's size" },
     { "read_file",   KIND_FILES,  "reads a whole file" },
     { "write_file",  KIND_FILES,  "creates or replaces a file" },
+    { "append_file", KIND_FILES,  "adds to the end of a file" },
+    { "delete_file", KIND_FILES,  "deletes a file or an empty folder" },
+    { "rename_file", KIND_FILES,  "renames or moves a file" },
+    { "make_folder", KIND_FILES,  "makes a folder" },
+    { "file_exists", KIND_FILES,  "asks whether a file is there" },
     { "map_file",    KIND_FILES,  "maps a file into memory (stores change the file)" },
     { "load_file",   KIND_FILES,  "runs the code in another file (check that file too)" },
     { "snapshot",    KIND_FILES,  "writes its own source to a file" },
@@ -52,6 +57,10 @@ static const Rule RULES[] = {
     { "tcp_listen",  KIND_NETWORK, "listens for connections" },
     { "tcp_accept",  KIND_NETWORK, "accepts a connection" },
     { "tcp_connect", KIND_NETWORK, "connects to another machine" },
+    { "tls_connect", KIND_NETWORK, "connects to another machine, encrypted" },
+    { "tls_accept",  KIND_NETWORK, "accepts an encrypted connection" },
+    { "http_get",    KIND_NETWORK, "gets a web page or file" },
+    { "http_request", KIND_NETWORK, "sends a request to a web server" },
     { "tcp_send",    KIND_NETWORK, "sends data" },
     { "tcp_recv",    KIND_NETWORK, "receives data" },
     { "list_folder", KIND_FILES,  "reads the names in a folder" },
@@ -149,11 +158,16 @@ static void walk_program(Checker *checker, const Program *program, Visit visit) 
 static void note_names(Checker *checker, const Expr *pattern) {
     if (pattern->kind == EXPR_VAR) note_text(checker, pattern->as.var.name, NULL);
     else if (pattern->kind == EXPR_BYTES) for (size_t i = 0; i < pattern->as.bytes.items.count; i++) note_names(checker, pattern->as.bytes.items.items[i]);
+    else if (pattern->kind == EXPR_LIST) for (size_t i = 0; i < pattern->as.collection.items.count; i++) note_names(checker, pattern->as.collection.items.items[i]);
+    else if (pattern->kind == EXPR_BINARY) { note_names(checker, pattern->as.binary.left); note_names(checker, pattern->as.binary.right); }   /* first | rest */
 }
 
 static void collect_texts(Checker *checker, const Expr *expr) {
     if (expr->kind == EXPR_ASSIGN) note_text(checker, expr->as.assign.name, expr->as.assign.value);
-    else if (expr->kind == EXPR_FOR) note_text(checker, expr->as.for_expr.name, NULL);
+    else if (expr->kind == EXPR_FOR) {
+        note_text(checker, expr->as.for_expr.name, NULL);
+        if (expr->as.for_expr.value_name) note_text(checker, expr->as.for_expr.value_name, NULL);
+    }
     else if (expr->kind == EXPR_TRY && expr->as.try_expr.name) note_text(checker, expr->as.try_expr.name, NULL);
     else if (expr->kind == EXPR_MATCH) note_names(checker, expr->as.match.pattern);
     else if (expr->kind == EXPR_FUNC || expr->kind == EXPR_ALTER) {
@@ -221,9 +235,10 @@ static void describe_call(Checker *checker, const Expr *expr) {
         const char *text = args->count > 0 ? text_of(checker, args->items[0]) : NULL;
         bool takes_path = strcmp(name, "open") == 0 || strcmp(name, "file_size") == 0 || strcmp(name, "read_file") == 0 ||
                           strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0 || strcmp(name, "load_file") == 0 ||
-                          strcmp(name, "list_folder") == 0 || strcmp(name, "library_open") == 0;
+                          strcmp(name, "append_file") == 0 || strcmp(name, "delete_file") == 0 || strcmp(name, "rename_file") == 0 || strcmp(name, "make_folder") == 0 ||
+                          strcmp(name, "file_exists") == 0 || strcmp(name, "http_get") == 0 || strcmp(name, "list_folder") == 0 || strcmp(name, "library_open") == 0;
         bool takes_command = rule->kind == KIND_PROGRAMS;
-        bool takes_host = strcmp(name, "tcp_connect") == 0 || strcmp(name, "tcp_listen") == 0;
+        bool takes_host = strcmp(name, "tcp_connect") == 0 || strcmp(name, "tcp_listen") == 0 || strcmp(name, "tls_connect") == 0;
         if (takes_command && text) {
             snprintf(detail, sizeof(detail), "%s(\"%s\")", name, text);
         } else if (takes_command) {
@@ -234,7 +249,7 @@ static void describe_call(Checker *checker, const Expr *expr) {
         } else if (takes_host && text && args->count > 1 && args->items[1]->kind == EXPR_INT) {
             snprintf(detail, sizeof(detail), "%s(\"%s\", %lld)", name, text, (long long)args->items[1]->as.int_value);
         } else if (takes_path || takes_host) {
-            snprintf(detail, sizeof(detail), "%s(%s decided while running)", name, takes_path ? "a path" : "an address");
+            snprintf(detail, sizeof(detail), "%s(%s decided while running)", name, takes_path && rule->kind != KIND_NETWORK ? "a path" : "an address");
         } else {
             snprintf(detail, sizeof(detail), "%s(...)", name);
         }

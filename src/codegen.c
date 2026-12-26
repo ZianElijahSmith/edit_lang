@@ -51,6 +51,10 @@ typedef struct {
     size_t target_disp_offset;
 } OnceFixup;
 
+/* [first | rest]: where its values are, and the list it's made from */
+typedef struct { const ListPattern *pattern; int base, value_slot; } PendingRest;
+#define MAX_FAILS 64   /* the places where the patterns of one clause can say no */
+
 /* The while, once and try blocks around the code being compiled. break and return jump out of them. */
 typedef struct Scope {
     bool          is_loop;
@@ -87,6 +91,9 @@ typedef struct {
     const char *function;    /* its __function__, or NULL in top-level code */
 
     Scope     *scope;        /* the innermost while or once block */
+
+    PendingRest rests[EDIT_MAX_PARAMS];   /* rest lists of the clause being compiled, that still have to be made */
+    int         rest_count;
 
     AttrFixup *attr_fixups;
     size_t     attr_fixup_count;
@@ -429,6 +436,85 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
     emit_c_call(e, builtin->pass_rt, (void *)(uintptr_t)builtin->function, builtin->label, &expr->as.call.args);
 }
 
+static bool room_for_jump(Emitter *e, size_t count, size_t most) {
+    if (count < most) return true;
+    emit_error(e, "line %d: this pattern has too many parts", e->current_line);
+    return false;
+}
+
+/* rt_list_match and the others: runtime, pattern, slots, and what else they take */
+static void emit_list_call(Emitter *e, const ListPattern *pattern, int base, int value_slot, int must, void *function, const char *label) {
+    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+    x64_mov_reg_imm64(e, REG_RSI, (uint64_t)(uintptr_t)pattern, "[...] as a pattern");
+    x64_lea_rdx_rbp(e, base);
+    if (value_slot) x64_mov_reg_from_rbp(e, REG_RCX, value_slot);
+    if (must >= 0) x64_mov_reg_imm64(e, REG_R8, (uint64_t)must, must ? "it has to fit" : "it may not fit");
+    x64_call_abs(e, function, label);
+}
+
+static size_t emit_jump_if_zero(Emitter *e) {
+    uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+    emit_insn(e, test_aa, 3, "test rax, rax");
+    return x64_emit_jz_placeholder(e);
+}
+
+/* The values are in their slots if it fits. The rests aren't made yet: emit_rests_and_guard does that when all the patterns fit. */
+static void emit_list_pattern(Emitter *e, const Expr *pattern, int value_slot, size_t *fail_jumps, size_t *fail_count, size_t max_fails) {
+    const ListPattern *made = rt_make_list_pattern(e->rt, pattern);
+    size_t count = rt_list_pattern_count(made);
+    int base = alloc_slots_contiguous(e, count ? (int)count : 1);
+    emit_list_call(e, made, base, value_slot, 0, (void *)(uintptr_t)rt_list_match, "rt_list_match");
+    if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = emit_jump_if_zero(e);
+    bool has_rest = false;
+    for (size_t i = 0; i < count && !e->failed; i++) {
+        bool is_rest;
+        const char *name = rt_list_pattern_name(made, i, &is_rest);
+        int slot = base - (int)i * 8, existing = find_local(e, name);
+        has_rest = has_rest || is_rest;
+        if (is_rest) continue;
+        if (existing >= 0) {
+            x64_mov_reg_from_rbp(e, REG_RAX, slot);
+            x64_mov_reg_from_rbp(e, REG_RCX, existing);
+            uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
+            emit_insn(e, cmp, 3, "cmp rax, rcx");
+            if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
+        } else bind_local_to_slot(e, name, slot);
+    }
+    if (has_rest && e->rest_count < EDIT_MAX_PARAMS) e->rests[e->rest_count++] = (PendingRest){ made, base, value_slot };
+}
+
+static void emit_expr(Emitter *e, const Expr *expr, bool tail);
+
+/* After the patterns of a clause: makes the rest lists, and runs its "when". If that says no, they are given back. */
+static void emit_rests_and_guard(Emitter *e, const Expr *guard, size_t *fail_jumps, size_t *fail_count, size_t max_fails) {
+    PendingRest rests[EDIT_MAX_PARAMS];
+    int rest_count = e->rest_count;
+    memcpy(rests, e->rests, sizeof(rests));
+    e->rest_count = 0;
+    for (int r = 0; r < rest_count; r++) {
+        emit_list_call(e, rests[r].pattern, rests[r].base, rests[r].value_slot, -1, (void *)(uintptr_t)rt_list_rests, "rt_list_rests");
+        for (size_t i = 0; i < rt_list_pattern_count(rests[r].pattern); i++) {
+            bool is_rest;
+            const char *name = rt_list_pattern_name(rests[r].pattern, i, &is_rest);
+            if (is_rest) bind_local_to_slot(e, name, rests[r].base - (int)i * 8);
+        }
+    }
+    if (!guard) return;
+    emit_expr(e, guard, false);
+    if (e->failed) return;
+    if (rest_count > 0) {
+        uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+        emit_insn(e, test_aa, 3, "test rax, rax");
+        size_t to_body = x64_emit_jnz_placeholder(e);
+        for (int r = 0; r < rest_count; r++) emit_list_call(e, rests[r].pattern, rests[r].base, 0, -1, (void *)(uintptr_t)rt_list_drop_rests, "rt_list_drop_rests");
+        x64_mov_rax_imm(e, 0);
+        if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = emit_jump_if_zero(e);
+        x64_patch_rel32(e, to_body, e->length, "jnz");
+        return;
+    }
+    if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = emit_jump_if_zero(e);
+}
+
 static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size_t *fail_jumps, size_t *fail_count, size_t max_fails) {
     if (pat->kind == EXPR_VAR) {
         if (strcmp(pat->as.var.name, "_") == 0) return;
@@ -438,7 +524,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
             x64_mov_reg_from_rbp(e, REG_RCX, existing);
             uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
             emit_insn(e, cmp, 3, "cmp rax, rcx");
-            if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
+            if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
         } else {
             bind_local_to_slot(e, pat->as.var.name, value_slot);
         }
@@ -451,7 +537,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         x64_mov_reg_from_rbp(e, REG_RAX, value_slot);
         uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
         emit_insn(e, cmp, 3, "cmp rax, rcx");
-        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
+        if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
         return;
     }
     if (pat->kind == EXPR_ATOM) {
@@ -460,17 +546,17 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         x64_mov_reg_from_rbp(e, REG_RAX, value_slot);
         uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
         emit_insn(e, cmp, 3, "cmp rax, rcx");
-        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
+        if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
         return;
     }
     if (pat->kind == EXPR_STRING) {
         int64_t ptr = rt_intern_string(e->rt, pat->as.string_value);
         x64_mov_reg_from_rbp(e, REG_RDI, value_slot);
         x64_mov_reg_imm64(e, REG_RSI, (uint64_t)ptr, pat->as.string_value);
-        x64_call_abs(e, (void *)(uintptr_t)rt_builtin_string_equal, "rt_builtin_string_equal");
+        x64_call_abs(e, (void *)(uintptr_t)rt_text_fits, "rt_text_fits");
         uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
         emit_insn(e, test_aa, 3, "test rax, rax");
-        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jz_placeholder(e);
+        if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jz_placeholder(e);
         return;
     }
     if (pat->kind == EXPR_BYTES) {
@@ -478,13 +564,14 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         if (e->failed) return;
         uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
         emit_insn(e, test_aa, 3, "test rax, rax");
-        if (*fail_count < max_fails) fail_jumps[(*fail_count)++] = x64_emit_jz_placeholder(e);
+        if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jz_placeholder(e);
         for (size_t i = 0; i < pat->as.bytes.items.count; i++) {
             const Expr *item = pat->as.bytes.items.items[i];
             if (item->kind == EXPR_VAR && strcmp(item->as.var.name, "_") != 0) bind_local_to_slot(e, item->as.var.name, base - (int)i * 8);
         }
         return;
     }
+    if (pat->kind == EXPR_LIST) { emit_list_pattern(e, pat, value_slot, fail_jumps, fail_count, max_fails); return; }
     emit_error(e, "unsupported pattern kind");
 }
 
@@ -649,6 +736,49 @@ static int emit_bytes_match(Emitter *e, const Expr *pattern, int value_slot, boo
     return base;
 }
 
+/* assert(x == 5): the two sides are worked out first, so that a failed one can show them */
+static void emit_assert(Emitter *e, const Expr *condition) {
+    static char left_name[] = "the left side", right_name[] = "the right side";   /* no program can have variables called that */
+    OpKind op = condition->kind == EXPR_BINARY ? condition->as.binary.op : OP_NONE;
+    bool floats = op >= OP_FLOAT_EQ && op <= OP_FLOAT_GE, words = op >= OP_EQ && op <= OP_GE;
+    int kind = floats ? ASSERT_FLOATS : op == OP_EQ ? ASSERT_SAME : words ? ASSERT_WORDS : ASSERT_PLAIN;
+    int left_slot = 0, right_slot = 0, saved = e->local_count;
+    if (kind == ASSERT_PLAIN) emit_expr(e, condition, false);
+    else {
+        left_slot = alloc_slot(e);
+        right_slot = alloc_slot(e);
+        emit_expr(e, condition->as.binary.left, false);
+        if (e->failed) return;
+        x64_mov_rbp_from_reg(e, left_slot, REG_RAX);
+        emit_expr(e, condition->as.binary.right, false);
+        if (e->failed) return;
+        x64_mov_rbp_from_reg(e, right_slot, REG_RAX);
+        saved = e->local_count;
+        bind_local_to_slot(e, left_name, left_slot);
+        bind_local_to_slot(e, right_name, right_slot);
+        Expr left = { .kind = EXPR_VAR, .line = condition->line, .as.var.name = left_name }, right = { .kind = EXPR_VAR, .line = condition->line, .as.var.name = right_name };
+        Expr compare = { .kind = EXPR_BINARY, .line = condition->line };
+        compare.as.binary.op = op;
+        compare.as.binary.left = &left;
+        compare.as.binary.right = &right;
+        emit_expr(e, &compare, false);
+        e->local_count = saved;
+    }
+    if (e->failed) return;
+    uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
+    emit_insn(e, test_aa, 3, "test rax, rax");
+    size_t to_end = x64_emit_jnz_placeholder(e);
+    char *text = expr_to_text(condition);
+    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+    x64_mov_reg_imm64(e, REG_RSI, (uint64_t)rt_intern_string(e->rt, text), "what was asserted");
+    if (kind == ASSERT_PLAIN) { x64_mov_reg_imm64(e, REG_RDX, 0, NULL); x64_mov_reg_imm64(e, REG_RCX, 0, NULL); }
+    else { x64_mov_reg_from_rbp(e, REG_RDX, left_slot); x64_mov_reg_from_rbp(e, REG_RCX, right_slot); }
+    x64_mov_reg_imm64(e, REG_R8, (uint64_t)kind, "what to show");
+    x64_call_abs(e, (void *)(uintptr_t)rt_assert_failed, "rt_assert_failed");
+    free(text);
+    x64_patch_rel32(e, to_end, e->length, "jnz");
+}
+
 static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
     if (!expr || e->failed) return;
     int saved_line = e->current_line;
@@ -753,6 +883,20 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (e->failed) return;
             int value_slot = alloc_slot(e);
             x64_mov_rbp_from_reg(e, value_slot, REG_RAX);
+            if (pattern->kind == EXPR_LIST) {
+                const ListPattern *made = rt_make_list_pattern(e->rt, pattern);
+                size_t count = rt_list_pattern_count(made);
+                int slots = alloc_slots_contiguous(e, count ? (int)count : 1);
+                emit_list_call(e, made, slots, value_slot, 1, (void *)(uintptr_t)rt_list_match, "rt_list_match");
+                emit_list_call(e, made, slots, value_slot, -1, (void *)(uintptr_t)rt_list_rests, "rt_list_rests");
+                for (size_t i = 0; i < count; i++) {
+                    bool is_rest;
+                    x64_mov_reg_from_rbp(e, REG_RAX, slots - (int)i * 8);
+                    store_variable(e, rt_list_pattern_name(made, i, &is_rest));
+                }
+                x64_mov_reg_from_rbp(e, REG_RAX, value_slot);
+                break;
+            }
             int base = emit_bytes_match(e, pattern, value_slot, true);
             if (e->failed) return;
             for (size_t i = 0; i < pattern->as.bytes.items.count; i++) {
@@ -1099,6 +1243,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                            expr->line, full_name, expr->as.call.callee);
                 return;
             }
+            if (strcmp(expr->as.call.callee, "assert") == 0 && expr->as.call.args.count == 1) { emit_assert(e, expr->as.call.args.items[0]); break; }
             if (is_builtin_name(expr->as.call.callee)) {
                 emit_builtin_call(e, expr);
                 break;
@@ -1192,15 +1337,11 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             for (size_t i = 0; i < expr->as.case_expr.count; i++) {
                 int saved = e->local_count, saved_waiting = e->waiting_count, saved_base = e->waiting_base;
                 e->waiting_base = e->waiting_count;
-                size_t fail_jmps[8];
+                size_t fail_jmps[MAX_FAILS];
                 size_t fail_count = 0;
-                emit_pattern_match(e, expr->as.case_expr.clauses[i].pattern, subj_slot, fail_jmps, &fail_count, 8);
-                if (expr->as.case_expr.clauses[i].guard) {
-                    emit_expr(e, expr->as.case_expr.clauses[i].guard, false);
-                    uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
-                    emit_insn(e, test_aa, 3, "test rax, rax");
-                    if (fail_count < 8) fail_jmps[fail_count++] = x64_emit_jz_placeholder(e);
-                }
+                emit_pattern_match(e, expr->as.case_expr.clauses[i].pattern, subj_slot, fail_jmps, &fail_count, MAX_FAILS);
+                emit_rests_and_guard(e, expr->as.case_expr.clauses[i].guard, fail_jmps, &fail_count, MAX_FAILS);
+                if (e->failed) { free(done_jmps); return; }
                 emit_expr(e, expr->as.case_expr.clauses[i].body, tail);
                 e->local_count = saved; e->waiting_count = saved_waiting; e->waiting_base = saved_base;
                 if (e->failed) { free(done_jmps); return; }
@@ -1224,7 +1365,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             bool counts = expr_is_range(list);
             size_t bounds = counts ? list->as.call.args.count : 0;
             bool steps = bounds == 3;
-            int at = alloc_slot(e), end = alloc_slot(e), step = steps ? alloc_slot(e) : 0;
+            const char *value_name = expr->as.for_expr.value_name;   /* then the key and value are in the two slots after "at" */
+            int at = value_name ? alloc_slots_contiguous(e, 3) : alloc_slot(e), end = alloc_slot(e), step = steps ? alloc_slot(e) : 0;
             if (counts) {
                 Expr *const *arguments = list->as.call.args.items;
                 if (bounds == 1) x64_mov_rax_imm(e, 0);
@@ -1266,12 +1408,18 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             } else {
                 x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
                 x64_mov_reg_from_rbp(e, REG_RSI, end);
-                x64_mov_reg_from_rbp(e, REG_RDX, at);
-                x64_call_abs(e, (void *)(uintptr_t)rt_for_item, "rt_for_item  ; where the item is, or 0");
+                x64_lea_rdx_rbp(e, at);
+                if (value_name) x64_call_abs(e, (void *)(uintptr_t)rt_for_pair, "rt_for_pair  ; the next key and value; 0: no more");
+                else x64_call_abs(e, (void *)(uintptr_t)rt_for_item, "rt_for_item  ; where the item is, or 0");
                 uint8_t test[3] = { 0x48, 0x85, 0xc0 }, load[3] = { 0x48, 0x8b, 0x00 };
                 emit_insn(e, test, 3, "test rax, rax");
                 to_done = x64_emit_jz_placeholder(e);
-                emit_insn(e, load, 3, "mov rax, [rax]");
+                if (value_name && strcmp(value_name, "_") != 0) {
+                    x64_mov_reg_from_rbp(e, REG_RAX, at - 16);
+                    store_variable(e, value_name);
+                }
+                if (value_name) x64_mov_reg_from_rbp(e, REG_RAX, at - 8);
+                else emit_insn(e, load, 3, "mov rax, [rax]");
             }
             if (strcmp(expr->as.for_expr.name, "_") != 0) store_variable(e, expr->as.for_expr.name);
 
@@ -1633,17 +1781,12 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
             const FnClause *clause = &fn->clauses[c];
             e.local_count = e.waiting_count = e.waiting_base = 0;
             bind_captures(&e, fn, capture_slots);
-            size_t fail_jumps[16];
+            size_t fail_jumps[MAX_FAILS];
             size_t fail_count = 0;
             for (int i = 0; i < clause->param_count; i++) {
-                emit_pattern_match(&e, clause->patterns[i], param_slots[i], fail_jumps, &fail_count, 16);
+                emit_pattern_match(&e, clause->patterns[i], param_slots[i], fail_jumps, &fail_count, MAX_FAILS);
             }
-            if (clause->guard) {
-                emit_expr(&e, clause->guard, false);
-                uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
-                emit_insn(&e, test_aa, 3, "test rax, rax");
-                if (fail_count < 16) fail_jumps[fail_count++] = x64_emit_jz_placeholder(&e);
-            }
+            emit_rests_and_guard(&e, clause->guard, fail_jumps, &fail_count, MAX_FAILS);
             emit_expr(&e, clause->body, true);
             if (!e.failed && !block_ends_with_return(clause->body)) x64_epilogue(&e);
 

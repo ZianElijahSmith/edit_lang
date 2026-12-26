@@ -117,6 +117,12 @@ void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices
     Offer to = { .choices = choices };
     size_t start = cursor;
     while (start > 0 && (isalnum((unsigned char)text[start - 1]) || text[start - 1] == '_')) start--;
+    while (start > 1 && text[start - 1] == '.') {   /* Money.add, with what's in front of the point */
+        size_t first = start - 1;
+        while (first > 0 && (isalnum((unsigned char)text[first - 1]) || text[first - 1] == '_')) first--;
+        if (first == start - 1 || !isupper((unsigned char)text[first])) break;
+        start = first;
+    }
 
     char command[EDIT_MAX_NAME];
     size_t argument = find_argument(text, cursor, command, sizeof(command));

@@ -190,6 +190,15 @@ What a script needs before it's a tool:
 - **nan.** x86-64's `ucomisd` sets the flags for "less" and "equal" with nan, so `<.` and `<=.` compare the other way around, and `==.` and `!=.` also look at the parity flag.
 - **C functions.** `library_function(m, "double pow(double x, double y)")` reads the line and makes a small stub that moves words to the registers of the C calling convention. One stub per function and line, never freed.
 
+## Modules, https, and code of other machines
+
+- **A module is a name, not a thing.** `Money.total` is an ordinary function whose name has a point in it. The parser turns the short names inside a module into the full ones, so the engine, `alter` and `snapshot` needed nothing new. A call that could mean two things (your `Door.free` or the builtin) is an error, not a guess.
+- **`[first | rest]` copies the rest.** Lists are arrays, not linked cells as in Elixir, so `rest` is a new list. Walking a long list that way costs time and memory; `for` doesn't.
+- **OpenSSL is opened at run time** (`dlopen`), so Edit still builds and runs without it. Certificates and host names are always checked; there is no switch to turn that off.
+- **No time limits on the network** yet, and one connection at a time, on purpose: this isn't what Edit is for.
+- **The disassemblers are written for Edit,** without a library, and only read. They were compared with others on random bytes: `llvm-mc` (ARM, Thumb, AVR), `ndisasm` (8086, 80386), GNU binutils (Z80, Game Boy) and `da65` (6502), until every instruction that both knew was the same, apart from spelling. ARM goes up to ARMv7 (the Cortex-A7 of the Pi 2) without NEON, and x86 has no MMX and SSE. What isn't valid on the machine is shown as data.
+- **One way to write numbers.** `0x10` for every processor, instead of `$10` or `10h`, so that what you read can be typed into Edit.
+
 ## Known Gaps and Open Questions
 
 - **Error locations after tail calls:** "called from" names the caller's caller because a tail jump doesn't push a new return address.

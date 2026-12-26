@@ -274,6 +274,18 @@ def tab(s):
     s.typed("\t1", ["In [3]:   1"])
 
 
+@session
+def tab_in_modules_and_long_texts(s):
+    s.line("defmodule Money do def total(x) do: x * 2 end")
+    s.typed("Mon\t", ["In [2]: Money.total"])                 # a module's function, with its name in front
+    s.typed("\x15Money.t\t", ["In [2]: Money.total"])
+    s.typed("\x15source(:Money.t\t", ["In [2]: source(:Money.total"])
+    s.press("\x15")
+    s.line("Money.total(4)"); same("=> 8" in s.output or "8" in s.output, True)
+    s.typed('x = """\ra "b"\r', ['In [3]: x = """', '   ...: a "b"', '   ...:'])
+    same(s.line('"""').endswith('"a \\"b\\"\\n"'), True)
+
+
 def tab_and_files():
     with tempfile.TemporaryDirectory() as folder:
         os.makedirs(folder + "/inside/deeper")
@@ -575,7 +587,7 @@ def ctrl_c_at_random_moments(body, seed, count=60):
 
 def main():
     tests = [(f.__name__, f, ()) for f in (arrow_keys, leaving_an_unfinished_block, the_program_gets_a_normal_terminal, ctrl_c_while_it_waits, ctrl_c_gets_past_a_rescue, a_try_while_typing, ctrl_c_right_after_enter,
-             output_without_a_new_line, blocks, numbers, undo_and_yank, finding_earlier_ones, tab, tab_and_files, history_is_kept, colors,
+             output_without_a_new_line, blocks, numbers, undo_and_yank, finding_earlier_ones, tab, tab_in_modules_and_long_texts, tab_and_files, history_is_kept, colors,
              funcs_and_long_lines, another_window_size, a_paste_of_many_lines, a_long_paste, stopped_from_outside, a_terminal_without_cursor_keys)]
     tests += [(f"typing at random, {columns} columns, {height} rows", typing, (columns, height, SEED + columns + height)) for columns, height in ((11, 24), (20, 24), (80, 24), (20, 4), (11, 2), (60, 5))]
     tests += [(f"Ctrl+C at random in {body}", ctrl_c_at_random_moments, (body, SEED + number)) for number, body in enumerate(LOOPS)]

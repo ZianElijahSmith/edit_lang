@@ -1,4 +1,5 @@
 #include "edit.h"
+#include "web.h"
 #include "colors.h"
 #include "builtins.h"
 
@@ -567,6 +568,7 @@ static int64_t hand_out_bytes(char *bytes, size_t length) { return rt_hand_out(b
 static int64_t hand_out_read(char *bytes, size_t length) {
     return memchr(bytes, 0, length) ? hand_out_bytes(bytes, length) : hand_out_text(bytes);
 }
+int64_t rt_hand_out_read(char *bytes, size_t length) { return hand_out_read(bytes, length); }
 
 HandedKind rt_kind_of(int64_t word) {
     const HandedOut *entry = find_handed_out(word);
@@ -821,6 +823,7 @@ void rt_destroy(Runtime *rt) {
     free(rt->resting);
     for (size_t i = 0; i < rt->pattern_count; i++) free(rt->patterns[i]);
     free(rt->patterns);
+    rt_free_list_patterns(rt);
     for (int i = 0; i < rt->attr_count; i++) {
         free(rt->attrs[i]->table);
         free(rt->attrs[i]);
@@ -1043,7 +1046,20 @@ void rt_push_history(CodeCell *cell, CodeVersion version) {
     cell->history[cell->history_count++] = version;
 }
 
+/* For a module that's opened again, at the prompt or in another file: its functions and @names may exist already. */
+static bool live_name_exists(void *context, const char *full_name, const char *name, int arity, int line) {
+    (void)name; (void)line;
+    Runtime *rt = context;
+    if (arity >= 0) {
+        const CodeCell *cell = rt_find_cell(rt, full_name, arity);
+        return cell && cell->ast;
+    }
+    for (int i = 0; i < rt->attr_count; i++) if (strcmp(rt->attrs[i]->name, full_name) == 0) return true;
+    return false;
+}
+
 bool rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_size) {
+    fndef_resolve_names(fn, live_name_exists, rt);
     if (is_builtin_name(fn->name)) {   /* calls would go to the builtin, never here */
         snprintf(error, error_size, "line %d: %s is one of edit's own functions: give yours another name",
                  fn->clause_count && fn->clauses[0].body ? fn->clauses[0].body->line : 0, fn->name);
@@ -1151,6 +1167,14 @@ bool rt_define_functions(Runtime *rt, Program *program, char *error, size_t erro
 }
 
 bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size) {
+    /* main() can be in a module too */
+    char module_main[EDIT_MAX_NAME] = "";
+    for (size_t i = 0; i < program->def_count && program->top_stmts.count == 0; i++) {
+        const char *name = program->defs[i]->name, *point = strrchr(name, '.');
+        if (program->defs[i]->param_count != 0 || !point || strcmp(point, ".main") != 0) continue;
+        if (*module_main) { snprintf(error, error_size, "%s and %s are both a main(): add a line that calls the one to start with", module_main, name); return false; }
+        snprintf(module_main, sizeof(module_main), "%s", name);
+    }
     if (!rt_define_functions(rt, program, error, error_size)) return false;
     int64_t result = 0;
     if (program->top_stmts.count > 0) {
@@ -1161,6 +1185,7 @@ bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *er
         if (!rt_eval_expr(rt, &block, &result, error, error_size)) return false;
     } else {
         CodeCell *main_cell = rt_find_cell(rt, "main", 0);
+        if ((!main_cell || !main_cell->code) && *module_main) main_cell = rt_find_cell(rt, module_main, 0);
         if (main_cell && main_cell->code) {
             typedef int64_t (*MainFunction)(void);
             MainFunction main_function = (MainFunction)(uintptr_t)main_cell->trampoline;
@@ -1787,6 +1812,7 @@ int64_t rt_builtin_write(int64_t fd, int64_t buffer, int64_t length) {
 }
 
 int64_t rt_builtin_close(int64_t fd) {
+    tls_end(fd, false);
     return close((int)fd) < 0 ? failure() : 0;
 }
 
@@ -1847,10 +1873,10 @@ int64_t rt_builtin_read_file(const char *path) {
 }
 
 /* write_file(path, address, length): creates or replaces the file. Gives the bytes written. */
-int64_t rt_builtin_write_file(const char *path, int64_t buffer, int64_t length) {
+static int64_t save_file(const char *path, int64_t buffer, int64_t length, int how) {
     if (!path) return -EFAULT;
     if (length < 0) return -EINVAL;
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    int fd = open(path, O_WRONLY | O_CREAT | how | O_CLOEXEC, 0644);
     if (fd < 0) return failure();
     size_t done = 0;
     while (done < (size_t)length) {
@@ -1893,6 +1919,24 @@ int64_t rt_builtin_unmap(int64_t address, int64_t length) {
     return munmap((void *)(uintptr_t)address, (size_t)length) < 0 ? failure() : 0;
 }
 
+int64_t rt_builtin_write_file(const char *path, int64_t buffer, int64_t length)  { return save_file(path, buffer, length, O_TRUNC); }
+int64_t rt_builtin_append_file(const char *path, int64_t buffer, int64_t length) { return save_file(path, buffer, length, O_APPEND); }
+
+/* The whole text, or the whole binary */
+static int64_t save_text(Runtime *rt, void *caller, const char *who, const char *path, int64_t text, int how) {
+    if (rt_is_text(text)) return save_file(path, text, (int64_t)text_length((const char *)(uintptr_t)text), how);
+    builtin_error(rt, caller, "%s(path, text) saves a text, and this isn't one (%s(path, address, length) saves what's in memory)", who, who);
+    return 0;
+}
+int64_t rt_builtin_write_file_text(Runtime *rt, const char *path, int64_t text)  { return save_text(rt, __builtin_return_address(0), "write_file", path, text, O_TRUNC); }
+int64_t rt_builtin_append_file_text(Runtime *rt, const char *path, int64_t text) { return save_text(rt, __builtin_return_address(0), "append_file", path, text, O_APPEND); }
+
+int64_t rt_builtin_file_exists(const char *path) { return path && access(path, F_OK) == 0; }
+/* A file, or a folder with nothing in it */
+int64_t rt_builtin_delete_file(const char *path) { return !path ? -EFAULT : remove(path) < 0 ? failure() : 0; }
+int64_t rt_builtin_rename_file(const char *path, const char *new_path) { return !path || !new_path ? -EFAULT : rename(path, new_path) < 0 ? failure() : 0; }
+int64_t rt_builtin_make_folder(const char *path) { return !path ? -EFAULT : mkdir(path, 0755) < 0 ? failure() : 0; }
+
 /* error_text(code): what a negative result means, as new text ("No such file or directory"). */
 int64_t rt_builtin_error_text(int64_t code) {
     return hand_out_text(copy_string(strerror((int)(code < 0 ? -code : code))));
@@ -1906,11 +1950,13 @@ int64_t rt_builtin_bits(int64_t value, int64_t start, int64_t count) {
     return (int64_t)(shifted & ((1ULL << count) - 1));
 }
 
-/* hex_dump(address, length): like xxd: offset, 16 bytes in hex, and the printable ones as text. */
-int64_t rt_builtin_hex_dump(int64_t address, int64_t length) {
+/* hex_dump(address, length): like xxd: offset, 16 bytes in hex, and the printable ones as text.
+ * With a third argument the offsets start there: the address the bytes have in their own machine. */
+int64_t rt_builtin_hex_dump(int64_t address, int64_t length) { return rt_builtin_hex_dump_from(address, length, 0); }
+int64_t rt_builtin_hex_dump_from(int64_t address, int64_t length, int64_t shown) {
     const uint8_t *bytes = (const uint8_t *)(uintptr_t)address;
     for (int64_t line = 0; line < length; line += 16) {
-        printf("%08llx: ", (unsigned long long)line);
+        printf("%08llx: ", (unsigned long long)(shown + line));
         for (int64_t i = 0; i < 16; i++) {
             if (line + i < length) printf("%02x", bytes[line + i]);
             else                   printf("  ");
@@ -1991,6 +2037,7 @@ int64_t rt_builtin_tcp_connect(const char *host, int64_t port) {
 int64_t rt_builtin_tcp_send(int64_t fd, const char *data) {
     if (fd < 0 || !data) return -1;
     size_t length = text_length(data), sent = 0;
+    if (tls_is_open(fd)) return tls_write(fd, data, length) ? (int64_t)length : -1;
     while (sent < length) {
         ssize_t count = send((int)fd, data + sent, length - sent, MSG_NOSIGNAL);
         if (count < 0) { if (errno == EINTR) continue; return -1; }
@@ -2004,7 +2051,8 @@ int64_t rt_builtin_tcp_recv(int64_t fd, int64_t max_bytes) {
     if (max_bytes > 65536) max_bytes = 65536;
     char *buffer = take_memory((size_t)max_bytes + 1);
     ssize_t count;
-    do { count = recv((int)fd, buffer, (size_t)max_bytes, 0); } while (count < 0 && errno == EINTR);
+    if (tls_is_open(fd)) count = tls_read(fd, buffer, (size_t)max_bytes);
+    else do { count = recv((int)fd, buffer, (size_t)max_bytes, 0); } while (count < 0 && errno == EINTR);
     if (count < 0) count = 0;
     buffer[count] = '\0';
     return hand_out_read(buffer, (size_t)count);
@@ -2012,6 +2060,7 @@ int64_t rt_builtin_tcp_recv(int64_t fd, int64_t max_bytes) {
 
 int64_t rt_builtin_tcp_close(int64_t fd) {
     if (fd < 0) return -1;
+    tls_end(fd, true);
     return close((int)fd) == 0 ? 0 : -1;
 }
 

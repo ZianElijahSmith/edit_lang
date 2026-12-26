@@ -1,5 +1,6 @@
 #include "edit.h"
 #include "prompt.h"
+#include "builtins.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,7 @@ int main(int argc, char **argv) {
     }
     Runtime rt;
     char error[512];
+    syntax_is_builtin_call = is_builtin_call;
     if (!rt_init(&rt, error, sizeof(error))) {
         fprintf(stderr, "edit: %s\n", error);
         return 1;

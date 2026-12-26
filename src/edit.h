@@ -87,7 +87,8 @@ typedef enum {
     OP_FLOAT_LT,
     OP_FLOAT_LE,
     OP_FLOAT_GT,
-    OP_FLOAT_GE
+    OP_FLOAT_GE,
+    OP_REST                    /* only in a pattern: the | of [first | rest] */
 } OpKind;
 
 /* ---------- Syntax tree ---------- */
@@ -188,7 +189,7 @@ struct Expr {
             Expr    **sizes;    /* for each item: the n of size(n), or NULL */
         } bytes;
         struct {
-            Expr *pattern;      /* an EXPR_BYTES: its items are names, numbers and texts */
+            Expr *pattern;      /* an EXPR_BYTES: its items are names, numbers and texts; or an EXPR_LIST */
             Expr *value;
         } match;
         struct {
@@ -222,6 +223,7 @@ struct Expr {
         } while_expr;
         struct {
             char *name;         /* gets each item; "_" keeps none */
+            char *value_name;   /* for key, value in map: gets the value (and name the key), or NULL */
             Expr *list;
             Expr *body;
         } for_expr;
@@ -290,6 +292,9 @@ typedef struct SyntaxFrontend {
 } SyntaxFrontend;
 
 extern const SyntaxFrontend SYNTAX_ELIXIR;
+char *expr_to_text(const Expr *expr);        /* as it's written in a program; for the caller to free */
+/* Is a call of this name with so many arguments one of edit's own functions? Set by edit_lang; the sandbox, which only reads code, leaves it NULL. */
+extern bool (*syntax_is_builtin_call)(const char *name, size_t argument_count);
 
 /* ---------- Tree helpers (ast.c) ---------- */
 
@@ -327,12 +332,22 @@ int     fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, 
 typedef void (*AssignVisitor)(void *context, const char *name);
 void    expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context);
 bool    expr_is_range(const Expr *expr);
+/* Calls visit(context, name, is_rest) for every name a pattern gives a value; is_rest: the rest in [first | rest]. "_" isn't one. */
+void    pattern_visit_names(const Expr *pattern, void (*visit)(void *context, const char *name, bool is_rest), void *context);
+
+/* Functions in a module have their full name everywhere: Money.add. Inside defmodule Money a plain add(1, 2) becomes that one,
+ * if "exists" knows it (arity -1: an @name). Also looks in the modules around it. */
+typedef bool (*NameExists)(void *context, const char *full_name, const char *name, int arity, int line);
+bool    module_of(const char *full_name, char *module, size_t size);     /* "Money" from "Money.add"; false if there's none */
+void    expr_resolve_names(Expr *expr, const char *module, NameExists exists, void *context);
+void    fndef_resolve_names(FnDef *fn, NameExists exists, void *context);
 bool    expr_is_float(const Expr *expr);     /* surely a decimal, as far as the code itself shows: 1.5, a +. b, float_sqrt(x) */
 bool    expr_is_whole(const Expr *expr);     /* surely a whole number: 5, a + b, list_length(x) */
 char    number_kind(const char *builtin, int argument);   /* 'f' if it takes a decimal there, 'w' a whole number, 0: anything; -1 is what it gives */
 bool    op_is_float(OpKind op);              /* +. and the others with a point */
 double  float_of(int64_t word);              /* the decimal that a word holds, and the word that holds a decimal */
 int64_t word_of(double number);
+bool    looks_like_float(int64_t value);     /* for showing a word whose meaning only the program knows */
 void    float_to_text(double number, char *buffer, size_t size);   /* as short as it can be and still read back the same: "0.1" */
 
 const char *op_symbol(OpKind op);
@@ -470,6 +485,8 @@ typedef struct {
     size_t     resting_capacity;
 
     struct BytesPattern **patterns;   /* what the code that takes binaries apart looks for */
+    struct ListPattern **list_patterns;
+    size_t                list_pattern_count;
     size_t     pattern_count;
 
     AttrEntry **attrs;
@@ -587,6 +604,7 @@ bool       rt_is_text(int64_t word);                         /* a text, a litera
 int64_t    rt_hand_out(void *memory, HandedKind kind, size_t length);   /* length: of a <<...>> */
 int64_t    rt_hand_out_key(char *text, HandedKind kind, size_t length); /* belongs to a map: free refuses it */
 bool       rt_take_back(int64_t address);                    /* forgets it; free() is up to the caller */
+int64_t    rt_hand_out_read(char *bytes, size_t length);    /* a text, or with a 0 in it a binary */
 int64_t    rt_hand_out_like(const char *like, char *text, size_t length);   /* a <<...>> if "like" is one, or else a text */
 size_t     rt_text_length(const char *text);
 void      *rt_take_memory(size_t size);
@@ -630,6 +648,9 @@ int64_t rt_builtin_float_to_integer(Runtime *rt, int64_t number);
 int64_t rt_builtin_float_round(int64_t number);
 int64_t rt_builtin_float_round_digits(Runtime *rt, int64_t number, int64_t digits);
 int64_t rt_builtin_float_sqrt(int64_t number);
+int64_t rt_builtin_float_absolute(int64_t number);
+int64_t rt_builtin_float_minimum(int64_t a, int64_t b);
+int64_t rt_builtin_float_maximum(int64_t a, int64_t b);
 
 /* ---------- Lists, maps, text, time and the system (library.c) ---------- */
 
@@ -643,8 +664,22 @@ const BytesPattern *rt_make_bytes_pattern(Runtime *rt, const Expr *pattern);
 int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots, int64_t value, int64_t must);
 int64_t rt_builtin_bytes_at(Runtime *rt, int64_t address, int64_t length);
 
+/* [a, b] = x and [first | rest] = x. slots: one for each name. The rests are lists of their own, and are made
+ * only when everything fits: rt_list_match, then rt_list_rests (and rt_list_drop_rests if the "when" says no after all). */
+typedef struct ListPattern ListPattern;
+const ListPattern *rt_make_list_pattern(Runtime *rt, const Expr *pattern);
+size_t      rt_list_pattern_count(const ListPattern *pattern);
+const char *rt_list_pattern_name(const ListPattern *pattern, size_t index, bool *is_rest);
+int64_t rt_list_match(Runtime *rt, const ListPattern *pattern, int64_t *slots, int64_t value, int64_t must);
+int64_t rt_list_rests(Runtime *rt, const ListPattern *pattern, int64_t *slots, int64_t value);
+int64_t rt_list_drop_rests(Runtime *rt, const ListPattern *pattern, const int64_t *slots);
+int64_t rt_text_fits(int64_t value, int64_t text);                  /* "add" as a pattern: any word can be compared with it */
+
 int64_t rt_list_new(void);
-int64_t rt_for_item(Runtime *rt, int64_t list, int64_t n);          /* where item n is, or 0 past the end */
+int64_t rt_for_item(Runtime *rt, int64_t list, int64_t *place);     /* where the next item (or key of a map) is, or 0 past the end */
+int64_t rt_for_pair(Runtime *rt, int64_t list, int64_t *slots);     /* slots: the place, then the key (or position) and value it finds; 0 past the end */
+int64_t rt_assert_failed(Runtime *rt, const char *condition, int64_t left, int64_t right, int64_t kind);   /* kind: ASSERT_... */
+enum { ASSERT_PLAIN, ASSERT_WORDS, ASSERT_FLOATS, ASSERT_SAME };    /* nothing to show; two words; two decimals; two words compared with == */
 int64_t rt_range_count(Runtime *rt, int64_t min, int64_t max, int64_t step);   /* how many numbers there are in it */
 int64_t rt_builtin_range(Runtime *rt, int64_t min, int64_t max);
 int64_t rt_builtin_range_to(Runtime *rt, int64_t max);
@@ -659,6 +694,56 @@ void    rt_visit_collection(int64_t word, void (*visit)(void *context, int64_t k
 size_t  rt_collection_count(int64_t word);
 int64_t rt_builtin_free_all(Runtime *rt, int64_t word);
 int64_t rt_builtin_list_add(Runtime *rt, int64_t list, int64_t value);
+int64_t rt_builtin_list_insert(Runtime *rt, int64_t list, int64_t n, int64_t value);
+int64_t rt_builtin_list_reverse(Runtime *rt, int64_t list);
+int64_t rt_builtin_list_slice(Runtime *rt, int64_t list, int64_t start, int64_t length);
+int64_t rt_builtin_list_concat(Runtime *rt, int64_t left, int64_t right);
+int64_t rt_builtin_list_equal(Runtime *rt, int64_t left, int64_t right);
+int64_t rt_builtin_map_equal(Runtime *rt, int64_t left, int64_t right);
+int64_t rt_builtin_map_values(Runtime *rt, int64_t map);
+int64_t rt_builtin_string_trim(const char *text);
+int64_t rt_builtin_string_pad(Runtime *rt, const char *text, int64_t width);
+int64_t rt_builtin_string_pad_with(Runtime *rt, const char *text, int64_t width, const char *filler);
+int64_t rt_builtin_string_pad_left(Runtime *rt, const char *text, int64_t width);
+int64_t rt_builtin_string_pad_left_with(Runtime *rt, const char *text, int64_t width, const char *filler);
+int64_t rt_builtin_string_repeat(Runtime *rt, const char *text, int64_t times);
+int64_t rt_builtin_string_starts(const char *text, const char *part);
+int64_t rt_builtin_string_ends(const char *text, const char *part);
+int64_t rt_builtin_absolute(int64_t number);
+int64_t rt_builtin_minimum(int64_t a, int64_t b);
+int64_t rt_builtin_maximum(int64_t a, int64_t b);
+int64_t rt_builtin_format_time(Runtime *rt, int64_t seconds);
+int64_t rt_builtin_format_time_as(Runtime *rt, int64_t seconds, const char *format);
+int64_t rt_builtin_assert(Runtime *rt, int64_t condition);
+int64_t rt_builtin_assert_message(Runtime *rt, int64_t condition, int64_t message);
+void    rt_free_list_patterns(Runtime *rt);
+
+/* ---------- JSON (json.c) ---------- */
+
+int64_t rt_builtin_json_to_value(Runtime *rt, const char *text);
+int64_t rt_builtin_value_to_json(Runtime *rt, int64_t value);
+int64_t rt_builtin_json_true(void);
+int64_t rt_builtin_json_false(void);
+int64_t rt_builtin_json_null(void);
+
+/* ---------- Code of other processors (disassemble.c) ---------- */
+
+int64_t rt_builtin_disassemble(Runtime *rt, int64_t code, int64_t name);
+int64_t rt_builtin_disassemble_at(Runtime *rt, int64_t code, int64_t name, int64_t address);
+int64_t rt_builtin_instructions(Runtime *rt, int64_t code, int64_t name);
+int64_t rt_builtin_instructions_at(Runtime *rt, int64_t code, int64_t name, int64_t address);
+int64_t rt_builtin_find_texts(Runtime *rt, int64_t binary);
+int64_t rt_builtin_find_texts_from(Runtime *rt, int64_t binary, int64_t shortest);
+int64_t rt_builtin_signed_8(int64_t value);
+int64_t rt_builtin_signed_16(int64_t value);
+
+/* ---------- https (web.c) ---------- */
+
+int64_t rt_builtin_tls_connect(Runtime *rt, const char *host, int64_t port);
+int64_t rt_builtin_tls_accept(Runtime *rt, int64_t server, const char *certificate, const char *key);
+int64_t rt_builtin_http_get(Runtime *rt, const char *url);
+int64_t rt_builtin_http_request(Runtime *rt, const char *method, const char *url, int64_t headers, int64_t body);
+
 int64_t rt_builtin_list_get(Runtime *rt, int64_t list, int64_t n);
 int64_t rt_builtin_list_set(Runtime *rt, int64_t list, int64_t n, int64_t value);
 int64_t rt_builtin_list_remove(Runtime *rt, int64_t list, int64_t n);
@@ -711,11 +796,19 @@ int64_t   rt_builtin_ioctl(int64_t fd, int64_t request, int64_t argument);
 int64_t   rt_builtin_file_size(const char *path);
 int64_t   rt_builtin_read_file(const char *path);
 int64_t   rt_builtin_write_file(const char *path, int64_t buffer, int64_t length);
+int64_t   rt_builtin_write_file_text(Runtime *rt, const char *path, int64_t text);
+int64_t   rt_builtin_append_file(const char *path, int64_t buffer, int64_t length);
+int64_t   rt_builtin_append_file_text(Runtime *rt, const char *path, int64_t text);
+int64_t   rt_builtin_file_exists(const char *path);
+int64_t   rt_builtin_delete_file(const char *path);
+int64_t   rt_builtin_rename_file(const char *path, const char *new_path);
+int64_t   rt_builtin_make_folder(const char *path);
 int64_t   rt_builtin_map_file(const char *path, int64_t offset, int64_t length);
 int64_t   rt_builtin_unmap(int64_t address, int64_t length);
 int64_t   rt_builtin_error_text(int64_t code);
 int64_t   rt_builtin_bits(int64_t value, int64_t start, int64_t count);
 int64_t   rt_builtin_hex_dump(int64_t address, int64_t length);
+int64_t   rt_builtin_hex_dump_from(int64_t address, int64_t length, int64_t shown);
 int64_t   rt_builtin_tcp_listen(const char *host, int64_t port);
 int64_t   rt_builtin_tcp_accept(int64_t server_fd);
 int64_t   rt_builtin_tcp_connect(const char *host, int64_t port);

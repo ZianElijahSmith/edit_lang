@@ -78,6 +78,18 @@ In a string, #{...} puts in a value: a text or a binary as it is, and a number a
 whole number. It's an error for a list, a map or a func. The escapes are \n \t
 \r \e \" \\ \# and \xNN (a byte in hex, but not 00, which would end the string).
 
+A text of several lines stands between two """. It starts on the next line, and the
+spaces that all its lines have in front are left out:
+
+    name = "Ada"
+    write_string("""
+      Dear #{name},
+        you said "hi".
+      """)
+
+This prints "Dear Ada," and, two spaces further, the second line. When the last """ has
+a line of its own, the text ends with a line end.
+
 A binary is new memory with the bytes you write between << and >>:
 
     x = <<1, 0, 255>>
@@ -147,6 +159,20 @@ A list and a map:
 - free(x) gives back a list or map, but not the things in it. free_all(x) gives
   back those as well.
 
+A list on the left of = is taken apart:
+
+    [a, b] = [1, 2]
+    print(a + b)                        # 3
+    [first | rest] = [5, 6, 7]
+    print(first)                        # 5
+    print_value(rest)                   # [6, 7]
+
+- Without a | the list has exactly that many items. After the | comes a name for a
+  new list of all that's left, which is yours to free.
+- Each item can be a name, _, a number, a text or a list again.
+- A list that doesn't fit is an error. In "case" and in a function's parameters, the
+  next one is tried instead (section 5).
+
 0 is false. Every other word is true.
 
 == compares words. For strings that means addresses, so compare text with
@@ -195,6 +221,12 @@ From the tightest to the loosest. Those that share a row go left to right.
     x = x + 1
     a = b = 0
     print(x)                            # 6
+
+"x += 5" is short for x = x + 5. There's one for every operator that joins two numbers:
+
+  += -= *= /= %=  <<= >>= >>>=  &= |= ^=        and for decimals  +.= -.= *.= /.=
+
+It works for an @attribute too.
 
 A name is letters, digits and _, and can end in ? or !. It starts with a letter
 or _. An assignment gives its value. These words are taken:
@@ -284,7 +316,7 @@ Everything gives a value: a block gives its last one.
     end
     print(i)                            # 3
 
-"for" goes through a list, and "range" makes it count:
+"for" goes through a list or a map, and "range" makes it count:
 
     sum = 0
     for x in [5, 6, 7] do
@@ -306,6 +338,12 @@ Everything gives a value: a block gives its last one.
 - What the list gets while the for runs, the for goes through too.
 - After the for, the name still has the last item.
 - "for _ in range(3) do" when you don't need the number.
+- With two names it's the key and the value of a map, or the position and the item of a
+  list:
+
+    for name, age in %{"Ada" => 36} do
+      print_string("#{name} is #{age}")     # Ada is 36
+    end
 
 "do:" and "else:" take one expression and no "end". There's no comma before them.
 They work the same way after def, if, unless, while, for, alter and once. "rescue:" does
@@ -337,6 +375,7 @@ Patterns, for case and for a function's parameters:
   5  -5  true  nil  :name    that word; 1.5 too
   "text"                     a string with that text (compared as text)
   <<a, b::16, "x">>          a text or binary with these parts (section 2)
+  []  [a, 5]  [a | rest]     a list with these items (section 2)
   _                          anything
   name                       anything, and name is its value from here on
 
@@ -383,7 +422,24 @@ inside loops too, and "return" alone gives 0:
 - A call that's the last thing a function does takes no stack, so a function can
   call itself that way for as long as it likes.
 - A function can't have a builtin's name.
-- "defmodule Name do ... end" around functions is allowed. The name isn't used.
+
+A module is a group of functions with a name in front:
+
+    defmodule Money do
+      @tax = 20
+      def tax(x) do: x * @tax / 100
+      def total(x) do: x + tax(x)
+    end
+    print(Money.total(50))              # 60
+    print(@Money.tax)                   # 20
+
+- Inside the module, its functions and @attributes have their short names. Outside, the
+  module's name goes in front, also after a colon: source(:Money.total).
+- So two modules can both have a total. The name starts with a capital letter.
+- A module can be in another one: Shop.Money.total. Inside Shop, Money.total is enough.
+- An @attribute belongs to the module when it gets a value there, outside the functions.
+  Any other one is the whole program's.
+- A main() in a module runs by itself too, if there's only one.
 
 A function without a name is a value. func and lambda are the same word:
 
@@ -490,6 +546,9 @@ The program
   load_file(path)             runs another file and shares its functions and
                               @attributes; gives its last value. A relative path
                               starts from the folder of the file that's running
+  assert(condition)           stops with an error if it's false (0). For a comparison
+                              the error shows both sides: assert(add(2, 3) == 5)
+  assert(condition, text)     the same, with your text in the error
 
 Printing
   print(x)                    a whole number; gives x
@@ -500,6 +559,8 @@ Printing
   print_value(x)              what x is: 5, "text", <<1, 0>>, [1, "a"] or a map,
                               with everything in it; gives x
   hex_dump(address, length)   bytes in hex and as text
+  hex_dump(address, length, shown)
+                              the same, with positions that start at "shown"
 
 Reading what someone types
   read_line()                 waits for a line; gives it as new text, without the
@@ -522,11 +583,23 @@ Strings
   string_slice(text, start, length)
                               that part, as new text
   string_concat(a, b)         a <> b: both, as new text
+  string_trim(text)           new text, without the blanks and line ends around it
+  string_pad(text, width)     new text with spaces behind it, up to so many letters.
+                              A third argument is what to fill with
+  string_pad_left(text, width)
+                              the same in front: string_pad_left("7", 3, "0") is 007
+  string_repeat(text, times)  new text: the text so many times
+  string_starts(text, part)   1 if the text starts with part, or else 0;
+                              string_ends asks about its end
   integer_to_string(x)        new text, in base 10
   hex_to_string(x)            new text, hex with 0x in front
   string_to_integer(text)     reads decimal, 0x hex, and octal after a 0; stops
                               at the first character that doesn't fit ("12ab" is
                               12, "ab" is 0)
+
+Numbers
+  absolute(x)                 without its minus
+  minimum(a, b)               the lower one; maximum gives the higher one
 
 Decimals (section 2)
   print_float(x)              shows it, with as many digits as it needs; gives x
@@ -541,6 +614,8 @@ Decimals (section 2)
                               2.5 becomes 3.0
   float_round(x, digits)      with 0 to 20 digits behind it
   float_sqrt(x)               the square root; nan for a number below 0
+  float_absolute(x)           without its minus
+  float_minimum(a, b)         the lower one; float_maximum gives the higher one
   For sin, pow and the rest: library_function, with the line from C (EXTENDING.txt)
 
 Lists
@@ -552,6 +627,13 @@ Lists
   list_set(list, n, x)        puts x there; gives the list
   list_remove(list, n)        takes item n out and gives it
   list_add(list, x)           puts x at the end; gives the list
+  list_insert(list, n, x)     puts x in as item n; the rest moves up. Gives the list
+  list_slice(list, start, length)
+                              a new list with that part
+  list_concat(a, b)           a new list with the items of both
+  list_reverse(list)          turns the list itself around; gives it
+  list_equal(a, b)            1 if the items are the same, also in lists inside them,
+                              or else 0
   list_find(list, x)          where the first x is, or -1. Texts are compared as
                               text
   list_sort(list)             sorts the list itself: numbers from low to high, then
@@ -576,6 +658,8 @@ Maps
                               keeps its own copy of a text key
   map_remove(map, key)        takes the key out and gives its value, or 0
   map_keys(map)               a new list of the keys
+  map_values(map)             a new list of the values
+  map_equal(a, b)             1 if they have the same keys and values, or else 0
 
   free_all(x)                 frees a list or map and everything in it, also lists
                               in lists
@@ -591,14 +675,21 @@ Memory
   byte_swap(x)                turns the 8 bytes around; byte_swap_32 and
                               byte_swap_16 turn the low 4 or 2
   bits(x, start, count)       count bits of x from bit start, as a number
+  signed_8(x)                 the low 8 bits as a number that can be below 0;
+                              signed_16 and signed_32 take 16 and 32
 
 Files and devices
   read_file(path)             the whole file in new memory, with a 0 byte after
                               it: a text, or a binary if there are 0 bytes in it.
                               Stops with an error if it can't
-  write_file(path, address, length)
-                              creates or replaces the file; gives the bytes
-                              written, or an error code
+  write_file(path, text)      creates or replaces the file; gives the bytes written,
+                              or an error code. The text can be a binary
+  append_file(path, text)     the same, but adds to the end of a file that's there.
+                              Both also take (path, address, length)
+  file_exists(path)           1 or 0
+  rename_file(path, new_path) also moves it; 0 or an error code
+  delete_file(path)           a file or an empty folder; 0 or an error code
+  make_folder(path)           0 or an error code
   file_size(path)             in bytes, or an error code
   open(path, mode)            a file descriptor (fd) or an error code. mode is
                               :read, :write (creates or empties it), :append,
@@ -624,6 +715,11 @@ Files and devices
 Time, chance, and other programs
   time()                      seconds since the start of 1970
   time_milliseconds()         the same in milliseconds
+  format_time(seconds)        new text, in the time zone of the computer:
+                              "2026-12-26 09:30:00"
+  format_time(seconds, format)
+                              %Y %m %d %H %M %S are year, month, day, hour, minute
+                              and second; "man date" has the others
   sleep(milliseconds)         waits
   random(limit)               a number from 0 to limit - 1, good enough for
                               passwords
@@ -637,7 +733,7 @@ Time, chance, and other programs
 
     Never put text from someone else into a command: "; rm -rf ~" in it would run.
 
-Network (TCP over IPv4)
+Network (TCP over IPv4, and https)
   tcp_connect(host, port)     an fd, or -1
   tcp_listen(address, port)   an fd, or -1; "" is every address
   tcp_accept(fd)              waits for a connection: its fd, or -1
@@ -646,6 +742,29 @@ Network (TCP over IPv4)
                               as new text (a binary, if there's a 0 byte in it); ""
                               at the end or on an error
   tcp_close(fd)               0, or -1
+  http_get(url)               a web page or file: a map with "status" (200 is fine),
+                              "headers" (a map; the names in small letters) and
+                              "body". It follows the server to another address.
+                              No answer at all is an error
+  http_request(method, url, headers, body)
+                              the same for "POST" and others. headers is a map, body
+                              a text; nil is none. It doesn't follow
+  tls_connect(host, port)     like tcp_connect, but encrypted, and the certificate has
+                              to be right. An error if it can't
+  tls_accept(fd, certificate, key)
+                              like tcp_accept, for a server of yours; the two are PEM
+                              files
+
+    https and tls_ need the OpenSSL library (libssl), which most systems have. One
+    connection at a time, and no time limit: a server that never answers keeps the
+    program waiting (Ctrl+C stops it).
+
+JSON
+  json_to_value(text)         lists, maps, texts and numbers. true is 1, false and null
+                              are 0. A mistake in the text is an error with its line
+  value_to_json(x)            new text, in one line
+  json_true()                 is written as true, where 1 would be 1. Also
+                              json_false() and json_null()
 
 C libraries (EXTENDING.txt explains them)
   library_open(path)          opens "libm.so.6" or "./mine.so"; "" is the C library.
@@ -682,6 +801,39 @@ Machine code
                               poke); gives the version
   patch_bit(:f, offset, bit, value)
                               sets one bit to 0 or 1; gives the version
+
+Code of other machines
+  disassemble(binary, processor)
+                              shows its instructions; gives how many there are. The
+                              third argument is the address of the first byte in its
+                              own machine: disassemble(code, "arm", 0x8000)
+  instructions(binary, processor)
+                              a list of them, each a map: "address", "length",
+                              "text", "flow", and if the code says it "target" or
+                              "data". Also with an address
+  find_texts(binary)          a map from positions to the texts of 4 letters or more.
+                              find_texts(binary, 8) wants 8 or more
+
+    edit only makes and runs 64-bit code. These read the code of others, and run nothing:
+
+    "6502"      8 bits    Commodore 64, Apple II, NES
+    "z80"       8 bits    ZX Spectrum, MSX, CP/M
+    "gameboy"   8 bits    Game Boy
+    "avr"       8 bits    Arduino Uno and other ATmega chips
+    "8086"      16 bits   DOS, boot sectors, a BIOS
+    "80386"     32 bits   PCs, with x87 decimals; not MMX and SSE
+    "arm"       32 bits   Raspberry Pi 1, 2 and Zero, and older ARM; up to ARMv7,
+                          with VFP decimals; not NEON
+    "thumb"     32 bits   ARM with instructions of 2 and 4 bytes (Thumb-2)
+
+    - "flow" says what runs next: "next", "jump", "branch", "call", "return", "stop",
+      "constant" (data that ARM code loads) or "unknown" (not an instruction).
+    - "target" is where a jump or call goes; "data" the address it reads or writes.
+    - It reads from the first byte on. Data between the code can look like
+      instructions; start behind it, with string_slice.
+    - Addresses count bytes, also for avr. Numbers look the same everywhere: 0x10.
+    - instructions needs 150 to 300 times the memory of the code. Take a big file apart
+      with string_slice, or use disassemble, which needs next to none.
 
 
 10. ERRORS, AND CATCHING THEM

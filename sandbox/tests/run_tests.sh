@@ -182,6 +182,23 @@ local_socket=$(edit_file local_socket 'print(system_call(@socket@, 1, 1, 0, 0, 0
 has "--network: a local (unix) socket is refused" "(--network allows IPv4 and IPv6 only: refused)" "$(run --network "$local_socket")"
 internet=$(edit_file internet 'print(system_call(@socket@, 2, 1, 0, 0, 0) >= 0)')
 has "--network: an IPv4 socket is allowed" $'\n1\n' "$(run --network "$internet")"
+if [ -r /etc/hosts ]; then
+  settings=$(edit_file settings 'print(string_length(read_file("/etc/hosts")) > 0)')
+  has "--network: the settings of the network can be read" $'\n1\n' "$(run --network "$settings")"
+  has "... and without --network they can't" "/etc/hosts  (outside what it may touch: refused)" "$(run "$settings")"
+fi
+web=$(edit_file web 'append_file("log.txt", "x")
+print(delete_file("log.txt"))
+def ask(url) do: http_get(url)
+defmodule Page do
+  def get() do: http_request("GET", "https://example.com/", nil, nil)
+end
+[a | rest] = [1, 2]
+for key, value in %{1 => 2} do: tls_connect("example.com", 443)')
+listed=$("$BIN" check "$web")
+has "check lists the everyday functions for files" "files 2" "$listed"
+has "check looks inside modules, and lists https" 'http_request(' "$listed"
+has "check: tls_connect in a for with two names" 'tls_connect("example.com", 443)' "$listed"
 
 # --disk: what the scratch folder may use (default 256 MB, at most 10000 files and folders)
 fill=$(edit_file fill 'buffer = allocate(1048576)

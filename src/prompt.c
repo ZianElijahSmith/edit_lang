@@ -181,10 +181,6 @@ static void show_item(void *context, int64_t key, int64_t value) {
 
 /* Nothing in a word says that it's a decimal. But as a whole number, a decimal of an everyday size is about 4 or -5
  * billion times a billion, which hardly ever is what's meant. */
-static bool looks_like_float(int64_t value) {
-    double size = float_of(value & INT64_MAX);
-    return size >= 1e-9 && size <= 1e15;
-}
 
 static void show_part(int64_t value, bool whole, int level) {
     HandedKind kind = rt_kind_of(value);

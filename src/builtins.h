@@ -36,4 +36,7 @@ void hint_for_variable(Runtime *rt, const char *name, bool top_level, char *buff
 void hint_for_call(Runtime *rt, const char *name, char *buffer, size_t size);
 void hint_for_function_name(Runtime *rt, const char *name, char *buffer, size_t size);
 
+/* Does a call of this name with this many arguments go to one of edit's own? */
+bool is_builtin_call(const char *name, size_t argument_count);
+
 #endif

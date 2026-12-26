@@ -714,8 +714,8 @@ tests now
   waited for more with Ctrl+C on hold.
 
 
-2026-12-26: Decimals
---------------------
+2026-12-26: Decimals  [41523c6]
+-------------------------------
 
 new: numbers with a point
 - 3.5, 1_000.25 and 1.5e-3 are decimals: 64-bit floats, one word each.
@@ -743,3 +743,46 @@ changed
 
 tests now
 - edit: 251 (13 new). melbox: 105. prompt at a terminal: 42. Not run on the phone yet.
+
+
+2026-12-26: everyday functions, modules, https, and code of other machines
+--------------------------------------------------------------------------
+
+new in the language
+- [a, b] = x and [first | rest] = x take a list apart, also in case, def and func.
+- defmodule does something now: Money.total(5) from outside, total(5) inside. Two modules can
+  have functions with the same name. @attributes can belong to a module (@Money.tax).
+- for key, value in map, and for position, item in list.
+- x += 5, and the same for every other operator, also for decimals (x +.= 0.5).
+- Texts of several lines between two """.
+- assert(add(2, 3) == 5): when it's wrong, the error shows both sides.
+
+new functions
+- Lists and maps: list_insert, list_slice, list_concat, list_reverse, list_equal,
+  map_values, map_equal.
+- Texts and numbers: string_trim, string_pad, string_pad_left, string_repeat, string_starts,
+  string_ends, absolute, minimum, maximum, and the same three for decimals (float_...).
+- Files: append_file, file_exists, rename_file, delete_file, make_folder. write_file(path,
+  text) needs no length anymore.
+- format_time, json_to_value, value_to_json, json_true, json_false, json_null, signed_8,
+  signed_16, and hex_dump with a third argument.
+- https: http_get, http_request, tls_connect, tls_accept. It uses OpenSSL if it's there, and
+  always checks the certificate. One connection at a time, and no time limits.
+
+new: code of 8-bit, 16-bit and 32-bit machines
+- disassemble(binary, processor, address) shows it, and instructions gives it as a list of
+  maps for your own program. find_texts finds the texts in a binary.
+- The processors: 6502, z80, gameboy, avr, 8086, 80386, arm (the Raspberry Pi 2 Model B
+  V1.1, and the 1 and Zero) and thumb. edit itself still makes and runs 64-bit code only.
+- 11_other_machines.edit is an example, with a whole program for a Pi 2 in it.
+
+changed
+- A function in a defmodule isn't reachable by its short name from outside anymore. The error
+  says what it's called.
+- A module's name starts with a capital letter.
+- melbox: with --network a program can read the settings of the network (name server, hosts,
+  certificates). Names like example.com didn't work there on most machines before.
+
+tests now
+- edit: 287 (36 new). melbox: 110. prompt at a terminal: 43. ARM64 only in an emulator so
+  far, without https. Not run on the phone yet.

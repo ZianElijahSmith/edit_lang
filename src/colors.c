@@ -81,13 +81,21 @@ static Color word_color(const char *word, size_t length) {
 
 static size_t color_part(const char *code, size_t at, size_t end, unsigned char *colors, int depth);
 
+static bool is_long_quote(const char *code, size_t at, size_t end) { return at + 2 < end && code[at] == '"' && code[at + 1] == '"' && code[at + 2] == '"'; }
+
 /* Where the } of a #{ is, or "end": the same way as skip_interpolation in syntax_elixir.c, past braces and texts inside it */
 static size_t inserted_end(const char *code, size_t at, size_t end, int depth) {
     for (int braces = 1; at < end; at++) {
         if (code[at] == '{') braces++;
         else if (code[at] == '}' && --braces == 0) return at;
         else if (code[at] == '"') {
-            for (at++; at < end && code[at] != '"'; at++) {
+            if (is_long_quote(code, at, end)) {   /* """ ... """ */
+                for (at += 3; at < end && !is_long_quote(code, at, end); at++) {
+                    if (code[at] == '\\') at++;
+                    else if (code[at] == '#' && at + 1 < end && code[at + 1] == '{' && depth < MAX_TEXTS_IN_TEXTS) at = inserted_end(code, at + 2, end, depth + 1);
+                }
+                at += 2;
+            } else for (at++; at < end && code[at] != '"'; at++) {
                 if (code[at] == '\\') at++;
                 else if (code[at] == '#' && at + 1 < end && code[at + 1] == '{' && depth < MAX_TEXTS_IN_TEXTS) at = inserted_end(code, at + 2, end, depth + 1);
             }
@@ -96,15 +104,17 @@ static size_t inserted_end(const char *code, size_t at, size_t end, int depth) {
     return end;
 }
 
-/* A text, from its first quote. Gives the place after it, and sets *unfinished if it has no end. */
+/* A text, from its first quote (or three of them). Gives the place after it, and sets *unfinished if it has no end. */
 static size_t color_text(const char *code, size_t at, size_t end, unsigned char *colors, int depth, bool *unfinished) {
+    bool is_long = is_long_quote(code, at, end);
+    if (is_long) { colors[at] = colors[at + 1] = COLOR_STRING; at += 2; }
     colors[at++] = COLOR_STRING;
     while (at < end) {
         if (code[at] == '\\' && at + 1 < end) {
             colors[at++] = COLOR_STRING;
             colors[at++] = COLOR_STRING;
-        } else if (code[at] == '"') {
-            colors[at++] = COLOR_STRING;
+        } else if (is_long ? is_long_quote(code, at, end) : code[at] == '"') {
+            for (size_t last = at + (is_long ? 3 : 1); at < last; at++) colors[at] = COLOR_STRING;
             return at;
         } else if (code[at] == '#' && at + 1 < end && code[at + 1] == '{' && depth < MAX_TEXTS_IN_TEXTS) {
             colors[at] = colors[at + 1] = COLOR_INSERTED;
@@ -150,6 +160,9 @@ static size_t color_part(const char *code, size_t at, size_t end, unsigned char 
         } else if ((c == ':' || c == '@') && at + 1 < end && starts_name(code[at + 1])) {
             at++;
             while (at < end && in_name(code[at])) at++;
+            while (isupper((unsigned char)code[start + 1]) && at + 1 < end && code[at] == '.' && starts_name(code[at + 1])) {   /* :Money.add, @Money.tax */
+                for (at++; at < end && in_name(code[at]); ) at++;
+            }
             if (at < end && (code[at] == '?' || code[at] == '!')) at++;
             if (c == ':' && at + 1 < end && code[at] == '/' && isdigit((unsigned char)code[at + 1]) && !(at + 2 < end && in_name(code[at + 2]))) at += 2;
             which = c == ':' ? COLOR_ATOM : COLOR_ATTRIBUTE;

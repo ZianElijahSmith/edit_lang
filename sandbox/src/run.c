@@ -88,7 +88,7 @@ typedef enum { MODE_EDIT, MODE_BYTES } Mode;
 
 #define SCRATCH_MAX_ENTRIES 10000   /* files and folders in the scratch folder */
 
-#define MAX_RULES (SANDBOX_MAX_PATHS + 8)
+#define MAX_RULES (SANDBOX_MAX_PATHS + 40)   /* the paths you give, and the system's */
 
 typedef struct {
     Mode                 mode;
@@ -307,6 +307,17 @@ static const char *const SYSTEM_READ_PATHS[] = {
 static const char *const SYSTEM_READ_PATHS[] = { "/usr", "/lib", "/lib64", "/etc/ld.so.cache" };
 #endif
 
+/* With --network also these: where the name server is, and whose certificates to believe. They hold nothing secret.
+ * Without them a program could only connect to numbers like 10.0.0.1, unless this machine has its own name server. */
+static const char *const NETWORK_READ_PATHS[] = {
+    "/etc/resolv.conf", "/etc/hosts", "/etc/host.conf", "/etc/nsswitch.conf", "/etc/gai.conf",
+    "/etc/ssl/openssl.cnf", "/etc/ssl/certs", "/etc/pki/tls/openssl.cnf", "/etc/pki/tls/certs", "/etc/pki/ca-trust/extracted",
+#if defined(__ANDROID__)
+    "/data/data/com.termux/files/usr/etc/tls", "/data/data/com.termux/files/usr/etc/resolv.conf", "/data/data/com.termux/files/usr/etc/hosts",
+#endif
+};
+#define NETWORK_READ_COUNT (sizeof(NETWORK_READ_PATHS) / sizeof(NETWORK_READ_PATHS[0]))
+
 /* Android's own seccomp filter for apps answers some system calls with SIGSYS, which would kill
  * the process. While setting up, that becomes an ordinary "not supported" (ENOSYS), so melbox can
  * fall back (no Landlock, no namespaces) instead of dying. */
@@ -352,6 +363,9 @@ static bool confine_files(char *error, size_t size) {
     if (g_plan.mode == MODE_EDIT) {
         for (size_t i = 0; ok && i < sizeof(SYSTEM_READ_PATHS) / sizeof(SYSTEM_READ_PATHS[0]); i++) {
             ok = add_rule(ruleset, SYSTEM_READ_PATHS[i], READ_RIGHTS, handled, false, error, size);
+        }
+        for (size_t i = 0; ok && policy->network && i < NETWORK_READ_COUNT; i++) {
+            ok = add_rule(ruleset, NETWORK_READ_PATHS[i], READ_RIGHTS, handled, false, error, size);
         }
         if (ok) ok = add_rule(ruleset, g_plan.edit_lang, READ_RIGHTS, handled, true, error, size);
         if (ok) ok = add_rule(ruleset, g_plan.code_path, READ_RIGHTS, handled, true, error, size);
@@ -1375,6 +1389,9 @@ static int supervise(void) {
     for (size_t i = 0; g_plan.mode == MODE_EDIT && i < sizeof(SYSTEM_READ_PATHS) / sizeof(SYSTEM_READ_PATHS[0]); i++) {
         add_real_rule(g_plan.read_rules, &g_plan.read_rule_count, SYSTEM_READ_PATHS[i]);
     }
+    for (size_t i = 0; g_plan.mode == MODE_EDIT && policy->network && i < NETWORK_READ_COUNT; i++) {
+        add_real_rule(g_plan.read_rules, &g_plan.read_rule_count, NETWORK_READ_PATHS[i]);
+    }
     if (g_plan.mode == MODE_EDIT) {
         add_real_rule(g_plan.read_rules, &g_plan.read_rule_count, g_plan.edit_lang);
         add_real_rule(g_plan.read_rules, &g_plan.read_rule_count, g_plan.code_path);
@@ -1645,7 +1662,7 @@ static bool make_scratch(void) {
 static void print_plan(const char *what) {
     const SandboxPolicy *policy = g_plan.policy;
     fprintf(stderr, "%s: running %s\n", program_name, what);
-    fprintf(stderr, "  may read:  %s", g_plan.mode == MODE_EDIT ? "the code, edit_lang, system libraries" : "nothing");
+    fprintf(stderr, "  may read:  %s", g_plan.mode == MODE_EDIT ? (policy->network ? "the code, edit_lang, system libraries, the settings of the network" : "the code, edit_lang, system libraries") : "nothing");
     for (size_t i = 0; i < policy->read_count; i++) fprintf(stderr, ", %s", policy->read_paths[i]);
     fprintf(stderr, "\n  may write: its scratch folder");
     for (size_t i = 0; i < policy->write_count; i++) fprintf(stderr, ", %s", policy->write_paths[i]);

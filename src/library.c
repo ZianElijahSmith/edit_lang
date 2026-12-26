@@ -112,6 +112,30 @@ int64_t rt_builtin_list_add(Runtime *rt, int64_t word, int64_t value) {
     return word;
 }
 
+/* n can be the length too: then it's list_add */
+int64_t rt_builtin_list_insert(Runtime *rt, int64_t word, int64_t n, int64_t value) {
+    List *list = need_list(rt, CALLER, "list_insert", word);
+    if (!list) return word;
+    if (n < 0 || (size_t)n > list->count) {
+        rt_error(rt, CALLER, "list_insert: %lld isn't a place in this list, which has 0 to %zu", (long long)n, list->count);
+        return word;
+    }
+    list_push(list, 0);
+    memmove(list->items + n + 1, list->items + n, (list->count - 1 - (size_t)n) * sizeof(int64_t));
+    list->items[n] = value;
+    return word;
+}
+
+int64_t rt_builtin_list_reverse(Runtime *rt, int64_t word) {
+    List *list = need_list(rt, CALLER, "list_reverse", word);
+    for (size_t i = 0; list && i < list->count / 2; i++) {
+        int64_t first = list->items[i];
+        list->items[i] = list->items[list->count - 1 - i];
+        list->items[list->count - 1 - i] = first;
+    }
+    return word;
+}
+
 int64_t rt_builtin_list_get(Runtime *rt, int64_t word, int64_t n) {
     List *list = need_list(rt, CALLER, "list_get", word);
     return list && need_item(rt, CALLER, "list_get", list, n) ? list->items[n] : 0;
@@ -229,18 +253,51 @@ int64_t rt_builtin_list_sort_by(Runtime *rt, int64_t word, int64_t function) {
 }
 
 /* The next item of a for. The list may have changed since the last one, so everything is checked again. */
-int64_t rt_for_item(Runtime *rt, int64_t word, int64_t n) {
+static void cant_go_through(Runtime *rt, void *caller, int64_t word, bool started) {
+    char number[24];
+    const char *what = describe_word(word, number, sizeof(number));
+    if (started) rt_error(rt, caller, "for: the list was freed while for went through it");
+    else if (rt_is_text(word)) rt_error(rt, caller, "for goes through a list or a map, and this is %s (string_split(x, \"\") is a list of its letters)", what);
+    else rt_error(rt, caller, "for goes through a list or a map, and this is %s (for x in range(5) counts from 0 to 4)", what);
+}
+
+/* The next pair that wasn't removed, from *place on; NULL past the end */
+static const Pair *next_pair(const Map *map, int64_t *place) {
+    while ((size_t)*place < map->pair_count && !map->pairs[*place].used) ++*place;
+    return (size_t)*place < map->pair_count ? &map->pairs[*place] : NULL;
+}
+
+int64_t rt_for_item(Runtime *rt, int64_t word, int64_t *place) {
     HandedKind kind = rt_kind_of(word);
     if (kind == HANDED_LIST) {
         const List *list = (const List *)(uintptr_t)word;
-        return (size_t)n < list->count ? (int64_t)(uintptr_t)&list->items[n] : 0;
+        return (size_t)*place < list->count ? (int64_t)(uintptr_t)&list->items[*place] : 0;
     }
-    char number[24];
-    const char *what = describe_word(word, number, sizeof(number));
-    if (n > 0) rt_error(rt, CALLER, "for: the list was freed while for went through it");
-    else if (kind == HANDED_MAP) rt_error(rt, CALLER, "for goes through a list, and this is a map (map_keys(x) is a list of its keys)");
-    else if (rt_is_text(word)) rt_error(rt, CALLER, "for goes through a list, and this is %s (string_split(x, \"\") is a list of its letters)", what);
-    else rt_error(rt, CALLER, "for goes through a list, and this is %s (for x in range(5) counts from 0 to 4)", what);
+    if (kind == HANDED_MAP) {
+        const Pair *pair = next_pair((const Map *)(uintptr_t)word, place);
+        return pair ? (int64_t)(uintptr_t)&pair->key : 0;
+    }
+    cant_go_through(rt, CALLER, word, *place > 0);
+    return 0;
+}
+
+int64_t rt_for_pair(Runtime *rt, int64_t word, int64_t *slots) {
+    HandedKind kind = rt_kind_of(word);
+    if (kind == HANDED_LIST) {
+        const List *list = (const List *)(uintptr_t)word;
+        if ((size_t)slots[0] >= list->count) return 0;
+        slots[1] = slots[0];
+        slots[2] = list->items[slots[0]];
+        return 1;
+    }
+    if (kind == HANDED_MAP) {
+        const Pair *pair = next_pair((const Map *)(uintptr_t)word, &slots[0]);
+        if (!pair) return 0;
+        slots[1] = pair->key;
+        slots[2] = pair->value;
+        return 1;
+    }
+    cant_go_through(rt, CALLER, word, slots[0] > 0);
     return 0;
 }
 
@@ -464,6 +521,180 @@ int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots,
     return 1;
 }
 
+/* ---------- [a, b] = x, [first | rest] ---------- */
+
+struct ListPattern { Expr *tree; size_t count; struct { const char *name; bool is_rest; } names[]; };
+
+typedef struct { Runtime *rt; ListPattern *made; size_t capacity; } NamesOfPattern;
+
+static size_t name_index(const ListPattern *pattern, const char *name) {
+    size_t i = 0;
+    while (i < pattern->count && strcmp(pattern->names[i].name, name) != 0) i++;
+    return i;
+}
+
+static void add_pattern_name(void *context, const char *name, bool is_rest) {
+    NamesOfPattern *to = context;
+    if (name_index(to->made, name) < to->made->count) return;   /* [x, x]: the same thing twice */
+    if (to->made->count == to->capacity) {
+        to->capacity *= 2;
+        to->made = grow(to->made, sizeof(ListPattern) + to->capacity * sizeof(to->made->names[0]));
+    }
+    to->made->names[to->made->count].name = (const char *)(uintptr_t)rt_intern_string(to->rt, name);
+    to->made->names[to->made->count++].is_rest = is_rest;
+}
+
+const ListPattern *rt_make_list_pattern(Runtime *rt, const Expr *pattern) {
+    NamesOfPattern names = { .rt = rt, .capacity = 8 };
+    names.made = grow(NULL, sizeof(ListPattern) + names.capacity * sizeof(names.made->names[0]));
+    names.made->count = 0;
+    names.made->tree = expr_clone(pattern);
+    pattern_visit_names(pattern, add_pattern_name, &names);
+    rt->list_patterns = grow(rt->list_patterns, (rt->list_pattern_count + 1) * sizeof(ListPattern *));
+    rt->list_patterns[rt->list_pattern_count++] = names.made;
+    return names.made;
+}
+
+void rt_free_list_patterns(Runtime *rt) {
+    for (size_t i = 0; i < rt->list_pattern_count; i++) { expr_free(rt->list_patterns[i]->tree); free(rt->list_patterns[i]); }
+    free(rt->list_patterns);
+}
+
+size_t rt_list_pattern_count(const ListPattern *pattern) { return pattern->count; }
+const char *rt_list_pattern_name(const ListPattern *pattern, size_t index, bool *is_rest) {
+    *is_rest = pattern->names[index].is_rest;
+    return pattern->names[index].name;
+}
+
+int64_t rt_text_fits(int64_t value, int64_t text) {
+    if (value == text) return 1;
+    HandedKind kind = rt_kind_of(value);
+    if (rt_is_text(value)) return same_value(value, text);
+    /* a word edit knows nothing about can be the address of a text, from a C library for example. A small number or a decimal can't. */
+    if (kind != HANDED_NONE && kind != HANDED_MEMORY) return 0;
+    if ((uint64_t)value < 65536 || (uint64_t)value >> 47) return 0;
+    return rt_builtin_string_equal((const char *)(uintptr_t)value, (const char *)(uintptr_t)text);
+}
+
+typedef struct { const ListPattern *pattern; int64_t *slots; bool *known; char *why; size_t why_size; } ListMatch;
+
+/* "why" says what doesn't fit; NULL when nobody asks */
+static bool match_item(ListMatch *match, const Expr *part, int64_t value, size_t position) {
+    char number[24];
+    switch (part->kind) {
+        case EXPR_VAR: {
+            if (strcmp(part->as.var.name, "_") == 0) return true;
+            size_t index = name_index(match->pattern, part->as.var.name);
+            if (match->known[index] && !same_value(match->slots[index], value)) {
+                if (match->why) snprintf(match->why, match->why_size, "%s is there twice, for two different things", part->as.var.name);
+                return false;
+            }
+            match->known[index] = true;
+            match->slots[index] = value;
+            return true;
+        }
+        case EXPR_INT: case EXPR_FLOAT:
+            if (value == part->as.int_value) return true;
+            break;
+        case EXPR_STRING: case EXPR_ATOM: {
+            const char *text = (const char *)(uintptr_t)value;
+            if (rt_is_text(value) && rt_text_length(text) == strlen(part->as.string_value) && memcmp(text, part->as.string_value, strlen(part->as.string_value)) == 0) return true;
+            break;
+        }
+        case EXPR_LIST: {
+            if (rt_kind_of(value) != HANDED_LIST) {
+                if (match->why) snprintf(match->why, match->why_size, "%s isn't a list, but %s", position == SIZE_MAX ? "this" : "an item", describe_word(value, number, sizeof(number)));
+                return false;
+            }
+            const List *list = (const List *)(uintptr_t)value;
+            const ExprList *parts = &part->as.collection.items;
+            bool rest = parts->count > 0 && parts->items[parts->count - 1]->kind == EXPR_BINARY;
+            if (list->count < parts->count || (!rest && list->count > parts->count)) {
+                if (match->why) snprintf(match->why, match->why_size, "the list has %zu item%s, and the pattern takes %zu%s", list->count, list->count == 1 ? "" : "s", parts->count, rest ? " or more" : "");
+                return false;
+            }
+            for (size_t i = 0; i < parts->count; i++) {
+                const Expr *item = parts->items[i];
+                if (!match_item(match, item->kind == EXPR_BINARY ? item->as.binary.left : item, list->items[i], i)) return false;
+            }
+            return true;
+        }
+        default: break;
+    }
+    if (match->why) {
+        char *wanted = expr_to_text(part);
+        snprintf(match->why, match->why_size, "item %zu is %s, and the pattern has %.60s there", position,
+                 rt_is_text(value) ? "another text" : describe_word(value, number, sizeof(number)), wanted);
+        free(wanted);
+    }
+    return false;
+}
+
+int64_t rt_list_match(Runtime *rt, const ListPattern *pattern, int64_t *slots, int64_t value, int64_t must) {
+    char why[200];
+    bool known[pattern->count + 1];
+    memset(known, 0, sizeof(known));
+    ListMatch match = { .pattern = pattern, .slots = slots, .known = known, .why = must ? why : NULL, .why_size = sizeof(why) };
+    if (match_item(&match, pattern->tree, value, SIZE_MAX)) return 1;
+    if (must) {
+        char *shown = expr_to_text(pattern->tree);
+        char text[80];
+        snprintf(text, sizeof(text), "%.70s%s", shown, strlen(shown) > 70 ? "..." : "");
+        free(shown);
+        rt_error(rt, CALLER, "%s = x doesn't fit: %s", text, why);
+    }
+    return 0;
+}
+
+static int64_t list_part(const List *from, size_t start, size_t count) {
+    int64_t word = rt_list_new();
+    List *list = (List *)(uintptr_t)word;
+    if (count == 0) return word;
+    list->items = grow(NULL, count * sizeof(int64_t));
+    memcpy(list->items, from->items + start, count * sizeof(int64_t));
+    list->count = list->capacity = count;
+    return word;
+}
+
+static void make_rests(const ListPattern *pattern, int64_t *slots, const Expr *part, int64_t value) {
+    if (part->kind != EXPR_LIST) return;
+    const List *list = (const List *)(uintptr_t)value;
+    for (size_t i = 0; i < part->as.collection.items.count; i++) {
+        const Expr *item = part->as.collection.items.items[i];
+        make_rests(pattern, slots, item->kind == EXPR_BINARY ? item->as.binary.left : item, list->items[i]);
+        if (item->kind != EXPR_BINARY || strcmp(item->as.binary.right->as.var.name, "_") == 0) continue;
+        slots[name_index(pattern, item->as.binary.right->as.var.name)] = list_part(list, i + 1, list->count - i - 1);
+    }
+}
+
+/* The same limits as string_slice: what isn't there is left out */
+int64_t rt_builtin_list_slice(Runtime *rt, int64_t word, int64_t start, int64_t length) {
+    const List *list = need_list(rt, CALLER, "list_slice", word);
+    if (!list) return 0;
+    if (start < 0) start = 0;
+    size_t first = (uint64_t)start < list->count ? (size_t)start : list->count, left = list->count - first;
+    return list_part(list, first, length <= 0 ? 0 : (uint64_t)length < left ? (size_t)length : left);
+}
+
+int64_t rt_builtin_list_concat(Runtime *rt, int64_t left, int64_t right) {
+    const List *first = need_list(rt, CALLER, "list_concat", left), *second = first ? need_list(rt, CALLER, "list_concat", right) : NULL;
+    if (!second) return 0;
+    int64_t word = list_part(first, 0, first->count);
+    for (size_t i = 0; i < second->count; i++) list_push((List *)(uintptr_t)word, second->items[i]);
+    return word;
+}
+
+int64_t rt_list_rests(Runtime *rt, const ListPattern *pattern, int64_t *slots, int64_t value) {
+    (void)rt;
+    make_rests(pattern, slots, pattern->tree, value);
+    return 0;
+}
+
+int64_t rt_list_drop_rests(Runtime *rt, const ListPattern *pattern, const int64_t *slots) {
+    for (size_t i = 0; i < pattern->count; i++) if (pattern->names[i].is_rest) rt_builtin_free(rt, slots[i]);
+    return 0;
+}
+
 /* A new binary with the bytes that are in memory there */
 int64_t rt_builtin_bytes_at(Runtime *rt, int64_t address, int64_t length) {
     if (address == 0 || length < 0) {
@@ -625,6 +856,57 @@ void rt_visit_collection(int64_t word, void (*visit)(void *context, int64_t key,
     }
 }
 
+/* The values, as a new list. They are the map's own ones, no copies. */
+int64_t rt_builtin_map_values(Runtime *rt, int64_t word) {
+    const Map *map = need_map(rt, CALLER, "map_values", word);
+    int64_t values = rt_list_new();
+    for (size_t i = 0; map && i < map->pair_count; i++) if (map->pairs[i].used) list_push((List *)(uintptr_t)values, map->pairs[i].value);
+    return values;
+}
+
+/* Lists with the same items in the same order, maps with the same keys and values. What still has to be compared waits
+ * in a list, so it doesn't matter how deep they are; and no pair of them is compared twice, so one that's inside itself is fine too. */
+static bool same_contents(int64_t left, int64_t right) {
+    List work = { 0 }, seen = { 0 };
+    list_push(&work, left);
+    list_push(&work, right);
+    bool same = true;
+    while (same && work.count > 0) {
+        int64_t b = work.items[--work.count], a = work.items[--work.count];
+        if (same_value(a, b)) continue;
+        HandedKind kind = rt_kind_of(a);
+        if (kind != rt_kind_of(b) || (kind != HANDED_LIST && kind != HANDED_MAP)) { same = false; break; }
+        bool known = false;
+        for (size_t i = 0; i + 1 < seen.count && !known; i += 2) known = seen.items[i] == a && seen.items[i + 1] == b;
+        if (known) continue;
+        if (seen.count < 2048) { list_push(&seen, a); list_push(&seen, b); }
+        if (rt_collection_count(a) != rt_collection_count(b)) { same = false; break; }
+        if (kind == HANDED_LIST) {
+            const List *x = (const List *)(uintptr_t)a, *y = (const List *)(uintptr_t)b;
+            for (size_t i = 0; i < x->count; i++) { list_push(&work, x->items[i]); list_push(&work, y->items[i]); }
+        } else {
+            const Map *x = (const Map *)(uintptr_t)a, *y = (const Map *)(uintptr_t)b;
+            for (size_t i = 0; i < x->pair_count && same; i++) {
+                if (!x->pairs[i].used) continue;
+                const Pair *other = map_find(y, x->pairs[i].key);
+                if (!other) { same = false; break; }
+                list_push(&work, x->pairs[i].value);
+                list_push(&work, other->value);
+            }
+        }
+    }
+    free(work.items);
+    free(seen.items);
+    return same;
+}
+
+int64_t rt_builtin_list_equal(Runtime *rt, int64_t left, int64_t right) {
+    return need_list(rt, CALLER, "list_equal", left) && need_list(rt, CALLER, "list_equal", right) && same_contents(left, right);
+}
+int64_t rt_builtin_map_equal(Runtime *rt, int64_t left, int64_t right) {
+    return need_map(rt, CALLER, "map_equal", left) && need_map(rt, CALLER, "map_equal", right) && same_contents(left, right);
+}
+
 /* free_all(x): x, and if it's a list or map, everything in it. The work list keeps this flat, however deep x is;
  * what's in there twice, or not from edit, is left alone. */
 int64_t rt_builtin_free_all(Runtime *rt, int64_t word) {
@@ -731,6 +1013,127 @@ static int64_t change_letters(const char *text, char first, char last) {
 }
 int64_t rt_builtin_string_upper(const char *text) { return change_letters(text, 'a', 'z'); }
 int64_t rt_builtin_string_lower(const char *text) { return change_letters(text, 'A', 'Z'); }
+
+static int64_t part_of(const char *like, const char *start, size_t length) {
+    Text part = { .bytes = is_bytes(like) };
+    text_add(&part, start, length);
+    return text_done(&part);
+}
+
+/* Without the spaces, tabs and line ends at both ends */
+int64_t rt_builtin_string_trim(const char *text) {
+    if (!text) text = "";
+    size_t start = 0, end = rt_text_length(text);
+    while (start < end && isspace((unsigned char)text[start])) start++;
+    while (end > start && isspace((unsigned char)text[end - 1])) end--;
+    return part_of(text, text + start, end - start);
+}
+
+/* The letters in a text, not its bytes: "\u00e9" is 2 bytes and 1 letter */
+static int64_t letters(const char *text) {
+    int64_t count = 0;
+    for (size_t i = 0, length = rt_text_length(text); i < length; i++) if (((unsigned char)text[i] & 0xc0) != 0x80) count++;
+    return count;
+}
+
+#define MOST_ADDED 1000000000   /* bytes: a number like this is a mistake, and the computer has to survive it */
+
+static int64_t pad(Runtime *rt, void *caller, const char *who, const char *text, int64_t width, const char *filler, bool left) {
+    if (!text) text = "";
+    if (!filler || rt_text_length(filler) == 0) { rt_error(rt, caller, "%s: the text to fill up with is empty", who); return 0; }
+    if (width > MOST_ADDED) { rt_error(rt, caller, "%s: a width of %lld is too much", who, (long long)width); return 0; }
+    Text made = { .bytes = is_bytes(text) };
+    if (!left) text_add(&made, text, rt_text_length(text));
+    size_t filler_length = rt_text_length(filler), at = 0;
+    for (int64_t missing = width - letters(text); missing > 0; missing--) {   /* a letter of the filler each time */
+        size_t size = 1;
+        while (at + size < filler_length && ((unsigned char)filler[at + size] & 0xc0) == 0x80) size++;
+        text_add(&made, filler + at, size);
+        at = at + size < filler_length ? at + size : 0;
+    }
+    if (left) text_add(&made, text, rt_text_length(text));
+    return text_done(&made);
+}
+int64_t rt_builtin_string_pad(Runtime *rt, const char *text, int64_t width) { return pad(rt, CALLER, "string_pad", text, width, " ", false); }
+int64_t rt_builtin_string_pad_with(Runtime *rt, const char *text, int64_t width, const char *filler) { return pad(rt, CALLER, "string_pad", text, width, filler, false); }
+int64_t rt_builtin_string_pad_left(Runtime *rt, const char *text, int64_t width) { return pad(rt, CALLER, "string_pad_left", text, width, " ", true); }
+int64_t rt_builtin_string_pad_left_with(Runtime *rt, const char *text, int64_t width, const char *filler) { return pad(rt, CALLER, "string_pad_left", text, width, filler, true); }
+
+int64_t rt_builtin_string_repeat(Runtime *rt, const char *text, int64_t times) {
+    if (!text) text = "";
+    size_t length = rt_text_length(text);
+    if (length > 0 && times > MOST_ADDED / (int64_t)length) { rt_error(rt, CALLER, "string_repeat: %lld times is too much", (long long)times); return 0; }
+    Text made = { .bytes = is_bytes(text) };
+    for (int64_t i = 0; i < times && length > 0; i++) text_add(&made, text, length);
+    return text_done(&made);
+}
+
+int64_t rt_builtin_string_starts(const char *text, const char *part) {
+    if (!text || !part) return 0;
+    size_t length = rt_text_length(part);
+    return length <= rt_text_length(text) && memcmp(text, part, length) == 0;
+}
+int64_t rt_builtin_string_ends(const char *text, const char *part) {
+    if (!text || !part) return 0;
+    size_t length = rt_text_length(part), all = rt_text_length(text);
+    return length <= all && memcmp(text + all - length, part, length) == 0;
+}
+
+/* ---------- Numbers ---------- */
+
+int64_t rt_builtin_absolute(int64_t number) { return number < 0 ? (int64_t)(0 - (uint64_t)number) : number; }
+int64_t rt_builtin_minimum(int64_t a, int64_t b) { return b < a ? b : a; }
+int64_t rt_builtin_maximum(int64_t a, int64_t b) { return b > a ? b : a; }
+
+/* ---------- assert ---------- */
+
+static void assert_side(int64_t value, int64_t kind, char *buffer, size_t size) {
+    if (kind == ASSERT_FLOATS) { float_to_text(float_of(value), buffer, size); return; }
+    if (rt_is_text(value)) snprintf(buffer, size, "\"%.60s\"%s", (const char *)(uintptr_t)value, strlen((const char *)(uintptr_t)value) > 60 ? "..." : "");
+    else describe_word(value, buffer, size);
+    if (rt_kind_of(value) != HANDED_NONE && !rt_is_text(value)) { char number[24]; snprintf(buffer, size, "%s", describe_word(value, number, sizeof(number))); }
+}
+
+int64_t rt_assert_failed(Runtime *rt, const char *condition, int64_t left, int64_t right, int64_t kind) {
+    if (kind == ASSERT_PLAIN) { rt_error(rt, CALLER, "assert failed: %.200s", condition); return 0; }
+    char first[80], second[80];
+    assert_side(left, kind, first, sizeof(first));
+    assert_side(right, kind, second, sizeof(second));
+    const char *hint = "";
+    if (kind == ASSERT_SAME && rt_is_text(left) && same_value(left, right)) hint = " (they say the same, but == compares where they are in memory: string_equal compares texts)";
+    else if (kind == ASSERT_SAME && rt_kind_of(left) == rt_kind_of(right) && (rt_kind_of(left) == HANDED_LIST || rt_kind_of(left) == HANDED_MAP))
+        hint = rt_kind_of(left) == HANDED_LIST ? " (== compares where they are in memory: list_equal compares lists)" : " (== compares where they are in memory: map_equal compares maps)";
+    rt_error(rt, CALLER, "assert failed: %.120s; the left side is %s, the right side %s%s", condition, first, second, hint);
+    return 0;
+}
+
+int64_t rt_builtin_assert(Runtime *rt, int64_t condition) {
+    if (!condition) rt_error(rt, CALLER, "assert failed");
+    return condition;
+}
+int64_t rt_builtin_assert_message(Runtime *rt, int64_t condition, int64_t message) {
+    if (condition) return condition;
+    if (rt_is_text(message)) rt_error(rt, CALLER, "assert failed: %.300s", (const char *)(uintptr_t)message);
+    else rt_error(rt, CALLER, "assert failed: %lld", (long long)message);
+    return 0;
+}
+
+/* ---------- Dates ---------- */
+
+static int64_t time_as(Runtime *rt, void *caller, int64_t seconds, const char *format) {
+    time_t when = (time_t)seconds;
+    struct tm parts;
+    if (!format || !*format) return part_of("", "", 0);
+    if (!localtime_r(&when, &parts)) { rt_error(rt, caller, "format_time: %lld seconds is no date (time() gives them, time_milliseconds() a thousand times as many)", (long long)seconds); return 0; }
+    for (size_t size = 64 + strlen(format) * 2; ; size *= 4) {
+        char *made = rt_take_memory(size);
+        size_t length = strftime(made, size, format, &parts);
+        if (length > 0 || size > 100000) { made[length] = '\0'; return rt_hand_out(made, HANDED_TEXT, 0); }   /* 0 also for a format that gives nothing, like "%p" somewhere */
+        free(made);
+    }
+}
+int64_t rt_builtin_format_time(Runtime *rt, int64_t seconds) { return time_as(rt, CALLER, seconds, "%Y-%m-%d %H:%M:%S"); }
+int64_t rt_builtin_format_time_as(Runtime *rt, int64_t seconds, const char *format) { return time_as(rt, CALLER, seconds, format); }
 
 /* ---------- Input, time, chance ---------- */
 

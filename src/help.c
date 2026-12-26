@@ -14,16 +14,19 @@ static const Topic TOPICS[] = {
     { "language", "The language" },
     { "program",  "The program and its files" },
     { "printing",    "Printing, and reading what someone types" },
+    { "numbers",  "Whole numbers" },
     { "decimals", "Decimals (64-bit floats: 3.5. They have operators of their own, with a point)" },
     { "text",     "Text (a text is the address of its bytes, with a 0 at the end)" },
     { "lists",    "Lists and maps ([1, 2] and %{\"a\" => 1}: like a text, they are addresses. They change in place)" },
     { "memory",   "Memory (a word is an address when you use it as one)" },
     { "files",    "Files and devices (an error is a negative number: error_text says what it means)" },
     { "system",   "Time, chance, and other programs" },
-    { "network",  "Network (TCP over IPv4)" },
+    { "network",  "Network (TCP over IPv4, and https)" },
+    { "json",     "JSON" },
     { "change",   "Changing code while it runs (:f names the function f, and :f/2 the one with 2 parameters)" },
     { "library",  "C libraries (EXTENDING.txt shows how to write one, and how to add to edit itself)" },
     { "machine",  "Machine code" },
+    { "reverse",  "Reverse engineering: code of 8-bit, 16-bit and 32-bit machines" },
 };
 #define TOPIC_COUNT (sizeof(TOPICS) / sizeof(TOPICS[0]))
 
@@ -32,13 +35,15 @@ typedef struct { const char *topic, *usage, *words, *text; } HelpEntry;
 
 static const HelpEntry ENTRIES[] = {
     { "language", "def add(x, y) do: x + y",      "def do end",      "a function; or on more lines, do ... end" },
-    { "language", "defmodule Name do ... end",      "defmodule",       "groups functions, as in Elixir; the name isn't used" },
+    { "language", "defmodule Money do def add(x, y) do: x + y end", "defmodule", "a group of functions with a name in front: outside it, Money.add(1, 2)" },
     { "language", "def main() do ... end",         "main",            "yours to define: runs by itself in a file that has only functions" },
     { "language", "def f(n) when n > 0 do: 1",    "when",            "a clause with a condition; clauses are tried in order" },
     { "language", "x = 5",                         "=",               "a variable" },
+    { "language", "x += 5   -= *= /= %=", "+= -= *= /= %= <<= >>= >>>= &= |= ^= +.= -.= *.= /.=", "x = x + 5; also <<= >>= >>>= &= |= ^= and for decimals +.= -.= *.= /.=" },
     { "language", "@limit = 10",                   "@",               "a value shared by the whole program, kept inside its machine code" },
     { "language", "0xff  \"text\"  :name",         "true false nil atom",  "every value is one 64-bit word; true is 1, false and nil are 0" },
     { "language", "\"5 + 5 = #{5 + 5}\"",          "# #{",               "a number or a text inside a new text" },
+    { "language", "\"\"\"  (three quotes)", "\"\"\"", "a text of several lines, up to the next \"\"\"; the spaces that all its lines start with are left out" },
     { "language", "+ - * / %  << >> >>>  & | ^",   "+ - * / % >>> & | ^",         "whole numbers and their bits; / rounds toward 0. A line that ends in an operator goes on on the next" },
     { "language", "== != < <= > >=  and or not",   "== != < <= > >= and or not && || !",      "1 or 0; == compares words, string_equal compares texts" },
     { "language", "3.5 +. x   -. *. /.  <. <=. >. >=. ==. !=.", "+. -. *. /. <. <=. >. >=. ==. !=. float decimal", "decimals: numbers with a point. The point in +. says that both sides are decimals" },
@@ -46,12 +51,14 @@ static const HelpEntry ENTRIES[] = {
     { "language", "<<1, x::16, \"text\", 0>>",      "<< >> :: binary little big", "a binary: new memory with these bytes. x::16 is 16 bits, x::32-little turns them around, x::32-float is a decimal, name::binary puts in a text" },
     { "language", "<<a::16, rest::binary>> = x",    "signed size",     "takes a binary or a text apart; also in case and def. a::16-signed can be below 0, name::binary-size(n) is n bytes, a number or \"text\" has to be there" },
     { "language", "[1, \"two\", x]",               "[ ] []",          "a list: list_get(x, 0) is its first item, list_add(x, 5) adds one" },
+    { "language", "[first, second | rest] = x", "[|]", "takes a list apart; also in case and def. rest is a new list of what's left" },
     { "language", "%{\"a\" => 1, :b => 2}",        "% %{ { } =>",     "a map from keys to values: map_get(x, \"a\"), map_set(x, \"a\", 5)" },
     { "language", "x |> f(y)",                     "|>",              "f(x, y)" },
     { "language", "if x > 5 do ... else ... end",  "if else unless",  "unless is \"if not\"; short: if x > 5 do: 1 else: 2" },
     { "language", "cond do x < 0 -> 1 ... end",    "cond",            "the first line whose condition is true" },
     { "language", "case x do 1 -> 10 ... end",     "case _",          "the first pattern that fits; _ fits everything" },
     { "language", "for x in list do ... end",     "for in",          "once for each item, and x is the item; for x in range(5) counts from 0 to 4" },
+    { "language", "for key, value in map do ... end", "for in", "every key of a map with its value; for a list it's the position and the item" },
     { "language", "while x < 10 do ... end",       "while break continue", "break leaves it (and a for), continue goes on with the next round" },
     { "language", "f = func x -> x * 2 end",       "func lambda",     "a function without a name, as a value: f.(5) calls it. lambda is the same. It keeps the outside variables it uses, as they are now" },
     { "language", "try do ... rescue problem ... end", "try rescue", "an error in the first part runs the second, and problem is the message; short: try do: f() rescue: 0" },
@@ -74,6 +81,8 @@ static const HelpEntry ENTRIES[] = {
     { "program", "exit(code)",           NULL, "ends the program with this code, 0 to 255; at the prompt it only leaves edit when you type it there yourself" },
     { "program", "load_file(path)",      NULL, "runs another file here: its functions and @attributes stay" },
     { "program", "raise(text)",          NULL, "stops with this error, or goes to the rescue of the try around it. A number becomes its text" },
+    { "program", "assert(condition)", NULL, "stops with an error that shows both sides, if the condition is false: assert(add(2, 3) == 5)" },
+    { "program", "assert(condition, text)", NULL, "the same with your own text in the error" },
 
     { "printing", "print(x)",               NULL, "a number; for a text use print_string" },
     { "printing", "print_hex(x)",           NULL, "a number in hex" },
@@ -82,6 +91,7 @@ static const HelpEntry ENTRIES[] = {
     { "printing", "print_value(x)",         NULL, "what x is: a number, a text in quotes, a list or a map with everything in it" },
     { "printing", "read_line()",            NULL, "waits for a line and gives it as a new text; nil (0) at the end (Ctrl+D)" },
     { "printing", "hex_dump(address, length)", NULL, "memory, in hex and as text" },
+    { "printing", "hex_dump(address, length, shown)", NULL, "the same, and the positions start at the number shown" },
 
     { "text", "string_length(text)",     NULL, "its length in bytes" },
     { "text", "string_equal(a, b)",      NULL, "1 if both are the same text, or else 0 (== compares their addresses)" },
@@ -93,10 +103,21 @@ static const HelpEntry ENTRIES[] = {
     { "text", "string_lower(text)",      NULL, "a new text with a to z for A to Z" },
     { "text", "string_byte(text, n)",    NULL, "byte n (0 is the first), or -1 outside the text" },
     { "text", "string_slice(text, start, length)", NULL, "that part, as a new text" },
+    { "text", "string_trim(text)", NULL, "without the spaces, tabs and line ends at its start and end" },
+    { "text", "string_pad(text, width)", NULL, "with spaces behind it, until it's so many letters wide" },
+    { "text", "string_pad(text, width, filler)", NULL, "the same with your own filler" },
+    { "text", "string_pad_left(text, width)", NULL, "with the spaces in front: numbers in a column" },
+    { "text", "string_pad_left(text, width, filler)", NULL, "string_pad_left(\"7\", 3, \"0\") is \"007\"" },
+    { "text", "string_repeat(text, times)", NULL, "the text so many times: string_repeat(\"-\", 40)" },
+    { "text", "string_starts(text, part)", NULL, "1 if the text starts with part, or else 0" },
+    { "text", "string_ends(text, part)", NULL, "1 if it ends with part, or else 0" },
     { "text", "string_concat(a, b)",     NULL, "a <> b" },
     { "text", "integer_to_string(x)",    NULL, "a number as a text" },
     { "text", "hex_to_string(x)",        NULL, "a number as a text in hex, with 0x" },
     { "text", "string_to_integer(text)", NULL, "the number at the start of a text (0x is hex)" },
+    { "numbers", "absolute(x)", NULL, "the number without its minus" },
+    { "numbers", "minimum(a, b)", NULL, "the lower one" },
+    { "numbers", "maximum(a, b)", NULL, "the higher one" },
 
     { "decimals", "print_float(x)",          NULL, "shows a decimal: print would show its 64 bits as a whole number" },
     { "decimals", "float_to_string(x)",      NULL, "a decimal as a text: \"#{float_to_string(x)}\"" },
@@ -107,6 +128,9 @@ static const HelpEntry ENTRIES[] = {
     { "decimals", "float_round(x)",          NULL, "the nearest decimal with nothing behind the point; 2.5 becomes 3.0" },
     { "decimals", "float_round(x, digits)",  NULL, "the same with so many digits: float_round(3.14159, 2) is 3.14" },
     { "decimals", "float_sqrt(x)",           NULL, "the square root" },
+    { "decimals", "float_absolute(x)", NULL, "the decimal without its minus" },
+    { "decimals", "float_minimum(a, b)", NULL, "the lower decimal" },
+    { "decimals", "float_maximum(a, b)", NULL, "the higher decimal" },
 
     { "lists", "range(max)",             NULL, "a list of the numbers from 0 to max - 1; in a for it only counts, and makes no list" },
     { "lists", "range(min, max)",        NULL, "the same from min" },
@@ -116,6 +140,11 @@ static const HelpEntry ENTRIES[] = {
     { "lists", "list_set(list, n, x)",   NULL, "puts x there instead" },
     { "lists", "list_add(list, x)",      NULL, "adds x at the end; gives the list, so x |> list_add(1) |> list_add(2) works" },
     { "lists", "list_remove(list, n)",   NULL, "takes item n out, and gives it" },
+    { "lists", "list_insert(list, n, x)", NULL, "puts x in as item n, and what was there moves up; gives the list" },
+    { "lists", "list_slice(list, start, length)", NULL, "that part, as a new list" },
+    { "lists", "list_concat(a, b)", NULL, "a new list with the items of both" },
+    { "lists", "list_reverse(list)", NULL, "turns it around in place; gives the list" },
+    { "lists", "list_equal(a, b)", NULL, "1 if they have the same items, also in lists inside them (== compares addresses)" },
     { "lists", "list_find(list, x)",     NULL, "where x is, or -1; texts are compared as text" },
     { "lists", "list_sort(list)",        NULL, "sorts it in place: numbers, then texts" },
     { "lists", "list_sort(list, function)", NULL, "in your own order: list_sort(x, func a, b -> a > b end) puts the highest first" },
@@ -129,6 +158,8 @@ static const HelpEntry ENTRIES[] = {
     { "lists", "map_has(map, key)",      NULL, "1 if the key is in it, or else 0" },
     { "lists", "map_remove(map, key)",   NULL, "takes the key out, and gives its value" },
     { "lists", "map_keys(map)",          NULL, "a new list of the keys, in the order they were added" },
+    { "lists", "map_values(map)", NULL, "a new list of the values, in the same order" },
+    { "lists", "map_equal(a, b)", NULL, "1 if they have the same keys with the same values, in any order" },
     { "lists", "free_all(x)",            NULL, "gives back a list or map and everything in it; free(x) leaves the items" },
 
     { "memory", "allocate(bytes)",         NULL, "new memory, filled with 0: gives its address" },
@@ -146,9 +177,18 @@ static const HelpEntry ENTRIES[] = {
     { "memory", "byte_swap_32(x)",         NULL, "turns the low 4 bytes around" },
     { "memory", "byte_swap_16(x)",         NULL, "turns the low 2 bytes around" },
     { "memory", "bits(x, start, count)",   NULL, "count bits of x from bit start, as a number" },
+    { "memory", "signed_8(x)", NULL, "the low 8 bits as a number that can be below 0: 0xff is -1" },
+    { "memory", "signed_16(x)", NULL, "the same with 16 bits; signed_32 is for 32" },
 
     { "files", "read_file(path)",          NULL, "the whole file, in new memory" },
-    { "files", "write_file(path, address, length)", NULL, "creates or replaces a file; gives the bytes written" },
+    { "files", "write_file(path, text)", NULL, "creates or replaces a file; gives the bytes written" },
+    { "files", "write_file(path, address, length)", NULL, "the same with bytes from memory" },
+    { "files", "append_file(path, text)", NULL, "adds a text at the end of a file, and makes the file if there is none" },
+    { "files", "append_file(path, address, length)", NULL, "the same with bytes from memory" },
+    { "files", "file_exists(path)", NULL, "1 if there is a file or folder with this name, or else 0" },
+    { "files", "rename_file(path, new_path)", NULL, "a new name or folder for it; gives 0" },
+    { "files", "delete_file(path)", NULL, "deletes a file, or an empty folder; gives 0" },
+    { "files", "make_folder(path)", NULL, "makes a folder; gives 0" },
     { "files", "file_size(path)",          NULL, "in bytes" },
     { "files", "open(path, mode)",         NULL, "mode is :read, :write, :append or :read_write; gives an fd" },
     { "files", "read(fd, address, length)", NULL, "gives the bytes read, 0 at the end" },
@@ -163,6 +203,8 @@ static const HelpEntry ENTRIES[] = {
 
     { "system", "time()",                NULL, "seconds since the start of 1970" },
     { "system", "time_milliseconds()",   NULL, "the same in milliseconds: to measure how long something takes" },
+    { "system", "format_time(seconds)", NULL, "a moment as a text: format_time(time()) is like \"2026-12-26 09:30:00\"" },
+    { "system", "format_time(seconds, format)", NULL, "as you like it: format_time(time(), \"%H:%M\")" },
     { "system", "sleep(milliseconds)",   NULL, "waits: sleep(1000) is a second" },
     { "system", "random(limit)",         NULL, "a number from 0 to limit - 1: random(6) + 1 is a die" },
     { "system", "environment(name)",     NULL, "a setting of the shell, like environment(\"HOME\"), or nil" },
@@ -176,6 +218,16 @@ static const HelpEntry ENTRIES[] = {
     { "network", "tcp_send(fd, text)",     NULL, "the bytes sent, or -1" },
     { "network", "tcp_recv(fd, most)",     NULL, "what came in, as a new text; \"\" at the end" },
     { "network", "tcp_close(fd)",          NULL, "closes it" },
+    { "network", "http_get(url)", NULL, "a web page or file, also with https: a map with \"status\", \"headers\" and \"body\"" },
+    { "network", "http_request(method, url, headers, body)", NULL, "the same for \"POST\" and the others; headers is a map, body a text" },
+    { "network", "tls_connect(host, port)", NULL, "like tcp_connect, but encrypted, and it checks who answers; then tcp_send, tcp_recv, tcp_close" },
+    { "network", "tls_accept(fd, certificate, key)", NULL, "like tcp_accept, for a server of your own; the two are files" },
+
+    { "json", "json_to_value(text)", NULL, "JSON as lists, maps, texts and numbers" },
+    { "json", "value_to_json(x)", NULL, "a list or map as a JSON text" },
+    { "json", "json_true()", NULL, "writes true in JSON, where 1 would write 1" },
+    { "json", "json_false()", NULL, "writes false" },
+    { "json", "json_null()", NULL, "writes null" },
 
     { "change", "alter add(x, y) do x - y end", "alter", "replaces a function; calls already running finish in the old code" },
     { "change", "alter f(x) do x * bake(y) end", "bake", "works out y once, now, and puts its value into the new code as a fixed number" },
@@ -202,6 +254,13 @@ static const HelpEntry ENTRIES[] = {
     { "machine", "read_byte(:f, offset)",  "read_byte peek", "a byte of its code" },
     { "machine", "patch_hex(:f, offset, byte, ...)", "patch_hex patch_byte poke", "puts these bytes there; revert(:f) takes them out" },
     { "machine", "patch_bit(:f, offset, bit, value)", NULL, "sets one bit to 0 or 1" },
+
+    { "reverse", "disassemble(binary, processor)", NULL, "shows the instructions in it: disassemble(read_file(\"kernel.img\"), \"arm\")" },
+    { "reverse", "disassemble(binary, processor, address)", NULL, "the same for code that starts at this address in its own machine" },
+    { "reverse", "instructions(binary, processor)", NULL, "a list of them; each is a map with its address, length, text, flow and target" },
+    { "reverse", "instructions(binary, processor, address)", NULL, "the same for code that starts at this address" },
+    { "reverse", "find_texts(binary)", NULL, "the texts of 4 letters or more in it: a map from the position to the text" },
+    { "reverse", "find_texts(binary, shortest)", NULL, "the same with your own shortest length" },
 };
 #define ENTRY_COUNT (sizeof(ENTRIES) / sizeof(ENTRIES[0]))
 
@@ -377,7 +436,7 @@ void help_show_functions(void) {
 static const char *keyword_description(const char *word) {
     static const struct { const char *word, *text; } MEANINGS[] = {
         { "def",       "define a function (def f(x) do: x, or do ... end)" },
-        { "defmodule", "group functions under a module name" },
+        { "defmodule", "a group of functions with a name in front (Money.add)" },
         { "alter",     "replace a function with new machine code while it runs" },
         { "bake",      "put a value, as it is now, into the code that alter builds" },
         { "once",      "run a block only the first time it is reached" },
@@ -664,8 +723,18 @@ void hint_for_variable(Runtime *rt, const char *name, bool top_level, char *buff
 }
 
 /* " (did you mean print?)" for a call to a function that doesn't exist, or "" */
+static const char *in_a_module(Runtime *rt, const char *name) {
+    for (int i = 0; i < rt->cell_count; i++) {
+        const char *point = strrchr(rt->cells[i]->name, '.');
+        if (rt->cells[i]->ast && point && strcmp(point + 1, name) == 0) return rt->cells[i]->name;
+    }
+    return NULL;
+}
+
 void hint_for_call(Runtime *rt, const char *name, char *buffer, size_t size) {
     buffer[0] = '\0';
+    const char *in_module = in_a_module(rt, name);
+    if (in_module) { snprintf(buffer, size, " (outside its module it's called %s)", in_module); return; }
     Closest closest = { .wanted = name };
     offer_functions(rt, &closest, false);
     if (rt_find_variable(rt, name)) snprintf(buffer, size, " (%s is a variable: %s.(...) calls the function in it)", name, name);
@@ -679,6 +748,8 @@ void hint_for_function_name(Runtime *rt, const char *name, char *buffer, size_t 
         snprintf(buffer, size, " (%s is one of edit's own: it's written in C, so there's no edit code to show or change)", name);
         return;
     }
+    const char *in_module = in_a_module(rt, name);
+    if (in_module) { snprintf(buffer, size, " (its whole name is :%s)", in_module); return; }
     Closest closest = { .wanted = name };
     offer_functions(rt, &closest, true);
     if (closest.name[0]) snprintf(buffer, size, " (did you mean :%s?)", closest.name);

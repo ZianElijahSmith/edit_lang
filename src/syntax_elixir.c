@@ -20,6 +20,7 @@ typedef enum {
 
     ETOKEN_DEF,
     ETOKEN_DEFMODULE,
+    ETOKEN_ASSIGN_WITH,   /* += and the others; int_value: the token of the operator in it */
     ETOKEN_DO,
     ETOKEN_DO_KW,
     ETOKEN_ELSE_KW,
@@ -109,6 +110,7 @@ typedef struct {
     ExToken *items;
     size_t count;
     size_t capacity;
+    bool open_text;      /* it failed because a """ has no end yet */
 } ExTokenList;
 
 static void etoken_push(ExTokenList *list, ExToken token) {
@@ -215,6 +217,7 @@ static void unexpected_character(const char *source, size_t index, int line, int
         if (before && after) hint = " (a number has only one point)";
         else if (before) hint = " (a decimal needs a digit after its point: 5.0)";
         else if (after) hint = " (a decimal needs a digit before its point: 0.5)";
+        else if (ex_id_start(source[index + 1])) hint = " (a module's name starts with a capital letter: Money.add(1, 2))";
     }
     snprintf(error, error_size, "line %d:%d: unexpected character '%s'%s", line, column, shown, hint);
 }
@@ -322,6 +325,82 @@ static size_t float_operator(const char *source, ExTokenKind *kind) {
     return 0;
 }
 
+/* += -= *= /= %= <>= &= |= ^= <<= >>= >>>= and +.= -.= *.= /.=: how long the one that starts here is, or 0 */
+static size_t assign_operator(const char *source, const ExTokenList *before, ExTokenKind *operator) {
+    static const struct { const char *text; ExTokenKind kind; } OPERATORS[] = {
+        { "+=", ETOKEN_PLUS }, { "-=", ETOKEN_MINUS }, { "*=", ETOKEN_STAR }, { "/=", ETOKEN_SLASH }, { "%=", ETOKEN_PERCENT },
+        { "<>=", ETOKEN_CONCAT }, { "&=", ETOKEN_AMP }, { "|=", ETOKEN_BAR }, { "^=", ETOKEN_CARET },
+        { "<<=", ETOKEN_SHL }, { ">>>=", ETOKEN_USHR }, { ">>=", ETOKEN_SHR },
+        { "+.=", ETOKEN_FLOAT_PLUS }, { "-.=", ETOKEN_FLOAT_MINUS }, { "*.=", ETOKEN_FLOAT_STAR }, { "/.=", ETOKEN_FLOAT_SLASH },
+    };
+    if (before->count == 0 || before->items[before->count - 1].kind != ETOKEN_IDENT) return 0;   /* only a name can get a value */
+    for (size_t i = 0; i < sizeof(OPERATORS) / sizeof(OPERATORS[0]); i++) {
+        size_t length = strlen(OPERATORS[i].text);
+        if (strncmp(source, OPERATORS[i].text, length) != 0 || source[length] == '=') continue;
+        if (OPERATORS[i].kind == ETOKEN_SHR && ein_bytes(before)) continue;   /* <<a, b>>= x */
+        *operator = OPERATORS[i].kind;
+        return length;
+    }
+    return 0;
+}
+
+/* A name, and with a capital letter also what comes after its point: add, Money.add, Shop.Money.add */
+static size_t full_name_length(const char *source) {
+    size_t length = 0;
+    for (;;) {
+        bool module = isupper((unsigned char)source[length]);
+        while (ex_id_cont(source[length])) length++;
+        if (!module || source[length] != '.' || !ex_id_start(source[length + 1])) return length;
+        length++;
+    }
+}
+
+/* """ ... """, a text over several lines. The line after the first """ is where it starts, and the spaces that all
+ * its lines have in front (the one with the last """ too) aren't part of it. */
+typedef struct { size_t length; char *raw; bool new_line, has_interpolation; } LongText;
+
+static bool read_long_text(const char *source, LongText *text) {
+    size_t start = 3 + strspn(source + 3, " \t\r");
+    text->new_line = source[start] == '\n';
+    start = text->new_line ? start + 1 : 3;
+    size_t end = 0, smallest = SIZE_MAX, kept = 0;
+    text->raw = NULL;
+    text->has_interpolation = false;
+    for (int round = 0; round < 2; round++) {   /* first the indentation and the end, then the text */
+        size_t at = start;
+        bool line_starts = text->new_line;
+        for (;;) {
+            if (line_starts) {
+                size_t blank = strspn(source + at, " \t");
+                bool empty = source[at + blank] == '\n' || source[at + blank] == '\r' || source[at + blank] == '\0';
+                if (round == 0 && !empty && blank < smallest) smallest = blank;
+                if (round == 1) at += blank < smallest ? blank : smallest;
+                line_starts = false;
+            }
+            if (strncmp(source + at, "\"\"\"", 3) == 0) { end = at; break; }
+            if (source[at] == '\0') { free(text->raw); return false; }
+            size_t from = at;
+            if (source[at] == '#' && source[at + 1] == '{') {
+                text->has_interpolation = true;
+                at += 2;
+                if (!skip_interpolation(source, &at, 0)) { free(text->raw); return false; }
+            } else {
+                if (source[at] == '\\' && source[at + 1] != '\0') at++;
+                line_starts = source[at] == '\n';
+                at++;
+            }
+            if (round == 1) { memcpy(text->raw + kept, source + from, at - from); kept += at - from; }
+        }
+        if (round == 0) {
+            text->raw = malloc(end + 1);
+            if (!text->raw) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+        }
+    }
+    text->raw[kept] = '\0';
+    text->length = end + 3;
+    return true;
+}
+
 static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out, char *error, size_t error_size) {
     memset(out, 0, sizeof(*out));
     int line = first_line;
@@ -399,12 +478,42 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
                 snprintf(error, error_size, "line %d:%d: expected identifier after ':' (in a map, write :name => 5)", line, start_column);
                 etoken_free(out); return false;
             }
-            size_t start = index;
-            while (ex_id_cont(source[index])) { index++; column++; }
+            size_t start = index, name = full_name_length(source + index);
+            index += name; column += (int)name;
             if (source[index] == '?' || source[index] == '!') { index++; column++; }
             /* :f/2 (no spaces) names the f with 2 parameters, for revert, patch_hex, inspect_asm, ... */
             if (source[index] == '/' && isdigit((unsigned char)source[index + 1]) && !ex_id_cont(source[index + 2])) { index += 2; column += 2; }
             etoken_push(out, (ExToken){ .kind = ETOKEN_ATOM, .text = copy_string_part(source + start, index - start), .line = line, .column = start_column });
+            continue;
+        }
+        if (ch == '"' && source[index + 1] == '"' && source[index + 2] == '"') {
+            LongText text;
+            if (!read_long_text(source + index, &text)) {
+                snprintf(error, error_size, "line %d:%d: this \"\"\" has no end: another \"\"\" closes the text", line, column);
+                etoken_free(out);
+                out->open_text = true;
+                return false;
+            }
+            /* the escapes are read where they are: "raw" becomes the text itself, unless there's a #{...} for the parser to read */
+            char *read = text.has_interpolation ? NULL : text.raw;
+            size_t length = 0;
+            for (size_t i = 0; text.raw[i] != '\0';) {
+                if (text.has_interpolation && text.raw[i] == '#' && text.raw[i + 1] == '{') { i += 2; skip_interpolation(text.raw, &i, 0); continue; }
+                char current = text.raw[i++];
+                const char *why = NULL;
+                size_t escape = i;
+                if (current == '\\' && text.raw[i] != '\0' && !read_escape(text.raw, &i, &current, &why)) {
+                    snprintf(error, error_size, "line %d: %s", line_after(text.raw, escape, line + text.new_line), why);
+                    free(text.raw);
+                    etoken_free(out); return false;
+                }
+                if (read) read[length++] = current;
+            }
+            if (read) read[length] = '\0';
+            etoken_push(out, (ExToken){ .kind = read ? ETOKEN_STRING : ETOKEN_INTERP, .int_value = text.new_line, .text = text.raw, .line = line, .column = column });
+            line = line_after(source + index, text.length, line);
+            for (size_t i = 0; i < text.length; i++) column = source[index + i] == '\n' ? 1 : column + 1;
+            index += text.length;
             continue;
         }
         if (ch == '"') {
@@ -465,8 +574,8 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
         }
         if (ex_id_start(ch)) {
             int start_column = column;
-            size_t start = index;
-            while (ex_id_cont(source[index])) { index++; column++; }
+            size_t start = index, name = full_name_length(source + index);
+            index += name; column += (int)name;
             if (source[index] == '?' || (source[index] == '!' && source[index + 1] != '=')) { index++; column++; }
             size_t length = index - start;
             if (length >= EDIT_MAX_NAME) {
@@ -496,7 +605,13 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
         }
         int start_column = column;
         char next = source[index + 1];
-        ExTokenKind with_point;
+        ExTokenKind with_point, with_assign;
+        size_t assign_length = assign_operator(source + index, out, &with_assign);
+        if (assign_length > 0) {
+            etoken_push(out, (ExToken){ .kind = ETOKEN_ASSIGN_WITH, .int_value = with_assign, .line = line, .column = start_column });
+            index += assign_length; column += (int)assign_length;
+            continue;
+        }
         size_t operator_length = float_operator(source + index, &with_point);
         if (operator_length > 0) {
             etoken_push(out, (ExToken){ .kind = with_point, .line = line, .column = start_column });
@@ -555,12 +670,17 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
 
 /* ---------- Elixir Plugin Parser ---------- */
 
+typedef struct { size_t first, end; char module[EDIT_MAX_NAME]; } ModuleRange;   /* top-level lines in a defmodule */
+
 typedef struct {
     const ExTokenList *tokens;
     size_t           pos;
     char            *error;
     size_t           error_size;
     bool             failed;
+    const char      *module;   /* the defmodule we're in, with those around it: Shop.Money; or NULL */
+    ModuleRange     *ranges;   /* the innermost module comes first */
+    size_t           range_count;
     int              depth;    /* how many parentheses, blocks, ... we're inside right now */
     int              height;   /* levels in the tree parsed so far, for the innermost expression */
 } ExParser;
@@ -599,13 +719,22 @@ static bool ename_is_free(ExParser *p) {
     efail(p, message);
     return false;
 }
+/* Money.add names a function: nothing else can be called that. Fails, at the name, if it's used for a variable. */
+static bool ename_is_plain(ExParser *p) {
+    const ExToken *t = epeek(p);
+    if (t->kind != ETOKEN_IDENT || !strchr(t->text, '.')) return true;
+    char message[120 + 2 * EDIT_MAX_NAME];
+    snprintf(message, sizeof(message), "%s is a function's name: %s(...) calls it, and :%.60s names it", t->text, t->text, t->text);
+    efail(p, message);
+    return false;
+}
 /* "expected expression, but here is 'end'" */
 static void efail_expression(ExParser *p) {
     static const char *const NAMES[] = {
         [ETOKEN_DEF] = "def", [ETOKEN_DEFMODULE] = "defmodule", [ETOKEN_DO] = "do", [ETOKEN_DO_KW] = "do:", [ETOKEN_ELSE_KW] = "else:",
         [ETOKEN_END] = "end", [ETOKEN_ELSE] = "else", [ETOKEN_WHEN] = "when", [ETOKEN_IN] = "in", [ETOKEN_AND] = "and", [ETOKEN_OR] = "or",
         [ETOKEN_RPAREN] = ")", [ETOKEN_COMMA] = ",", [ETOKEN_DOT] = ".", [ETOKEN_ARROW] = "->", [ETOKEN_PIPE] = "|>", [ETOKEN_CONCAT] = "<>",
-        [ETOKEN_ASSIGN] = "=", [ETOKEN_PLUS] = "+", [ETOKEN_STAR] = "*", [ETOKEN_SLASH] = "/", [ETOKEN_PERCENT] = "%",
+        [ETOKEN_ASSIGN] = "=", [ETOKEN_ASSIGN_WITH] = "+=", [ETOKEN_PLUS] = "+", [ETOKEN_STAR] = "*", [ETOKEN_SLASH] = "/", [ETOKEN_PERCENT] = "%",
         [ETOKEN_AMP] = "&", [ETOKEN_BAR] = "|", [ETOKEN_CARET] = "^", [ETOKEN_SHL] = "<<", [ETOKEN_SHR] = ">>", [ETOKEN_USHR] = ">>>",
         [ETOKEN_BYTES_CLOSE] = ">>", [ETOKEN_FORMAT] = "::", [ETOKEN_LIST_CLOSE] = "]", [ETOKEN_MAP_CLOSE] = "}", [ETOKEN_PAIR] = "=>",
         [ETOKEN_RESCUE] = "rescue", [ETOKEN_RESCUE_KW] = "rescue:",
@@ -639,7 +768,7 @@ static void efail_newline(ExParser *p, const char *expected) {
         return;
     }
     if (before && kind == ETOKEN_ASSIGN && (before->kind == ETOKEN_LIST_CLOSE || before->kind == ETOKEN_MAP_CLOSE)) {
-        efail(p, before->kind == ETOKEN_LIST_CLOSE ? "a list can't be taken apart with = (list_get(x, 0) reads its first item)"
+        efail(p, before->kind == ETOKEN_LIST_CLOSE ? "taking a list apart stands on its own: [a, b] = x"
                                                    : "a map can't be taken apart with = (map_get(x, key) reads a value)");
         return;
     }
@@ -735,10 +864,12 @@ static Expr *eparse_do_body(ExParser *p) {
 }
 
 static Expr *eparse_bytes_pattern(ExParser *p);
+static Expr *eparse_list_pattern(ExParser *p);
 
 static Expr *eparse_pattern(ExParser *p) {
     const ExToken *t = epeek(p);
     if (t->kind == ETOKEN_BYTES_OPEN) return eparse_bytes_pattern(p);
+    if (t->kind == ETOKEN_LIST_OPEN) return eparse_list_pattern(p);
     if (t->kind == ETOKEN_FLOAT || (t->kind == ETOKEN_MINUS && epeek_at(p, 1)->kind == ETOKEN_FLOAT)) {
         const ExToken *number = eadvance(p);
         if (number->kind == ETOKEN_MINUS) number = eadvance(p);
@@ -778,15 +909,61 @@ static Expr *eparse_pattern(ExParser *p) {
         return e;
     }
     if (t->kind == ETOKEN_IDENT) {
-        if (!ename_is_free(p)) return NULL;
+        if (!ename_is_free(p) || !ename_is_plain(p)) return NULL;
         eadvance(p);
         Expr *e = expr_new(EXPR_VAR, t->line);
         e->as.var.name = copy_string(t->text);
         e->as.var.is_alterable = false;
         return e;
     }
-    efail(p, t->kind == ETOKEN_LIST_OPEN ? "a list can't be a pattern" : t->kind == ETOKEN_MAP_OPEN ? "a map can't be a pattern" : "expected pattern");
+    efail(p, t->kind == ETOKEN_MAP_OPEN ? "a map can't be a pattern (map_get(x, key) reads a value)" : "expected pattern");
     return NULL;
+}
+
+static void find_rest_name(void *context, const char *name, bool is_rest) {
+    (void)is_rest;
+    const char **wanted = context;
+    if (*wanted && strcmp(*wanted, name) == 0) *wanted = NULL;
+}
+
+/* [a, b], [first | rest], [:add, x, [y, z]] as a pattern. The rest is only a name, always the last. */
+static Expr *eparse_list_pattern(ExParser *p) {
+    Expr *list = expr_new(EXPR_LIST, eadvance(p)->line);
+    if (!eenter(p)) { expr_free(list); return NULL; }
+    eskip_nl(p);
+    while (!p->failed && epeek(p)->kind != ETOKEN_LIST_CLOSE) {
+        if (epeek(p)->kind == ETOKEN_BYTES_OPEN) { efail(p, "a binary in a list pattern needs a name; take it apart after that: <<a, b>> = name"); break; }
+        Expr *item = eparse_pattern(p);
+        if (p->failed) break;
+        eskip_nl(p);
+        if (epeek(p)->kind == ETOKEN_BAR) {
+            eadvance(p); eskip_nl(p);
+            if (epeek(p)->kind != ETOKEN_IDENT) { expr_free(item); efail(p, "after | comes a name for the rest of the list: [first | rest]"); break; }
+            Expr *joined = expr_new(EXPR_BINARY, item->line);
+            joined->as.binary.op = OP_REST;
+            joined->as.binary.left = item;
+            item = joined;
+            const char *name = epeek(p)->text;
+            if (strcmp(name, "_") != 0) {
+                pattern_visit_names(list, find_rest_name, &name);
+                if (name) pattern_visit_names(joined->as.binary.left, find_rest_name, &name);
+                if (!name) { joined->as.binary.right = expr_new(EXPR_INT, item->line); expr_free(item); efail(p, "the rest needs a name of its own"); break; }
+            }
+            joined->as.binary.right = eparse_pattern(p);
+            if (p->failed) { expr_free(item); break; }
+            expr_list_push(&list->as.collection.items, item);
+            eskip_nl(p);
+            if (epeek(p)->kind != ETOKEN_LIST_CLOSE) efail(p, "the rest is the last thing in the pattern: [first | rest]");
+            break;
+        }
+        expr_list_push(&list->as.collection.items, item);
+        if (epeek(p)->kind == ETOKEN_COMMA) { eadvance(p); eskip_nl(p); continue; }
+        if (epeek(p)->kind != ETOKEN_LIST_CLOSE) efail(p, "expected ',' or ']' in the pattern");
+    }
+    eleave(p);
+    if (p->failed) { expr_free(list); return NULL; }
+    eadvance(p);
+    return list;
 }
 
 static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
@@ -978,6 +1155,17 @@ static Expr *eparse_bytes_pattern(ExParser *p) {
     return bytes;
 }
 
+/* Is this [ the start of [...] = x? */
+static bool elist_match_ahead(ExParser *p) {
+    int open = 0;
+    for (size_t k = p->pos; k < p->tokens->count; k++) {
+        ExTokenKind kind = p->tokens->items[k].kind;
+        if (kind == ETOKEN_LIST_OPEN) open++;
+        else if (kind == ETOKEN_LIST_CLOSE && --open == 0) return p->tokens->items[k + 1].kind == ETOKEN_ASSIGN;
+    }
+    return false;
+}
+
 /* Is this << the start of <<...>> = x? */
 static bool ebytes_match_ahead(ExParser *p) {
     int open = 0;
@@ -1122,8 +1310,9 @@ static void echeck_call(ExParser *p, const ExToken *at, const Expr *call) {
         char takes = number_kind(name, (int)i);
         if (takes == 'w' && expr_is_float(argument)) {
             bool print = strcmp(name, "print") == 0, text = strcmp(name, "integer_to_string") == 0;
-            snprintf(message, sizeof(message), print || text ? "%s is for whole numbers: use %s for a decimal" : "%s takes a whole number here, and this is a decimal",
-                     name, print ? "print_float" : "float_to_string");
+            bool twin = strcmp(name, "absolute") == 0 || strcmp(name, "minimum") == 0 || strcmp(name, "maximum") == 0;   /* there's a float_... of these */
+            if (print || text || twin) snprintf(message, sizeof(message), "%s is for whole numbers: use %s%s for a decimal", name, print ? "print_float" : text ? "float_to_string" : "float_", twin ? name : "");
+            else snprintf(message, sizeof(message), "%s takes a whole number here, and this is a decimal", name);
         } else if (takes == 'f' && argument->kind == EXPR_INT) {
             snprintf(message, sizeof(message), "%s takes a decimal, and %lld is a whole number: write %lld.0", name, (long long)argument->as.int_value, (long long)argument->as.int_value);
         } else if (takes == 'f' && expr_is_whole(argument)) {
@@ -1149,6 +1338,7 @@ static void echeck_operator(ExParser *p, const ExToken *at, const Expr *e) {
         bool for_numbers = (op >= OP_PLUS && op <= OP_PERCENT) || (op >= OP_EQ && op <= OP_GE);   /* the bits of a decimal are fine: x >> 52 */
         if (!for_numbers || (!expr_is_float(left) && !expr_is_float(right))) return;
         if (op == OP_PERCENT) snprintf(message, sizeof(message), "%% is for whole numbers, and one side is a decimal");
+        else if (at->kind == ETOKEN_ASSIGN_WITH) snprintf(message, sizeof(message), "%s= is for whole numbers, and one side is a decimal: use %s.=", op_symbol(op), op_symbol(op));
         else snprintf(message, sizeof(message), "%s is for whole numbers, and one side is a decimal: use %s.", op_symbol(op), op_symbol(op));
     }
     efail_at(p, at, message);
@@ -1188,7 +1378,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
     }
     if (t->kind == ETOKEN_INTERP) {
         eadvance(p);
-        return eparse_interp_string(p, t->text, t->line);
+        return eparse_interp_string(p, t->text, t->line + (int)t->int_value);
     }
     if (t->kind == ETOKEN_BYTES_OPEN) return eparse_bytes(p);
     if (t->kind == ETOKEN_LIST_OPEN || t->kind == ETOKEN_MAP_OPEN) return eparse_collection(p);
@@ -1310,14 +1500,23 @@ static Expr *eparse_primary_inner(ExParser *p) {
         eadvance(p);
         if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "after for comes a name for the item: for x in list do"); return NULL; }
         if (!ename_is_free(p)) return NULL;
-        const char *name = eadvance(p)->text;
+        const char *name = eadvance(p)->text, *value_name = NULL;
+        if (epeek(p)->kind == ETOKEN_COMMA) {
+            eadvance(p);
+            if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "after the comma comes a name for the value: for key, value in map do"); return NULL; }
+            if (!ename_is_free(p)) return NULL;
+            value_name = eadvance(p)->text;
+        }
         if (!eexpect(p, ETOKEN_IN, "expected 'in' after the name: for x in list do")) return NULL;
+        const ExToken *list_at = epeek(p);
         Expr *list = eparse_expr(p);
         if (p->failed) return NULL;
+        if (value_name && expr_is_range(list)) { expr_free(list); efail_at(p, list_at, "a range gives one number each time: for i in range(5) do"); return NULL; }
         Expr *body = eparse_do_body(p);
         if (p->failed) { expr_free(list); return NULL; }
         Expr *e = expr_new(EXPR_FOR, t->line);
         e->as.for_expr.name = copy_string(name);
+        e->as.for_expr.value_name = value_name ? copy_string(value_name) : NULL;
         e->as.for_expr.list = list;
         e->as.for_expr.body = body;
         return e;
@@ -1403,6 +1602,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
             efail(p, "this is a value, not a function: leave out the ( )");
             return NULL;
         }
+        if (epeek_at(p, 1)->kind != ETOKEN_LPAREN && !ename_is_plain(p)) return NULL;
         char *name = copy_string(eadvance(p)->text);
         if (epeek(p)->kind == ETOKEN_LPAREN) {
             Expr *call = expr_new(EXPR_CALL, t->line);
@@ -1503,7 +1703,7 @@ static int eprecedence(ExTokenKind kind) {
 
 /* A line that ends in one of these goes on on the next line. */
 static bool ejoins_lines(ExTokenKind before) {
-    return eprecedence(before) > 0 || before == ETOKEN_ASSIGN || before == ETOKEN_PIPE || before == ETOKEN_NOT || before == ETOKEN_BANG;
+    return eprecedence(before) > 0 || before == ETOKEN_ASSIGN || before == ETOKEN_ASSIGN_WITH || before == ETOKEN_PIPE || before == ETOKEN_NOT || before == ETOKEN_BANG;
 }
 
 /* Values joined by operators that hold at least as tightly as "lowest". a - b - c is (a - b) - c. */
@@ -1553,9 +1753,9 @@ static Expr *eparse_pipe(ExParser *p) {
 }
 
 static Expr *eparse_expr_inner(ExParser *p) {
-    if (epeek(p)->kind == ETOKEN_BYTES_OPEN && ebytes_match_ahead(p)) {
+    if ((epeek(p)->kind == ETOKEN_BYTES_OPEN && ebytes_match_ahead(p)) || (epeek(p)->kind == ETOKEN_LIST_OPEN && elist_match_ahead(p))) {
         Expr *e = expr_new(EXPR_MATCH, epeek(p)->line);
-        e->as.match.pattern = eparse_bytes_pattern(p);
+        e->as.match.pattern = eparse_pattern(p);
         if (!p->failed) {
             eadvance(p);
             eskip_line_end(p);
@@ -1566,7 +1766,7 @@ static Expr *eparse_expr_inner(ExParser *p) {
         return e;
     }
     if (epeek(p)->kind == ETOKEN_IDENT && epeek_at(p, 1)->kind == ETOKEN_ASSIGN) {
-        if (!is_settable_special_name(epeek(p)->text) && !ename_is_free(p)) return NULL;
+        if ((!is_settable_special_name(epeek(p)->text) && !ename_is_free(p)) || !ename_is_plain(p)) return NULL;
         const ExToken *id = eadvance(p); eadvance(p);
         eskip_line_end(p);
         Expr *value = eparse_expr(p);
@@ -1577,6 +1777,29 @@ static Expr *eparse_expr_inner(ExParser *p) {
         a->as.assign.value = value;
         p->height++;
         return a;
+    }
+    bool attribute = epeek(p)->kind == ETOKEN_AT && epeek_at(p, 1)->kind == ETOKEN_IDENT;
+    if ((attribute || epeek(p)->kind == ETOKEN_IDENT) && epeek_at(p, attribute ? 2 : 1)->kind == ETOKEN_ASSIGN_WITH) {   /* x += 1 is x = x + 1 */
+        if (!attribute && (!ename_is_free(p) || !ename_is_plain(p))) return NULL;
+        int line = eadvance(p)->line;
+        const char *name = p->tokens->items[attribute ? p->pos++ : p->pos - 1].text;
+        const ExToken *operator = eadvance(p);
+        eskip_line_end(p);
+        Expr *value = eparse_expr(p);
+        if (p->failed) return NULL;
+        Expr *before = expr_new(attribute ? EXPR_ATTR : EXPR_VAR, line);
+        if (attribute) before->as.string_value = copy_string(name); else before->as.var.name = copy_string(name);
+        Expr *joined = expr_new(EXPR_BINARY, line);
+        joined->as.binary.op = etoken_to_op((ExTokenKind)operator->int_value);
+        joined->as.binary.left = before;
+        joined->as.binary.right = value;
+        echeck_operator(p, operator, joined);
+        if (p->failed) { expr_free(joined); return NULL; }
+        Expr *e = expr_new(attribute ? EXPR_ATTR_SET : EXPR_ASSIGN, line);
+        if (attribute) { e->as.attr_set.name = copy_string(name); e->as.attr_set.value = joined; }
+        else { e->as.assign.name = copy_string(name); e->as.assign.value = joined; }
+        p->height += 2;
+        return e;
     }
     if (epeek(p)->kind == ETOKEN_AT && epeek_at(p, 1)->kind == ETOKEN_IDENT && epeek_at(p, 2)->kind == ETOKEN_ASSIGN) {
         const ExToken *at_t = eadvance(p);
@@ -1605,11 +1828,23 @@ static Expr *eparse_expr(ExParser *p) {
     return e;
 }
 
+/* Does the name still fit when the module's is in front of it? */
+static bool ein_module(ExParser *p, const char *name) {
+    if (!p->module || strlen(p->module) + 1 + strlen(name) < EDIT_MAX_NAME) return true;
+    char message[120];
+    snprintf(message, sizeof(message), "this name is too long together with its module's (at most %d characters)", EDIT_MAX_NAME - 1);
+    efail(p, message);
+    return false;
+}
+
 static bool eparse_def(ExParser *p, Program *out) {
     eadvance(p); /* consume def */
     if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected function name after 'def'"); return false; }
-    if (!ename_is_free(p)) return false;
-    char *name = copy_string(eadvance(p)->text);
+    if (!ename_is_free(p) || !ein_module(p, epeek(p)->text)) return false;
+    if (p->module && strchr(epeek(p)->text, '.')) { efail(p, "inside a module the name of a function goes without the module's: def add(a, b) do"); return false; }
+    char full[EDIT_MAX_NAME * 2 + 2];
+    snprintf(full, sizeof(full), "%s%s%s", p->module ? p->module : "", p->module ? "." : "", eadvance(p)->text);
+    char *name = copy_string(full);
 
     FnClause clause;
     memset(&clause, 0, sizeof(clause));
@@ -1648,22 +1883,38 @@ static bool eparse_toplevel(ExParser *p, Program *out) {
     if (epeek(p)->kind == ETOKEN_DEF) return eparse_def(p, out);
     if (epeek(p)->kind == ETOKEN_DEFMODULE) {
         eadvance(p);
+        const char *name = epeek(p)->text;
         if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected module name"); return false; }
+        const char *last = strrchr(name, '.');
+        if (!isupper((unsigned char)*(last ? last + 1 : name))) { efail(p, "a module's name starts with a capital letter: defmodule Money do"); return false; }
+        if (!ein_module(p, name)) return false;
+        const char *outer = p->module;
+        char module[EDIT_MAX_NAME * 2 + 2];
+        snprintf(module, sizeof(module), "%s%s%s", outer ? outer : "", outer ? "." : "", name);
         eadvance(p);
         if (!eexpect(p, ETOKEN_DO, "expected 'do'")) return false;
+        p->module = module;
+        size_t first_line = out->top_stmts.count;
         eskip_nl(p);
         while (!p->failed && epeek(p)->kind != ETOKEN_END && epeek(p)->kind != ETOKEN_EOF) {
             bool ok = eenter(p) && eparse_toplevel(p, out);
             eleave(p);
-            if (!ok) return false;
-            if (epeek(p)->kind == ETOKEN_NEWLINE) eskip_nl(p);
-            else if (epeek(p)->kind != ETOKEN_END && epeek(p)->kind != ETOKEN_EOF) { efail(p, "expected newline or 'end'"); return false; }
+            if (ok && epeek(p)->kind == ETOKEN_NEWLINE) eskip_nl(p);
+            else if (ok && epeek(p)->kind != ETOKEN_END && epeek(p)->kind != ETOKEN_EOF) efail(p, "expected newline or 'end'");
         }
-        return eexpect(p, ETOKEN_END, "expected 'end'");
+        p->module = outer;
+        if (out->top_stmts.count > first_line) {   /* what stands in the module itself: its names are found at the end of the file */
+            p->ranges = realloc(p->ranges, (p->range_count + 1) * sizeof(ModuleRange));
+            if (!p->ranges) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+            ModuleRange *range = &p->ranges[p->range_count++];
+            *range = (ModuleRange){ .first = first_line, .end = out->top_stmts.count };
+            snprintf(range->module, sizeof(range->module), "%.*s", EDIT_MAX_NAME - 1, module);
+        }
+        return !p->failed && eexpect(p, ETOKEN_END, "expected 'end'");
     }
     if (epeek(p)->kind == ETOKEN_AT && epeek_at(p, 1)->kind == ETOKEN_IDENT) {
         ExTokenKind after = epeek_at(p, 2)->kind;
-        if (after != ETOKEN_ASSIGN && after != ETOKEN_NEWLINE && after != ETOKEN_EOF &&
+        if (after != ETOKEN_ASSIGN && after != ETOKEN_ASSIGN_WITH && after != ETOKEN_NEWLINE && after != ETOKEN_EOF &&
             after != ETOKEN_PIPE && after != ETOKEN_DOT && eprecedence(after) == 0) {   /* @limit 10 */
             const ExToken *at_t = eadvance(p);
             const ExToken *id = eadvance(p);
@@ -1682,6 +1933,52 @@ static bool eparse_toplevel(ExParser *p, Program *out) {
     return true;
 }
 
+bool (*syntax_is_builtin_call)(const char *name, size_t argument_count);
+
+typedef struct { const Program *program; const ExprList *own_attributes; ExParser *parser; } FindOwn;
+
+/* Is "Money.add" with this many arguments in the file? An @name belongs to a module that gives it a value outside its functions. */
+static bool own_name_exists(void *context, const char *full_name, const char *name, int arity, int line) {
+    const FindOwn *in = context;
+    if (arity < 0) {
+        for (size_t i = 0; i < in->own_attributes->count; i++) if (strcmp(in->own_attributes->items[i]->as.string_value, full_name) == 0) return true;
+        return false;
+    }
+    for (size_t i = 0; i < in->program->def_count; i++) {
+        const FnDef *fn = in->program->defs[i];
+        if (fn->param_count != arity || strcmp(fn->name, full_name) != 0) continue;
+        if (syntax_is_builtin_call && syntax_is_builtin_call(name, (size_t)arity) && !in->parser->failed) {
+            snprintf(in->parser->error, in->parser->error_size, "line %d: this %s(...) could be %s or edit's own %s: write %s(...), or give yours another name",
+                     line, name, full_name, name, full_name);
+            in->parser->failed = true;
+        }
+        return true;
+    }
+    return false;
+}
+
+/* A plain add(1, 2) in a module becomes Money.add(1, 2). That needs the whole file: the function can come later in it. */
+static void eresolve_modules(ExParser *p, Program *out) {
+    ExprList attributes = { 0 };
+    FindOwn in = { .program = out, .own_attributes = &attributes, .parser = p };
+    const char *modules[out->top_stmts.count + 1];
+    for (size_t i = 0; i < out->top_stmts.count; i++) {
+        modules[i] = NULL;
+        for (size_t r = 0; r < p->range_count && !modules[i]; r++) if (i >= p->ranges[r].first && i < p->ranges[r].end) modules[i] = p->ranges[r].module;
+        const Expr *line = out->top_stmts.items[i];
+        if (!modules[i] || line->kind != EXPR_ATTR_SET) continue;
+        char full[EDIT_MAX_NAME * 2 + 2];
+        snprintf(full, sizeof(full), "%s.%s", modules[i], line->as.attr_set.name);
+        Expr *own = expr_new(EXPR_ATTR, line->line);
+        own->as.string_value = copy_string(full);
+        expr_list_push(&attributes, own);
+    }
+    for (size_t i = 0; i < out->top_stmts.count; i++) if (modules[i]) expr_resolve_names(out->top_stmts.items[i], modules[i], own_name_exists, &in);
+    for (size_t i = 0; i < out->def_count; i++) fndef_resolve_names(out->defs[i], own_name_exists, &in);
+    for (size_t i = 0; i < attributes.count; i++) expr_free(attributes.items[i]);
+    free(attributes.items);
+}
+
 static bool elixir_parse(const char *source, Program *out, char *error, size_t error_size) {
     memset(out, 0, sizeof(*out));
     ExTokenList tokens;
@@ -1693,6 +1990,8 @@ static bool elixir_parse(const char *source, Program *out, char *error, size_t e
         if (epeek(&p)->kind == ETOKEN_NEWLINE) eskip_nl(&p);
         else if (epeek(&p)->kind != ETOKEN_EOF) { efail_newline(&p, "expected newline"); break; }
     }
+    if (!p.failed) eresolve_modules(&p, out);
+    free(p.ranges);
     etoken_free(&tokens);
     if (p.failed) { program_free(out); return false; }
     return true;
@@ -1807,6 +2106,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             break;
         case EXPR_UNARY:    fputs(e->as.unary.op == OP_NOT ? "not " : e->as.unary.op == OP_FLOAT_MINUS ? "-." : "-", out); eprint_operand(out, e->as.unary.operand, indent); break;
         case EXPR_BINARY:
+            if (e->as.binary.op == OP_REST) { eprint_expr(out, e->as.binary.left, indent); fprintf(out, " | %s", e->as.binary.right->as.var.name); break; }
             fputc('(', out); eprint_operand(out, e->as.binary.left, indent);
             fprintf(out, " %s ", op_symbol(e->as.binary.op));
             eprint_operand(out, e->as.binary.right, indent); fputc(')', out);
@@ -1868,7 +2168,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             eprint_indent(out, indent); fputs("end", out);
             break;
         case EXPR_FOR:
-            fprintf(out, "for %s in ", e->as.for_expr.name); eprint_expr(out, e->as.for_expr.list, indent); fputs(" do\n", out);
+            fprintf(out, "for %s%s%s in ", e->as.for_expr.name, e->as.for_expr.value_name ? ", " : "", e->as.for_expr.value_name ? e->as.for_expr.value_name : ""); eprint_expr(out, e->as.for_expr.list, indent); fputs(" do\n", out);
             eprint_expr(out, e->as.for_expr.body, indent + 1);
             eprint_indent(out, indent); fputs("end", out);
             break;
@@ -1921,6 +2221,20 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
     }
 }
 
+char *expr_to_text(const Expr *expr) {
+    char *text = NULL;
+    size_t length = 0;
+    FILE *stream = open_memstream(&text, &length);
+    if (!stream) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    eprint_expr(stream, expr, 0);
+    fclose(stream);
+    if (expr->kind == EXPR_BINARY && length >= 2 && text[0] == '(') {   /* (x == 2): here x == 2 is as clear */
+        memmove(text, text + 1, length - 2);
+        text[length - 2] = '\0';
+    }
+    return text;
+}
+
 static void elixir_print_fndef(FILE *out, const FnDef *fn) {
     for (size_t c = 0; c < fn->clause_count; c++) {
         const FnClause *clause = &fn->clauses[c];
@@ -1945,7 +2259,7 @@ static void elixir_print_fndef(FILE *out, const FnDef *fn) {
 static int elixir_incomplete_depth(const char *source) {
     ExTokenList tokens;
     char dummy[64];
-    if (!elixir_tokenize(source, 1, &tokens, dummy, sizeof(dummy))) return 0;
+    if (!elixir_tokenize(source, 1, &tokens, dummy, sizeof(dummy))) return tokens.open_text ? 1 : 0;
     int blocks = 0, parentheses = 0, binaries = 0, brackets = 0, funcs = 0;
     ExTokenKind last = ETOKEN_EOF;
     for (size_t i = 0; i < tokens.count; i++) {

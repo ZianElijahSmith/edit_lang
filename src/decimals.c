@@ -100,3 +100,7 @@ int64_t rt_builtin_float_to_integer(Runtime *rt, int64_t word) {
 
 /* Reads as far as it's a number, like string_to_integer: "2.5 kg" is 2.5, and a text without one is 0.0 */
 int64_t rt_builtin_string_to_float(const char *text) { return word_of(text ? strtod(text, NULL) : 0.0); }
+
+int64_t rt_builtin_float_absolute(int64_t number) { return number & INT64_MAX; }   /* the first bit is the minus sign */
+int64_t rt_builtin_float_minimum(int64_t a, int64_t b) { return float_of(b) < float_of(a) ? b : a; }
+int64_t rt_builtin_float_maximum(int64_t a, int64_t b) { return float_of(b) > float_of(a) ? b : a; }

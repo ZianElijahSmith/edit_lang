@@ -26,13 +26,23 @@ const HelpDetail HELP_DETAILS[] = {
       "print_string(size(5))               # some\n",
       "when return func alter" },
     { "defmodule",
-      "Groups functions, as Elixir does. In edit it changes nothing: the name of the module isn't used, "
-      "and you call the functions without it. It's there so that code from Elixir reads the same.",
+      "A module is a group of functions with a name of its own, that starts with a capital letter. Inside "
+      "it, the functions call each other by their short names. Outside, the module's name goes in front: "
+      "Money.add(1, 2), and :Money.add for source, alter and the others that take a name.\n"
+      "So two modules can each have an add, and neither gets in the way of the other. An @attribute that "
+      "gets its value in the module belongs to it too: outside it's @Money.tax. A module can be inside "
+      "another one: Shop.Money.add.\n"
+      "A main() in a module runs by itself, in a file without other top-level code.",
       "defmodule Money do\n"
-      "  def tax(x) do: x / 5\n"
+      "  @tax = 20\n"
+      "  def tax(x) do: x * @tax / 100\n"
+      "  def total(x) do: x + tax(x)\n"
       "end\n"
-      "print(tax(100))                     # 20\n",
-      "def load_file" },
+      "print(Money.total(50))              # 60\n"
+      "alter Money.tax(x) do x / 2 end\n"
+      "print(Money.total(50))              # 75\n"
+      "print(@Money.tax)                   # 20\n",
+      "def @ load_file source" },
     { "alter",
       "alter replaces a function while the program runs. It takes the name, the parameters and the new "
       "code, compiles it to machine code right there, and from then on every call runs the new code. A "
@@ -183,15 +193,19 @@ const HelpDetail HELP_DETAILS[] = {
       "for runs its block once for each item of a list, and the name after for is that item. With range it "
       "counts: for i in range(5) is 0, 1, 2, 3 and 4, and makes no list, so range can be as big as you "
       "like.\n"
-      "break leaves the loop, and continue goes on with the next item. For a map, go through "
-      "map_keys(map).",
+      "With two names it goes through a map: for key, value in map. For a list, the two are the position "
+      "and the item. One name and a map gives the keys. The names are yours to choose, and _ is for one you don't need.\n"
+      "break leaves the loop, and continue goes on with the next item.",
       "for name in [\"Ada\", \"Mel\"] do\n"
       "  print_string(\"hi #{name}\")        # hi Ada, hi Mel\n"
       "end\n"
       "sum = 0\n"
-      "for i in range(1, 11) do: sum = sum + i\n"
-      "print(sum)                          # 55\n",
-      "range in break continue list_map" },
+      "for i in range(1, 11) do: sum += i\n"
+      "print(sum)                          # 55\n"
+      "for name, age in %{\"Ada\" => 36} do\n"
+      "  print_string(\"#{name} is #{age}\")   # Ada is 36\n"
+      "end\n",
+      "range in break continue list_map map_values" },
     { "in",
       "in stands between the name and the list of a for: \"for x in list\". It has no other use. To ask "
       "whether something is in a list, use list_find, and for a map, map_has.",
@@ -334,6 +348,22 @@ const HelpDetail HELP_DETAILS[] = {
       "a = b = 3\n"
       "print(a + b)                        # 6\n",
       "== @ <<" },
+    { "+= -= *= /= %= <<= >>= >>>= &= |= ^= +.= -.= *.= /.=",
+      "x += 5 is short for x = x + 5, and the others do the same with their own operator. The variable has "
+      "to have a value already. It works for an @attribute too.\n"
+      "For decimals there's a point in it: price +.= 0.5. That's the same rule as for + and +. itself.",
+      "x = 10\n"
+      "x += 5\n"
+      "print(x)                            # 15\n"
+      "x *= 2\n"
+      "print(x)                            # 30\n"
+      "price = 2.5\n"
+      "price +.= 0.5\n"
+      "print_float(price)                  # 3.0\n"
+      "@count = 1\n"
+      "@count += 1\n"
+      "print(@count)                       # 2\n",
+      "= + +." },
     { "@",
       "An @attribute is a value that the whole program shares, also inside functions. Edit keeps it in the "
       "machine code itself, inside the instruction that uses it. Setting it rewrites those bytes, so "
@@ -355,6 +385,19 @@ const HelpDetail HELP_DETAILS[] = {
       "print_string(\"#{name} is #{6 * 6}\")  # Ada is 36\n"
       "print_string(\"a plain \\#{name}\")    # a plain #{name}\n",
       "<> integer_to_string list_join" },
+    { "\"\"\"",
+      "A text between two \"\"\" can have line ends and quotes in it. The text starts on the line after the "
+      "first \"\"\". The spaces that all its lines have in front are left out, so it can stand as far to the "
+      "right as the code around it. If the last \"\"\" has a line of its own, the text ends with a line end.\n"
+      "#{...} and the escapes like \\n work as in any other text.",
+      "name = \"Ada\"\n"
+      "letter = \"\"\"\n"
+      "  Dear #{name},\n"
+      "    you said \"hi\".\n"
+      "  \"\"\"\n"
+      "write_string(letter)                # Dear Ada,, you said \"hi\".\n"
+      "print(string_ends(letter, \"\\n\"))    # 1\n",
+      "# <> write_string" },
     { "<>",
       "Joins two texts into a new one. Neither of the two changes. It works for binaries too, 0 bytes "
       "included. The result is new memory: free it when a program makes many of them. A number has to "
@@ -487,6 +530,25 @@ const HelpDetail HELP_DETAILS[] = {
       "print_value(x)                      # [5, \"two\", [6, 7], 8]\n"
       "free_all(x)\n",
       "list_get list_add for free_all" },
+    { "[|]",
+      "With [...] on the left, = takes a list apart: each name gets its item, and a number or a text has to "
+      "be there. After a | comes a name for the rest: a new list of all the items that are left. Free it "
+      "when you're done. Without a |, the list has to have exactly as many items.\n"
+      "It works in a case and in the parameters of a function too. There, a list that doesn't fit goes on "
+      "to the next clause; after =, it's an error. _ fits anything. A pattern can be in a pattern: [name, "
+      "[x, y]].",
+      "[a, b] = [1, 2]\n"
+      "print(a + b)                        # 3\n"
+      "[first | rest] = [5, 6, 7]\n"
+      "print_value(rest)                   # [6, 7]\n"
+      "def sum([]) do: 0\n"
+      "def sum([x | others]) do\n"
+      "  total = x + sum(others)\n"
+      "  free(others)\n"
+      "  total\n"
+      "end\n"
+      "print(sum([1, 2, 3]))               # 6\n",
+      "[ case def list_slice" },
     { "% %{ { } =>",
       "%{\"Ada\" => 36} makes a map: keys, each with a value. Keys can be numbers or texts, and texts are "
       "compared by their letters. % between two numbers is something else: what's left after dividing.\n"
@@ -660,6 +722,20 @@ const HelpDetail HELP_DETAILS[] = {
       "print(root_of(30))                  # 5\n"
       "print(try do: root_of(-1) rescue: 0)  # 0\n",
       "try exit __function__" },
+    { "assert",
+      "Checks something that has to be true. If it is, nothing happens. If it isn't, the program stops with "
+      "an error, and for a comparison the error shows what was on both sides. With a second argument, that "
+      "text is the message.\n"
+      "It's for testing your own functions: put a few asserts below them, or in a file of their own.",
+      "def double(x) do: x * 2\n"
+      "assert(double(4) == 8)\n"
+      "print_string(try do: assert(double(4) == 9) rescue: \"\")   # ()\n"
+      "try do\n"
+      "  assert(double(1) > 5, \"it's too small\")\n"
+      "rescue problem\n"
+      "  print_string(problem)             # (assert failed: it's too small, called from ...)\n"
+      "end\n",
+      "raise try string_equal list_equal" },
     { "print",
       "Shows a value as a whole number, and goes to a new line. For a text you'd see its address, so use "
       "print_string, or print_value, which shows what a value is. For a number with a point, use "
@@ -767,12 +843,26 @@ const HelpDetail HELP_DETAILS[] = {
       "b = 4.0\n"
       "print_float(float_sqrt(a *. a +. b *. b))  # 5.0\n",
       "+. library_function" },
+    { "float_absolute",
+      "The decimal without its minus. For a whole number, use absolute. To ask whether two decimals are "
+      "nearly the same, compare their difference with something small.",
+      "print_float(float_absolute(-2.5))   # 2.5\n"
+      "print(float_absolute(0.1 +. 0.2 -. 0.3) <. 0.001)   # 1\n",
+      "absolute float_round" },
+    { "float_minimum float_maximum",
+      "The lower and the higher one of two decimals.",
+      "print_float(float_minimum(1.5, 2.5))   # 1.5\n"
+      "print_float(float_maximum(1.5, 2.5))   # 2.5\n",
+      "minimum maximum" },
     { "hex_dump",
       "Shows a piece of memory, 16 bytes on each line: the position, the bytes in hex, and the same bytes "
       "as letters, with a dot for what isn't one. It works for any address: a text, a binary, memory from "
-      "allocate, or a file from map_file.",
-      "hex_dump(\"Hello\", 5)                # (00000000: 4865 6c6c 6f ... Hello)\n",
-      "print_hex load_byte map_file inspect_hex" },
+      "allocate, or a file from map_file.\n"
+      "With a third argument the positions start at that number. That's for bytes from another machine, to "
+      "show the addresses they have there.",
+      "hex_dump(\"Hello\", 5)                # (00000000: 4865 6c6c 6f ... Hello)\n"
+      "hex_dump(\"Hello\", 5, 0x8000)        # (00008000: 4865 6c6c 6f ... Hello)\n",
+      "print_hex load_byte map_file inspect_hex disassemble" },
     { "string_length",
       "The length of a text in bytes. A to Z, digits and signs are one byte each. Letters like é take two, "
       "and an emoji four. For a binary, the 0 bytes in it count too.",
@@ -842,6 +932,32 @@ const HelpDetail HELP_DETAILS[] = {
       "print_string(string_slice(\"butterfly\", 0, 6))  # butter\n"
       "print_string(string_slice(\"butterfly\", 6, 100))  # fly\n",
       "string_find string_byte string_split" },
+    { "string_trim",
+      "Gives a new text without the spaces, tabs and line ends at its start and its end. The ones in the "
+      "middle stay. It's useful for what someone typed, or for the lines of a file.",
+      "print_string(\"[\" <> string_trim(\"  hi there \\n\") <> \"]\")   # [hi there]\n",
+      "read_line string_split" },
+    { "string_pad string_pad_left",
+      "They make a text as wide as you say, for columns that line up. string_pad puts the spaces behind it "
+      "and string_pad_left in front, which is right for numbers. A text that's already wide enough stays as "
+      "it is. A third argument is what to fill with, instead of spaces.\n"
+      "The width counts letters, so é is one, also where it takes 2 bytes.",
+      "print_string(string_pad(\"Ada\", 6) <> \"|\")          # Ada   |\n"
+      "print_string(\"|\" <> string_pad_left(\"42\", 5))      # |   42\n"
+      "print_string(string_pad_left(\"7\", 3, \"0\"))         # 007\n",
+      "string_repeat integer_to_string" },
+    { "string_repeat",
+      "Gives a new text: the text so many times, one behind the other. 0 times is an empty text.",
+      "print_string(string_repeat(\"-\", 10))    # ----------\n"
+      "print_string(string_repeat(\"ab\", 3))    # ababab\n",
+      "string_pad <>" },
+    { "string_starts string_ends",
+      "They ask whether a text starts or ends with another one: 1 for yes, or else 0. Capital letters and "
+      "small ones are different.",
+      "print(string_starts(\"photo.jpg\", \"photo\"))   # 1\n"
+      "print(string_ends(\"photo.jpg\", \".jpg\"))      # 1\n"
+      "print(string_ends(\"photo.JPG\", \".jpg\"))      # 0\n",
+      "string_contains string_find string_lower" },
     { "string_concat",
       "Joins two texts into a new one. It's the same as a <> b, as a function, which fits into a |> chain "
       "or a list_reduce.",
@@ -867,6 +983,19 @@ const HelpDetail HELP_DETAILS[] = {
       "print(string_to_integer(\"12 eggs\"))  # 12\n"
       "print(string_to_integer(\"eggs\"))    # 0\n",
       "integer_to_string read_line argument" },
+    { "absolute",
+      "The number without its minus: absolute(-5) is 5, and absolute(5) is 5. The difference between two "
+      "numbers is absolute(a - b), whichever is the higher one. For a decimal, use float_absolute.",
+      "print(absolute(-5))                 # 5\n"
+      "print(absolute(3 - 10))             # 7\n",
+      "minimum maximum float_absolute" },
+    { "minimum maximum",
+      "The lower and the higher one of two numbers. Together they keep a number between two others: "
+      "maximum(0, minimum(x, 100)). For decimals, use float_minimum and float_maximum.",
+      "print(minimum(3, 8))                # 3\n"
+      "print(maximum(3, 8))                # 8\n"
+      "print(maximum(0, minimum(250, 100)))   # 100\n",
+      "absolute float_minimum" },
     { "range",
       "Makes a list of numbers. range(5) is 0, 1, 2, 3, 4: it starts at 0 and stops before 5, as in "
       "Python. range(1, 5) starts at 1 and also stops before 5. The third number is the step, which can be "
@@ -914,6 +1043,43 @@ const HelpDetail HELP_DETAILS[] = {
       "print_string(list_remove(x, 0))     # a\n"
       "print_value(x)                      # [\"b\", \"c\"]\n",
       "list_add list_filter" },
+    { "list_insert",
+      "Puts an item into the list at position n. The item that was there, and all behind it, move up by "
+      "one. n can be the length of the list, and then it's the same as list_add. It changes the list "
+      "itself, and gives it.",
+      "x = [\"a\", \"c\"]\n"
+      "list_insert(x, 1, \"b\")\n"
+      "print_value(x)                      # [\"a\", \"b\", \"c\"]\n"
+      "list_insert(x, 0, \"first\")\n"
+      "print_value(list_get(x, 0))         # \"first\"\n",
+      "list_add list_remove list_set" },
+    { "list_slice",
+      "Gives a new list with a part of this one: \"length\" items from position \"start\" on. What reaches past "
+      "the end is left out, as in string_slice. The items themselves are the same words, so free the new "
+      "list with free and not free_all, if the old one still needs its texts.",
+      "x = [5, 6, 7, 8]\n"
+      "print_value(list_slice(x, 1, 2))    # [6, 7]\n"
+      "print_value(list_slice(x, 2, 100))  # [7, 8]\n",
+      "[|] list_concat list_get" },
+    { "list_concat",
+      "Gives a new list: the items of the first list, and then the items of the second. The two lists stay "
+      "as they are.",
+      "print_value(list_concat([1, 2], [3]))   # [1, 2, 3]\n",
+      "list_add list_slice" },
+    { "list_reverse",
+      "Turns the list around: the last item becomes the first. It changes the list itself, and gives it.",
+      "x = [1, 2, 3]\n"
+      "list_reverse(x)\n"
+      "print_value(x)                      # [3, 2, 1]\n",
+      "list_sort range" },
+    { "list_equal",
+      "1 if both lists have the same items in the same order, or else 0. Texts are compared as texts, and "
+      "lists and maps inside them are compared the same way. == only asks whether it's one and the same "
+      "list.",
+      "print([1, \"a\"] == [1, \"a\"])         # 0\n"
+      "print(list_equal([1, \"a\"], [1, \"a\"]))       # 1\n"
+      "print(list_equal([1, [2, 3]], [1, [2, 4]]))   # 0\n",
+      "map_equal string_equal ==" },
     { "list_find",
       "Tells at which place x is in a list, counted from 0, or gives -1 if it isn't there. Texts are "
       "compared by their letters. To ask only whether it's there, write list_find(x, y) >= 0.",
@@ -1001,6 +1167,18 @@ const HelpDetail HELP_DETAILS[] = {
       "  print_string(\"#{name}: #{map_get(ages, name)}\")  # Ada: 36, Mel: 40\n"
       "end\n",
       "for map_get map_length" },
+    { "map_values",
+      "Gives a new list of the values in a map, in the order the keys came in. The values are the same "
+      "words as in the map, so free the list with free, and not free_all.",
+      "ages = %{\"Ada\" => 36, \"Mel\" => 40}\n"
+      "print_value(map_values(ages))       # [36, 40]\n",
+      "map_keys for list_reduce" },
+    { "map_equal",
+      "1 if both maps have the same keys, each with the same value, or else 0. The order of the keys "
+      "doesn't matter. Texts, lists and maps in them are compared by what's in them.",
+      "print(map_equal(%{\"a\" => 1, \"b\" => 2}, %{\"b\" => 2, \"a\" => 1}))   # 1\n"
+      "print(map_equal(%{\"a\" => 1}, %{\"a\" => 5}))   # 0\n",
+      "list_equal map_get" },
     { "free_all",
       "Gives back a list or a map together with everything in it: the texts, and lists in lists. free(x) "
       "gives back only the list itself. Use free_all when nothing else needs the items, like after "
@@ -1082,6 +1260,15 @@ const HelpDetail HELP_DETAILS[] = {
       "print(bits(x, 4, 4))                # 11\n"
       "print(bits(0xff8800, 8, 8))         # 136\n",
       "& >>> patch_bit" },
+    { "signed_8 signed_16",
+      "Bytes and 16-bit numbers from a file or a device are never below 0 when they're read: 255 may be "
+      "255, or it may stand for -1. If the other side means a number with a sign, these make it one: "
+      "signed_8 takes the low 8 bits and signed_16 the low 16. In a binary pattern, x::16-signed does the "
+      "same.",
+      "print(signed_8(255))                # -1\n"
+      "print(signed_8(5))                  # 5\n"
+      "print(signed_16(0xfffe))            # -2\n",
+      "signed_32 signed bits load_16 instructions" },
     { "read_file",
       "Reads a whole file into new memory and gives it as a text, or as a binary if there are 0 bytes in "
       "it. If it can't, because there's no such file for example, it stops with an error that a rescue can "
@@ -1092,14 +1279,54 @@ const HelpDetail HELP_DETAILS[] = {
       "print(try do: read_file(\"/no/such/file\") rescue: 0)  # 0\n",
       "write_file string_split map_file file_size" },
     { "write_file",
-      "Writes bytes from memory into a file. If the file is there already, its old content is gone. For a "
-      "text, give the text and its string_length. It gives the number of bytes written, or a negative "
-      "error code. To add at the end of a file, use open with :append.",
-      "text = \"hello\\n\"\n"
-      "print(write_file(\"help_note.txt\", text, string_length(text)))  # 6\n"
-      "code = write_file(\"/no/such/folder/x\", text, 6)\n"
-      "if code < 0 do: print_string(error_text(code))  # No such file or directory\n",
-      "read_file open error_text" },
+      "Writes a text or a binary to a file. If the file is there already, its old content is gone. It gives "
+      "the number of bytes written, or a negative error code, that error_text explains.\n"
+      "With three arguments it takes any memory: an address and how many bytes. To add at the end of a "
+      "file, use append_file.",
+      "print(write_file(\"help_note.txt\", \"hello\\n\"))   # 6\n"
+      "code = write_file(\"/no/such/folder/x\", \"hi\")\n"
+      "if code < 0 do: print_string(error_text(code))  # No such file or directory\n"
+      "delete_file(\"help_note.txt\")\n",
+      "read_file append_file open error_text" },
+    { "append_file",
+      "Adds a text or a binary at the end of a file. What's in the file already stays. If there is no such "
+      "file, it makes one. It's what a log needs. It gives the number of bytes written, or a negative error "
+      "code.\n"
+      "With three arguments it takes an address and how many bytes.",
+      "append_file(\"help_log.txt\", \"one\\n\")\n"
+      "append_file(\"help_log.txt\", \"two\\n\")\n"
+      "write_string(read_file(\"help_log.txt\"))   # one, two\n"
+      "delete_file(\"help_log.txt\")\n",
+      "write_file open format_time" },
+    { "file_exists",
+      "1 if there is a file, a folder or a device with this name, or else 0. It doesn't say whether you may "
+      "read it: read_file or open will tell.",
+      "print(file_exists(\".\"))             # 1\n"
+      "print(file_exists(\"no_such_file\"))  # 0\n",
+      "file_size read_file list_folder" },
+    { "rename_file",
+      "Gives a file or folder another name, or moves it to another folder on the same disk. If there is a "
+      "file with the new name already, that one is gone. It gives 0, or a negative error code.\n"
+      "rename (without _file) is something else: it changes the name of a variable in a function.",
+      "write_file(\"help_old.txt\", \"hi\")\n"
+      "print(rename_file(\"help_old.txt\", \"help_new.txt\"))   # 0\n"
+      "print(file_exists(\"help_old.txt\"))  # 0\n"
+      "delete_file(\"help_new.txt\")\n",
+      "delete_file make_folder error_text" },
+    { "delete_file",
+      "Deletes a file, right away and for good: there is no trash can. It deletes a folder too, but only an "
+      "empty one. It gives 0, or a negative error code.",
+      "write_file(\"help_old.txt\", \"hi\")\n"
+      "print(delete_file(\"help_old.txt\"))  # 0\n"
+      "print_string(error_text(delete_file(\"help_old.txt\")))   # No such file or directory\n",
+      "rename_file make_folder error_text" },
+    { "make_folder",
+      "Makes a new folder. The folder around it has to be there. It gives 0, or a negative error code; "
+      "\"File exists\" is one of them.",
+      "print(make_folder(\"help_folder\"))   # 0\n"
+      "print_string(error_text(make_folder(\"help_folder\")))   # File exists\n"
+      "delete_file(\"help_folder\")\n",
+      "list_folder delete_file file_exists" },
     { "file_size",
       "How many bytes a file has, or a negative error code, for example if there's no such file. It's also "
       "a quick way to ask whether a file is there.",
@@ -1217,6 +1444,15 @@ const HelpDetail HELP_DETAILS[] = {
       "sleep(20)\n"
       "print(time_milliseconds() - start >= 20)  # 1\n",
       "time sleep" },
+    { "format_time",
+      "Makes a readable text of a moment. The moment is a number of seconds, as time() gives it, and the "
+      "text is in the time zone of your computer. A second argument says how the text looks: %Y is the "
+      "year, %m the month, %d the day, %H the hour, %M the minute, %S the second, %A the name of the day "
+      "and %B the name of the month. The manual of \"date\" has all of them.",
+      "# print_string(format_time(time()))\n"
+      "print(string_length(format_time(time())))   # 19\n"
+      "print_string(format_time(200000000, \"%Y\"))  # 1976\n",
+      "time sleep string_pad_left" },
     { "sleep",
       "Waits. The number is in milliseconds: sleep(1000) is one second. The program does nothing in that "
       "time and uses no processor. Ctrl+C stops it.",
@@ -1323,6 +1559,89 @@ const HelpDetail HELP_DETAILS[] = {
       "server = tcp_listen(\"127.0.0.1\", 0)\n"
       "print(tcp_close(server))            # 0\n",
       "tcp_connect tcp_accept close" },
+    { "http_get",
+      "Gets a web page or a file, with http:// or https://. With https it's encrypted, and the certificate "
+      "has to be right for this name. If the server sends it on to another address, it goes there.\n"
+      "It gives a map: \"status\" is a number (200 is fine, 404 is not found), \"headers\" a map with their "
+      "names in small letters, and \"body\" the content, as a text or a binary. A page that says 404 is still "
+      "an answer; if there is no answer at all, it's an error that try can catch.\n"
+      "https needs the OpenSSL library, which nearly every Linux has. In Termux: pkg install openssl.",
+      "# page = http_get(\"https://example.com/\")\n"
+      "# print(map_get(page, \"status\"))\n"
+      "# print_string(map_get(page, \"body\"))\n"
+      "try do\n"
+      "  http_get(\"http://127.0.0.1:1/\")\n"
+      "rescue problem\n"
+      "  print(string_starts(problem, \"http_get\"))   # 1\n"
+      "end\n",
+      "http_request json_to_value tls_connect map_get" },
+    { "http_request",
+      "Like http_get, with everything in your hands: the method (\"GET\", \"POST\", \"PUT\", \"DELETE\"), a map "
+      "with your own headers, and the body to send, as a text or a binary. nil is no headers, or no body. "
+      "It gives the same map as http_get, but doesn't follow the server to another address: then \"status\" "
+      "is 301 or 302, and \"location\" is in the headers.",
+      "# body = value_to_json(%{\"name\" => \"Ada\"})\n"
+      "# headers = %{\"Content-Type\" => \"application/json\"}\n"
+      "# answer = http_request(\"POST\", \"https://example.com/people\", headers, body)\n"
+      "# print(map_get(answer, \"status\"))\n"
+      "print(try do: http_request(\"GET\", \"http://127.0.0.1:1/\", nil, nil) rescue: 0)   # 0\n",
+      "http_get value_to_json" },
+    { "tls_connect",
+      "Connects like tcp_connect, but everything is encrypted, and it checks with a certificate that it's "
+      "really this host that answers. It gives a number for tcp_send, tcp_recv and tcp_close, as "
+      "tcp_connect does. If it doesn't work, that's an error with the reason.\n"
+      "Use it to speak any protocol over TLS yourself. For web pages, http_get does all of it.",
+      "# fd = tls_connect(\"example.com\", 443)\n"
+      "# tcp_send(fd, \"GET / HTTP/1.0\\r\\nHost: example.com\\r\\n\\r\\n\")\n"
+      "# print_string(tcp_recv(fd, 4096))\n"
+      "# tcp_close(fd)\n"
+      "print(try do: tls_connect(\"127.0.0.1\", 1) rescue: 0)   # 0\n",
+      "http_get tcp_send tcp_recv tls_accept" },
+    { "tls_accept",
+      "Waits for a connection to a server of yours, like tcp_accept, and encrypts it. It needs two files in "
+      "the format called PEM: the certificate (with those between it and the root, if there are any) and "
+      "its private key. It gives a number for tcp_recv, tcp_send and tcp_close.\n"
+      "A visitor who breaks off, or doesn't speak TLS, is an error for you to catch: put it in a try inside "
+      "the loop, so that the server goes on.",
+      "# server = tcp_listen(\"\", 443)\n"
+      "# while true do\n"
+      "#   try do\n"
+      "#     fd = tls_accept(server, \"certificate.pem\", \"key.pem\")\n"
+      "#     tcp_recv(fd, 4096)\n"
+      "#     tcp_send(fd, \"HTTP/1.0 200 OK\\r\\n\\r\\nhello\")\n"
+      "#     tcp_close(fd)\n"
+      "#   rescue problem\n"
+      "#     print_string(problem)\n"
+      "#   end\n"
+      "# end\n"
+      "print(try do: tls_accept(-1, \"no.pem\", \"no.pem\") rescue: -1)   # -1\n",
+      "tcp_listen tcp_accept tls_connect try" },
+    { "json_to_value",
+      "Reads a JSON text. An object becomes a map, an array a list, a string a text, and a number a word. A "
+      "number with a point or an e becomes a decimal. true is 1, and false and null are 0.\n"
+      "A mistake in the text is an error that says what's wrong and on which line. Everything it makes is "
+      "new: free_all gives it back.",
+      "person = json_to_value(\"{\\\"name\\\": \\\"Ada\\\", \\\"born\\\": [1815, 12, 10]}\")\n"
+      "print_string(map_get(person, \"name\"))   # Ada\n"
+      "[year | _] = map_get(person, \"born\")\n"
+      "print(year)                         # 1815\n"
+      "free_all(person)\n",
+      "value_to_json map_get http_get" },
+    { "value_to_json",
+      "Writes a list, a map, a text or a number as JSON, in one line. The keys of a map have to be texts. "
+      "Decimals are written with their point, and edit tells them from whole numbers by their size, as "
+      "print_value does.\n"
+      "1 is written as 1. Where the other side wants true, false or null, use json_true(), json_false() and "
+      "json_null().",
+      "print_string(value_to_json([1, \"two\", 2.5]))   # [1,\"two\",2.5]\n"
+      "print_string(value_to_json(%{\"ok\" => json_true()}))   # {\"ok\":true}\n",
+      "json_to_value json_true http_request" },
+    { "json_true json_false json_null",
+      "A word in edit can't say that it means true and not 1. These three give a value that value_to_json "
+      "writes as true, false or null. They are for writing JSON only: in an if, all three count as true, "
+      "because they are the addresses of texts.",
+      "print_string(value_to_json([json_true(), json_false(), json_null()]))   # [true,false,null]\n",
+      "value_to_json json_to_value" },
     { "source",
       "Gives the source of a function as a new text, as it is now: after an alter it's the new code, with "
       "the baked values in it. The layout is edit's own and comments aren't in it. It's only for your "
@@ -1510,5 +1829,47 @@ const HelpDetail HELP_DETAILS[] = {
       "end\n"
       "print(add_ten(5))                   # 15\n",
       "patch_hex inspect_binary bits" },
+    { "disassemble",
+      "Shows the machine code of another computer as instructions: the address, the bytes, and what they "
+      "do. The code is a binary, from read_file, <<...>> or bytes_at. Nothing of it is run. It gives the "
+      "number of instructions.\n"
+      "The processors: \"6502\" (Commodore 64, Apple II, NES), \"z80\" (ZX Spectrum, MSX, CP/M), \"gameboy\" and "
+      "\"avr\" (Arduino Uno) have 8 bits, \"8086\" (DOS, boot sectors) has 16, and \"80386\" (PCs), \"arm\" (the "
+      "Raspberry Pi 1, 2 and Zero) and \"thumb\" (ARM with short instructions) have 32.\n"
+      "The third argument is the address of the first byte in its own machine: 0x8000 for the kernel.img or "
+      "kernel7.img of a Raspberry Pi, 0x7c00 for a boot sector, 0x100 for a .com file of DOS. The places that jumps go to "
+      "are only right when that's right.\n"
+      "Bytes that are no instruction are shown as .byte, .half or .word. Data between the code can look "
+      "like instructions; edit only knows the constants that ARM code loads from behind itself. Numbers are "
+      "written 0x10 for every processor. For the code of edit itself, use inspect_asm.",
+      "code = <<0xa9, 5, 0x8d, 0x20, 0xd0, 0x60>>\n"
+      "disassemble(code, \"6502\", 0xc000)   # (0xc000: a9 05  lda #0x05, and 2 more lines)\n",
+      "instructions find_texts hex_dump inspect_asm" },
+    { "instructions",
+      "The same as disassemble, as a list for your program to work with. Each instruction is a map:\n"
+      "\"address\" is where it is in its own machine, \"length\" its bytes, and \"text\" what disassemble shows.\n"
+      "\"flow\" says what runs after it: \"next\", \"jump\", \"branch\" (jumps or goes on), \"call\", \"return\" or "
+      "\"stop\". It's \"constant\" for data that ARM code loads, and \"unknown\" for bytes that are no "
+      "instruction.\n"
+      "\"target\" is where a jump, branch or call goes, and \"data\" the address an instruction reads or "
+      "writes. They are only there when the code itself says it; ask with map_has.\n"
+      "free_all gives everything back.",
+      "code = <<0x20, 0x34, 0x12, 0x60>>\n"
+      "for i in instructions(code, \"6502\", 0x8000) do\n"
+      "  print_string(map_get(i, \"text\"))  # jsr 0x1234, rts\n"
+      "end\n",
+      "disassemble find_texts map_has for" },
+    { "find_texts",
+      "Looks for readable texts in a binary, as the command strings does: every run of 4 or more letters, "
+      "digits, signs and spaces. The second argument is another shortest length. It gives a map from the "
+      "position to the text; add the address of the first byte to know where it is in its own machine.\n"
+      "Names, messages and versions in a program are often the quickest way to see what it does, and which "
+      "code uses them.",
+      "rom = <<1, 2, \"PRESS START\", 0, 9, \"ok\", 0>>\n"
+      "for position, text in find_texts(rom) do\n"
+      "  print_string(\"#{position}: #{text}\")   # 2: PRESS START\n"
+      "end\n"
+      "print_value(find_texts(rom, 2))     # %{2 => \"PRESS START\", 15 => \"ok\"}\n",
+      "instructions disassemble string_find hex_dump" },
     { NULL, NULL, NULL, NULL },
 };

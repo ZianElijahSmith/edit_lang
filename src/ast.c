@@ -164,6 +164,7 @@ void expr_free(Expr *expr) {
             break;
         case EXPR_FOR:
             free(expr->as.for_expr.name);
+            free(expr->as.for_expr.value_name);
             expr_free(expr->as.for_expr.list);
             expr_free(expr->as.for_expr.body);
             break;
@@ -294,6 +295,7 @@ Expr *expr_clone(const Expr *expr) {
             break;
         case EXPR_FOR:
             copy->as.for_expr.name = copy_string(expr->as.for_expr.name);
+            if (expr->as.for_expr.value_name) copy->as.for_expr.value_name = copy_string(expr->as.for_expr.value_name);
             copy->as.for_expr.list = expr_clone(expr->as.for_expr.list);
             copy->as.for_expr.body = expr_clone(expr->as.for_expr.body);
             break;
@@ -544,6 +546,7 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
             break;
         case EXPR_FOR:
             copy->as.for_expr.name = copy_string(tmpl->as.for_expr.name);
+            if (tmpl->as.for_expr.value_name) copy->as.for_expr.value_name = copy_string(tmpl->as.for_expr.value_name);
             copy->as.for_expr.list = expr_instantiate_bakes(tmpl->as.for_expr.list, values, count, index);
             copy->as.for_expr.body = expr_instantiate_bakes(tmpl->as.for_expr.body, values, count, index);
             break;
@@ -677,6 +680,11 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
                 expr->as.for_expr.name = copy_string(new_name);
                 changes++;
             }
+            if (expr->as.for_expr.value_name && strcmp(expr->as.for_expr.value_name, old_name) == 0) {
+                free(expr->as.for_expr.value_name);
+                expr->as.for_expr.value_name = copy_string(new_name);
+                changes++;
+            }
             changes += expr_rename_var(expr->as.for_expr.list, old_name, new_name);
             changes += expr_rename_var(expr->as.for_expr.body, old_name, new_name);
             break;
@@ -733,6 +741,12 @@ static const struct { const char *name; char takes[2], gives; } NUMBER_CALLS[] =
     { "float_to_integer",  { 'f', 0 },   'w' },
     { "float_round",       { 'f', 'w' }, 'f' },
     { "float_sqrt",        { 'f', 0 },   'f' },
+    { "float_absolute",    { 'f', 0 },   'f' },
+    { "float_minimum",     { 'f', 'f' }, 'f' },
+    { "float_maximum",     { 'f', 'f' }, 'f' },
+    { "absolute",          { 'w', 0 },   'w' },
+    { "minimum",           { 'w', 'w' }, 'w' },
+    { "maximum",           { 'w', 'w' }, 'w' },
     { "string_to_float",   { 0, 0 },     'f' },
     { "integer_to_float",  { 'w', 0 },   'f' },
     { "integer_to_string", { 'w', 0 },   0 },
@@ -770,6 +784,12 @@ bool expr_is_whole(const Expr *expr) {
         case EXPR_CALL:   return number_kind(expr->as.call.callee, -1) == 'w';
         default:          return false;
     }
+}
+
+/* A word has no type. But the bits of an everyday decimal are, as a whole number, about 4 600 000 000 000 000 000. */
+bool looks_like_float(int64_t value) {
+    double size = float_of(value & INT64_MAX);
+    return size >= 1e-9 && size <= 1e15;
 }
 
 void float_to_text(double number, char *buffer, size_t size) {
@@ -870,6 +890,69 @@ static void collect_names(void *context, const Expr *expr) {
     OwnNames *names = context;
     if (expr->kind == EXPR_VAR) expr_list_push(&names->own, (Expr *)(uintptr_t)expr);
     else if (expr->kind == EXPR_BYTES) each_of(&expr->as.bytes.items, collect_names, context);
+    else if (expr->kind == EXPR_LIST || expr->kind == EXPR_BINARY) expr_each_child(expr, collect_names, context);
+}
+
+void pattern_visit_names(const Expr *pattern, void (*visit)(void *context, const char *name, bool is_rest), void *context) {
+    if (pattern->kind == EXPR_VAR) {
+        if (strcmp(pattern->as.var.name, "_") != 0) visit(context, pattern->as.var.name, false);
+    } else if (pattern->kind == EXPR_BYTES) {
+        for (size_t i = 0; i < pattern->as.bytes.items.count; i++) pattern_visit_names(pattern->as.bytes.items.items[i], visit, context);
+    } else if (pattern->kind == EXPR_LIST) {
+        for (size_t i = 0; i < pattern->as.collection.items.count; i++) pattern_visit_names(pattern->as.collection.items.items[i], visit, context);
+    } else if (pattern->kind == EXPR_BINARY) {   /* first | rest */
+        pattern_visit_names(pattern->as.binary.left, visit, context);
+        const char *rest = pattern->as.binary.right->as.var.name;
+        if (strcmp(rest, "_") != 0) visit(context, rest, true);
+    }
+}
+
+/* ---------- Names in modules ---------- */
+
+bool module_of(const char *full_name, char *module, size_t size) {
+    const char *dot = strrchr(full_name, '.');
+    if (!dot || (size_t)(dot - full_name) >= size) return false;
+    memcpy(module, full_name, (size_t)(dot - full_name));
+    module[dot - full_name] = '\0';
+    return true;
+}
+
+typedef struct { const char *module; NameExists exists; void *context; } Resolve;
+
+static void resolve_name(const Resolve *in, char **name, int arity, int line) {
+    char module[EDIT_MAX_NAME], full[EDIT_MAX_NAME * 2];
+    snprintf(module, sizeof(module), "%s", in->module);
+    do {
+        snprintf(full, sizeof(full), "%s.%s", module, *name);
+        if (strlen(full) >= EDIT_MAX_NAME || !in->exists(in->context, full, *name, arity, line)) continue;
+        free(*name);
+        *name = copy_string(full);
+        return;
+    } while (module_of(module, module, sizeof(module)));
+}
+
+static void resolve_in(void *context, const Expr *child) {
+    if (!child) return;
+    const Resolve *in = context;
+    Expr *expr = (Expr *)(uintptr_t)child;
+    if (expr->kind == EXPR_CALL) resolve_name(in, &expr->as.call.callee, (int)expr->as.call.args.count, expr->line);
+    else if (expr->kind == EXPR_ALTER || expr->kind == EXPR_CLAUSE_PREPEND) resolve_name(in, &expr->as.alter_expr.target_name, expr->as.alter_expr.param_count, expr->line);
+    else if (expr->kind == EXPR_ATTR) resolve_name(in, &expr->as.string_value, -1, expr->line);
+    else if (expr->kind == EXPR_ATTR_SET) resolve_name(in, &expr->as.attr_set.name, -1, expr->line);
+    expr_each_child(expr, resolve_in, context);
+}
+
+void expr_resolve_names(Expr *expr, const char *module, NameExists exists, void *context) {
+    resolve_in(&(Resolve){ module, exists, context }, expr);
+}
+
+void fndef_resolve_names(FnDef *fn, NameExists exists, void *context) {
+    char module[EDIT_MAX_NAME];
+    if (!module_of(fn->name, module, sizeof(module))) return;
+    for (size_t i = 0; i < fn->clause_count; i++) {
+        expr_resolve_names(fn->clauses[i].guard, module, exists, context);
+        expr_resolve_names(fn->clauses[i].body, module, exists, context);
+    }
 }
 
 static void outside_name(void *context, const char *name) {
@@ -925,6 +1008,13 @@ FnDef *fndef_from_func(const Expr *func, const char *file, const char *path) {
     return fn;
 }
 
+typedef struct { AssignVisitor visit; void *context; } VisitAssigned;
+static void visit_assigned(void *context, const char *name, bool is_rest) {
+    (void)is_rest;
+    const VisitAssigned *to = context;
+    to->visit(to->context, name);
+}
+
 void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
     if (!expr) return;
     switch (expr->kind) {
@@ -949,10 +1039,7 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             break;
         case EXPR_MATCH:
             expr_visit_assigns(expr->as.match.value, visit, context);
-            for (size_t i = 0; i < expr->as.match.pattern->as.bytes.items.count; i++) {
-                const Expr *item = expr->as.match.pattern->as.bytes.items.items[i];
-                if (item->kind == EXPR_VAR && strcmp(item->as.var.name, "_") != 0) visit(context, item->as.var.name);
-            }
+            pattern_visit_names(expr->as.match.pattern, visit_assigned, &(VisitAssigned){ visit, context });
             break;
         case EXPR_RETURN:   expr_visit_assigns(expr->as.return_expr.value, visit, context); break;
         case EXPR_IF:
@@ -967,6 +1054,7 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
         case EXPR_FOR:
             expr_visit_assigns(expr->as.for_expr.list, visit, context);
             if (strcmp(expr->as.for_expr.name, "_") != 0) visit(context, expr->as.for_expr.name);
+            if (expr->as.for_expr.value_name && strcmp(expr->as.for_expr.value_name, "_") != 0) visit(context, expr->as.for_expr.value_name);
             expr_visit_assigns(expr->as.for_expr.body, visit, context);
             break;
         case EXPR_WHILE:
@@ -1154,6 +1242,7 @@ const char *op_symbol(OpKind op) {
         case OP_FLOAT_LE:    return "<=.";
         case OP_FLOAT_GT:    return ">.";
         case OP_FLOAT_GE:    return ">=.";
+        case OP_REST:        return "|";
         default:         return "?";
     }
 }

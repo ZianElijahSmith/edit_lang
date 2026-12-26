@@ -1,0 +1,113 @@
+# 11: reading the code of other machines: 8, 16 and 32 bits.
+#
+#   ./edit_lang 11_other_machines.edit                          the examples below
+#   ./edit_lang 11_other_machines.edit FILE PROCESSOR [ADDRESS] a file of yours, for example:
+#   ./edit_lang 11_other_machines.edit kernel.img arm 0x8000
+#
+# edit itself makes 64-bit machine code, and runs only that. The code here is for other
+# processors, so to edit it's just bytes: nothing of it is run. disassemble shows it, and
+# instructions gives it as a list, so that a program can ask questions about it.
+# The processors: 6502, z80, gameboy, avr, 8086, 80386, arm and thumb.
+
+# ---------- Questions to ask about any code ----------
+
+# Every place in the code that a call goes to, with how often: these are its functions.
+def called_places(code, processor, address) do
+  places = %{}
+  all = instructions(code, processor, address)
+  for i in all do
+    if string_equal(map_get(i, "flow"), "call") and map_has(i, "target") do
+      place = map_get(i, "target")
+      map_set(places, place, map_get(places, place) + 1)
+    end
+  end
+  free_all(all)
+  places
+end
+
+def show_places(places) do
+  for place, times in places do
+    print_string("  #{hex_to_string(place)} is called #{times} times")
+  end
+end
+
+def report(code, processor, address) do
+  disassemble(code, processor, address)
+  print_string("functions:")
+  show_places(called_places(code, processor, address))
+  print_string("texts:")
+  for position, text in find_texts(code, 5) do
+    print_string("  #{hex_to_string(address + position)} #{text}")
+  end
+end
+
+# ---------- 32 bits: Raspberry Pi ----------
+
+# What the addresses of its chip belong to. Code that uses one of them talks to that part.
+# They start at 0x3f000000 on a Pi 2, and at 0x20000000 on a Pi 1 or Zero.
+def pi_part(address) do
+  start = address >>> 24
+  place = bits(address, 0, 24)
+  cond do
+    start != 0x3f and start != 0x20 -> 0
+    place >>> 12 == 0x003 -> "timer"
+    place >>> 8 == 0x00b2 -> "interrupts"
+    place >>> 8 == 0x00b8 -> "mailbox (asks the graphics chip)"
+    place >>> 12 == 0x100 -> "power and watchdog"
+    place >>> 12 == 0x200 -> "GPIO (the pins and the LED)"
+    place >>> 12 == 0x201 -> "serial port (UART0)"
+    place >>> 12 == 0x204 -> "SPI"
+    place >>> 12 == 0x205 -> "I2C (BSC0)"
+    place >>> 12 == 0x804 -> "I2C (BSC1)"
+    place >>> 12 == 0x300 -> "SD card"
+    true -> "something else on the chip"
+  end
+end
+
+# The numbers that ARM code loads from behind itself are often such addresses.
+def show_pi_parts(code, address) do
+  for i in instructions(code, "arm", address) do
+    if string_equal(map_get(i, "flow"), "constant") do
+      number = load_32(code + map_get(i, "address") - address)
+      part = pi_part(number)
+      if part do: print_string("  #{hex_to_string(number)}: #{part}")
+    end
+  end
+end
+
+if argument_count() >= 2 do
+  code = read_file(argument(0))
+  address = if argument(2) do: string_to_integer(argument(2)) else: 0
+  report(code, argument(1), address)
+  if string_equal(argument(1), "arm") do
+    print_string("parts of a Raspberry Pi 1, 2 or Zero:")
+    show_pi_parts(code, address)
+  end
+  exit(0)
+end
+
+# A whole program for a Raspberry Pi 2 Model B V1.1: as kernel7.img on an SD card, next to the
+# usual start files, it blinks the green LED, which is pin 47. A Pi starts such a file at 0x8000.
+kernel = <<0x34, 0x00, 0x9f, 0xe5,  0x01, 0x10, 0xa0, 0xe3,  0x81, 0x1a, 0xa0, 0xe1,
+           0x10, 0x10, 0x80, 0xe5,  0x01, 0x10, 0xa0, 0xe3,  0x81, 0x17, 0xa0, 0xe1,
+           0x20, 0x10, 0x80, 0xe5,  0x02, 0x00, 0x00, 0xeb,  0x2c, 0x10, 0x80, 0xe5,
+           0x00, 0x00, 0x00, 0xeb,  0xfa, 0xff, 0xff, 0xea,  0x3f, 0x28, 0xa0, 0xe3,
+           0x01, 0x20, 0x52, 0xe2,  0xfd, 0xff, 0xff, 0x1a,  0x1e, 0xff, 0x2f, 0xe1,
+           0x00, 0x00, 0x20, 0x3f>>
+print_string("Raspberry Pi 2, 32 bits:")
+report(kernel, "arm", 0x8000)
+print_string("parts:")
+show_pi_parts(kernel, 0x8000)
+
+# ---------- 16 bits: DOS ----------
+
+# A .com file starts at address 0x100. "int 0x21" asks DOS for something: number 9 in ah
+# prints the text at dx, up to a $.
+print_string("DOS, 16 bits:")
+report(<<0xba, 0x09, 0x01, 0xb4, 0x09, 0xcd, 0x21, 0xcd, 0x20, "Hello, world!$">>, "8086", 0x100)
+
+# ---------- 8 bits: Commodore 64 ----------
+
+# Address 0xd020 is the color of the screen's border: this runs through all of them, forever.
+print_string("Commodore 64, 8 bits:")
+report(<<0xee, 0x20, 0xd0, 0x4c, 0x00, 0xc0>>, "6502", 0xc000)

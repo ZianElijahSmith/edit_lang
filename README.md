@@ -28,6 +28,8 @@ That makes Edit_lang a good fit for:
 
 - **Reverse engineering and binary formats:** Open a firmware dump, an executable, or an unknown file format, map it into memory with `map_file`, and walk its structures at the prompt with `load_16`, `load_32`, `load_word`, `byte_swap` and `hex_dump`. Once you've worked out a structure, script it in a `.edit` file. [06_elf_header.edit](06_elf_header.edit) reads the ELF header and section table of `/bin/ls` this way and matches `readelf` field for field.
 
+- **Code of 8-bit, 16-bit and 32-bit machines:** Edit_lang itself is 64-bit raw machine code, and it can read the code of smaller machines: `disassemble(read_file("kernel7.img"), "arm", 0x8000)` shows the kernel of a Raspberry Pi 2 Model B V1.1 as instructions. It knows the 6502, Z80, Game Boy, AVR (Arduino Uno), 8086, 80386, 32-bit ARM and Thumb. `instructions` gives the same as a list of maps, so your own program can follow the jumps and calls, and `find_texts` finds the texts in a ROM. [11_other_machines.edit](11_other_machines.edit) does it for a Pi, DOS and a Commodore 64.
+
 - **Security research, CTFs and cracking:** The same raw reading works on a compiled program's own machine code. Find a function in the ELF symbol table, read its instructions byte by byte with `load_byte`, `load_32` and `load_word`, and pull constants straight out of them: an XOR key, a length check, the file offset of some hidden data. Then read the whole binary with `read_file`, change the bytes you want with `store_byte` / `store_32`, and write it back with `write_file`, for example rewriting a password check to always pass. The demo video does this to a small password-checking program: it recovers the password out of the bytes of the check (which `strings` can't show, because they're stored scrambled), then writes a copy that opens with any password. It's a quick way to work a capture-the-flag challenge, study a piece of malware, or see how well your own program hides a secret. Do this only on programs you wrote, or that you have permission to test.
 
 - **Hardware development from a Linux machine:** Linux exposes hardware as device files: serial adapters (`/dev/ttyUSB0`), SPI (`/dev/spidev*`), I2C (`/dev/i2c-*`), GPIO, and UIO devices. Edit_lang can `open` them, `read` and `write` them, send `ioctl` control requests, and `map_file` device memory, so you can poke a register, read it back, and try again instantly, the way machine-code monitors and Forth were used for hardware bring-up. Debug probes are reachable too, through OpenOCD's TCP port and Edit's `tcp_*` builtins.
@@ -40,6 +42,7 @@ Limits to know about:
 - Edit runs on Linux on x86-64 and ARM64. 
 On a Raspberry Pi or an Android phone it runs on the device itself.
 On a microcontroller, it's still the tool on your PC talking to the device.
+It doesn't run on a 32-bit computer like the Raspberry Pi 2 Model B V1.1: there, it reads the Pi's code on your PC.
 - `edit_lang` itself has no sandbox: code it runs can do anything you can. 
 To run code you don't trust or haven't checked, use the separate program `melbox` (also called `edit_sandbox`), which comes with Edit_lang.
 
@@ -51,7 +54,7 @@ Edit_lang never cleans up memory behind your back, and it never will. You see wh
 
 ## Build and run
 
-Needs `gcc` (or `clang`) and `make` on Linux x86-64 or ARM64, and no libraries besides the C library. The tests also need `bash`, and `python3` for the ones that type at a terminal (without it they are skipped). The binary is named `edit_lang` because Debian already ships a system `/usr/bin/edit` command.
+Needs `gcc` (or `clang`) and `make` on Linux x86-64 or ARM64, and no libraries besides the C library. `https` uses OpenSSL (`libssl`) if it's there when a program asks for it. The tests also need `bash`, and `python3` for the ones that type at a terminal (without it they are skipped). The binary is named `edit_lang` because Debian already ships a system `/usr/bin/edit` command.
 
 ```sh
 make                         # build ./edit_lang and sandbox/edit_sandbox
@@ -68,7 +71,7 @@ make install                 # build, run both test suites, and install if every
 To check Edit's own C code with AddressSanitizer, leave the signals to Edit and turn off the leak report: a program's texts are given back when it ends, so they would all count as leaks.
 
 ```sh
-clang -std=c11 -O1 -g -D_GNU_SOURCE -fsanitize=address,undefined -o edit_asan $(ls src/*.c | grep -v arm64.c) -ldl   # on ARM64: grep -v codegen.c
+clang -std=c11 -O1 -g -D_GNU_SOURCE -fsanitize=address,undefined -o edit_asan $(ls src/*.c | grep -v arm64.c) -ldl -lm   # on ARM64: grep -v codegen.c
 export ASAN_OPTIONS=detect_leaks=0:handle_segv=0:handle_abort=0:handle_sigfpe=0:handle_sigill=0:handle_sigbus=0:allow_user_segv_handler=1:use_sigaltstack=0
 EDIT_BIN=$PWD/edit_asan bash tests/run_tests.sh
 ```
@@ -135,6 +138,12 @@ end
 while i < 10 do ... end                  # break leaves it; continue starts the next round
 for x in list do ... end                 # once for each item
 for i in range(10) do: print(i)          # 0 to 9, like Python's range; also range(min, max, step)
+for key, value in map do ... end         # a map, or the position and item of a list
+x += 5                                   # x = x + 5; there's one for every operator
+[first | rest] = list                    # takes a list apart; also in case and def
+assert(add(2, 3) == 5)                   # an error that shows both sides when it's wrong
+defmodule Money do def total(x) do: x * 2 end   # outside: Money.total(5)
+page = http_get("https://example.com/")  # map_get(page, "body")
 double = func x -> x * 2 end             # a function as a value; lambda is the same word
 double.(21)                              # the dot calls it
 list_map([1, 2, 3], func x -> x + n end) # it can use the variables around it
@@ -161,21 +170,24 @@ address.(x, y)                           # call the machine code at an address: 
 
 | Category | Functions |
 |---|---|
-| Program | `argument(index)`, `argument_count()`, `exit(code)`, `load_file(path)`, `raise(text)` |
+| Program | `argument(index)`, `argument_count()`, `exit(code)`, `load_file(path)`, `raise(text)`, `assert(condition)` |
 | Memory | `allocate(bytes)`, `free(address)`, `bytes_at(address, length)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
-| Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `>>>` (shifts in zeros; `>>` keeps the sign) |
-| Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, address, length)`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
+| Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `signed_8`, `signed_16`, `>>>` (shifts in zeros; `>>` keeps the sign) |
+| Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, text)` or `(path, address, length)`, `append_file`, `file_exists`, `rename_file(path, new_path)`, `delete_file`, `make_folder`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
 | C libraries | `library_open(path)`, `library_function(library, name)` (or the whole line from C, for `double`), `library_close(library)`, `signed_32(value)` |
-| Lists | `range(max)`, `range(min, max)`, `range(min, max, step)`, `list_map(list, function)`, `list_filter(list, function)`, `list_reduce(list, start, function)`, `list_sort(list, function)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_remove(list, n)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
-| Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys` |
-| Time and chance | `time()`, `time_milliseconds()`, `sleep(milliseconds)`, `random(limit)` |
+| Lists | `range(max)`, `range(min, max)`, `range(min, max, step)`, `list_map(list, function)`, `list_filter(list, function)`, `list_reduce(list, start, function)`, `list_sort(list, function)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_insert(list, n, x)`, `list_remove(list, n)`, `list_slice(list, start, length)`, `list_concat(a, b)`, `list_reverse`, `list_equal(a, b)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
+| Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys`, `map_values`, `map_equal(a, b)` |
+| Time and chance | `time()`, `time_milliseconds()`, `format_time(seconds, "%H:%M")`, `sleep(milliseconds)`, `random(limit)` |
 | Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)` |
 | Input and output | `read_line()`, `print_value(x)` (texts, lists and maps too), `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline), `hex_dump(address, length)` |
-| Decimals | `print_float(x)`, `float_to_string(x)`, `float_to_string(x, digits)`, `string_to_float(text)`, `integer_to_float(x)`, `float_to_integer(x)`, `float_round(x)`, `float_round(x, digits)`, `float_sqrt(x)` |
-| Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `string_find`, `string_replace`, `string_split`, `string_upper`, `string_lower`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
+| Decimals | `print_float(x)`, `float_to_string(x)`, `float_to_string(x, digits)`, `string_to_float(text)`, `integer_to_float(x)`, `float_to_integer(x)`, `float_round(x)`, `float_round(x, digits)`, `float_sqrt(x)`, `float_absolute`, `float_minimum`, `float_maximum` |
+| Numbers | `absolute(x)`, `minimum(a, b)`, `maximum(a, b)` |
+| Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `string_find`, `string_replace`, `string_split`, `string_upper`, `string_lower`, `string_trim`, `string_pad(text, width)`, `string_pad_left`, `string_repeat(text, times)`, `string_starts(text, part)`, `string_ends`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
 | Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)` |
 | Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)` |
-| Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close` |
+| Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close`, `http_get(url)`, `http_request(method, url, headers, body)`, `tls_connect(host, port)`, `tls_accept(fd, certificate, key)` |
+| JSON | `json_to_value(text)`, `value_to_json(x)`, `json_true()`, `json_false()`, `json_null()` |
+| Code of other machines | `disassemble(binary, processor, address)`, `instructions(binary, processor, address)`, `find_texts(binary, shortest)` |
 
 `:f` names a function. If you have both `f/1` and `f/2`, say which one you mean: `revert(:f/2)`, `patch_hex(:f/2, ...)`, or `:revert f/2` at the prompt. A plain `:f` is then an error, so the wrong one never gets changed.
 
@@ -248,7 +260,7 @@ What each new builtin does:
 | `ioctl(fd, request, argument)` | Send a device a control request (for example, choosing the address of a chip on an I2C bus). |
 | `file_size(path)` | A file's size in bytes. |
 | `read_file(path)` | The whole file in new memory, with one extra `0` byte at the end so text works with `print_string`. `free` it when done. |
-| `write_file(path, address, length)` | Create or replace a file with `length` bytes from memory. |
+| `write_file(path, text)`, `write_file(path, address, length)` | Create or replace a file with a text or binary, or with `length` bytes from memory. |
 | `map_file(path, offset, length)` | Map a file or device into memory, shared: a store changes the file or device. Read-only if you can't write the file. `length` `0` means "to the end of the file". |
 | `unmap(address, length)` | Let go of a mapping. |
 | `error_text(code)` | What a negative result means, as new text. |
@@ -407,6 +419,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `08_memory_scan.edit` | Finds a text in another process's memory through `/proc/PID/maps` and `/proc/PID/mem` (`open`/`seek`/`read`), then reads it back (`./edit_lang 08_memory_scan.edit PID WORD`) |
 | `09_c_library.edit`, `09_c_library.c` | Calls functions written in C: numbers, texts, memory, a struct, and C calling back into Edit (build the C half first: `cc -shared -fPIC -O2 -o 09_c_library.so 09_c_library.c`) |
 | `10_decimals.edit` | Numbers with a point: an average, rounding, a sensor's 32-bit floats, and the C functions `pow` and `sin` |
+| `11_other_machines.edit` | Reads machine code of a Raspberry Pi 2 (32-bit), DOS (16-bit) and a Commodore 64 (8-bit), and finds the functions, texts and hardware in it; or a file of yours |
 
 ## Project layout
 
@@ -422,6 +435,10 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/library.c` | Lists, maps, and the builtins for text, time and other programs |
 | `src/functions.c` | `func` values, and C libraries |
 | `src/decimals.c` | The functions for decimals: showing, rounding, converting |
+| `src/json.c` | JSON to values, and back |
+| `src/web.c`, `src/web.h` | https: OpenSSL, opened when a program asks for it, and HTTP |
+| `src/disassemble.c`, `src/disassemble.h` | Reading code of other processors: `disassemble`, `instructions`, `find_texts` |
+| `src/disassemble_8bit.c`, `src/disassemble_x86.c`, `src/disassemble_arm.c` | 6502, Z80, Game Boy and AVR; 8086 and 80386; ARM and Thumb |
 | `src/main.c` | The command line |
 | `src/prompt.c`, `src/prompt.h` | The interactive prompt: its commands, and what it shows |
 | `src/line_editor.c` | Typing at the prompt: blocks, arrow keys, undo, search, pasted text |
