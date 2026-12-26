@@ -388,7 +388,9 @@ The program
   argument(n)                 the word after the file name (0 is the first) as
                               text, or 0 past the last one
   argument_count()            how many there are
-  exit(code)                  ends the program; 0 to 255
+  exit(code)                  ends the program; 0 to 255. A rescue doesn't stop it.
+                              At the prompt, a file or function that calls it
+                              ends, and the prompt goes on
   raise(text)                 stops with this error, or goes to the rescue around
                               it (section 10)
   load_file(path)             runs another file and shares its functions and
@@ -612,7 +614,9 @@ is the address of a text or binary that edit made, it shows that too:
   :quit                    leave (Ctrl+D too)
 
 The colon can be left out (functions, help print, quit), unless a variable has
-that name. quit() works too, unless you made a function with that name. A function can be written f, :f or f/2.
+that name. quit() works too, unless you made a function with that name.
+:load FILE has no arguments for the file; edit_lang -i FILE ARGUMENT... does, and
+opens the prompt after it. A function can be written f, :f or f/2.
 
 A block or a "(" that isn't finished goes on in the next line. Ctrl+C drops it,
 and stops a program that's running. If the program is inside a builtin, it stops

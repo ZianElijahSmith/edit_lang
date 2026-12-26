@@ -601,8 +601,8 @@ tests now
 - edit: 193 (2 new). melbox: 100. Not run on the phone yet.
 
 
-2026-12-26: for and range  [not committed yet]
-----------------------------------------------
+2026-12-26: for and range  [80e3689]
+------------------------------------
 
 new
 - for x in list do ... end goes through a list. break, return and try work in it.
@@ -619,3 +619,17 @@ not there
 tests now
 - edit: 200 (7 new); 197 on ARM64 under qemu, where three tests don't run. melbox: 100.
   prompt at a terminal: 41. AddressSanitizer finds nothing. Not run on the phone yet.
+
+
+2026-12-26: exit at the prompt  [not committed yet]
+---------------------------------------------------
+
+fixed
+- :load of a file that calls exit closed the prompt too, without a word, which looked like
+  a crash (example 08 does it when it gets no arguments). Now exit ends that program, says
+  so, and the prompt goes on with the file's functions. The same for a function that calls
+  exit, and for edit_lang -i FILE. exit(2) typed at the prompt still leaves.
+- :help load printed all of the help. It explains :load now, and so for the other commands.
+
+tests now
+- edit: 203 (3 new). melbox: 100. prompt at a terminal: 41. Not run on the phone yet.

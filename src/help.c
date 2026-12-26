@@ -64,7 +64,7 @@ static const HelpEntry ENTRIES[] = {
 
     { "program", "argument(n)",          NULL, "word n after the file name on the command line (0 is the first), or 0" },
     { "program", "argument_count()",     NULL, "how many words there are after the file name" },
-    { "program", "exit(code)",           NULL, "ends the program with this code, 0 to 255" },
+    { "program", "exit(code)",           NULL, "ends the program with this code, 0 to 255; at the prompt it only leaves edit when you type it there yourself" },
     { "program", "load_file(path)",      NULL, "runs another file here: its functions and @attributes stay" },
     { "program", "raise(text)",          NULL, "stops with this error, or goes to the rescue of the try around it" },
 
@@ -448,6 +448,36 @@ static void show_help_line(const char *line) {
     printf("%s\n", gap ? gap : "");
 }
 
+static const char *const COMMAND_LINES[] = {
+    "  :builtins        keywords, functions and variables, all in one list",
+    "  :functions       edit's own functions, and how to call them",
+    "  :variables       the names that are special: true, nil, main, ... and the reserved words",
+    "  :history         what you made: :history functions, or :history variables",
+    "  :source f        a function's source",
+    "  :asm f           its instructions; :hex f its bytes, :binary f its bits, :all f everything",
+    "  :history f       all versions of f; :revert f goes back to the one before",
+    "  :load FILE       runs a file here, like :load tools.edit; its functions stay",
+    "  :colors light    for a light window; or dark, or off (EDIT_COLORS=light is for always)",
+    "  :help NAME       one function or word, like :help print",
+    "  :quit            leaves (Ctrl+D too)",
+};
+#define COMMAND_LINE_COUNT (sizeof(COMMAND_LINES) / sizeof(COMMAND_LINES[0]))
+
+/* The lines above that have ":name" in them */
+bool help_show_command(const char *name) {
+    bool found = false;
+    size_t length = strlen(name);
+    for (size_t i = 0; i < COMMAND_LINE_COUNT; i++) {
+        for (const char *at = COMMAND_LINES[i]; (at = strchr(at, ':')); at++) {
+            if (strncmp(at + 1, name, length) != 0 || isalnum((unsigned char)at[1 + length])) continue;
+            show_help_line(COMMAND_LINES[i]);
+            found = true;
+            break;
+        }
+    }
+    return found;
+}
+
 void help_show(void) {
     static const char *const FIRST[] = {
         "  def add(x, y) do: x + y",
@@ -457,25 +487,13 @@ void help_show(void) {
         "  add(20, 3)",
         "  :revert add                    goes back",
     };
-    static const char *const COMMAND_LINES[] = {
-        "  :builtins        keywords, functions and variables, all in one list",
-        "  :functions       edit's own functions, and how to call them",
-        "  :variables       the names that are special: true, nil, main, ... and the reserved words",
-        "  :history         what you made: :history functions, or :history variables",
-        "  :source f        a function's source",
-        "  :asm f           its instructions; :hex f its bytes, :binary f its bits, :all f everything",
-        "  :history f       all versions of f; :revert f goes back to the one before",
-        "  :load FILE       runs a file here",
-        "  :colors light    for a light window; or dark, or off (EDIT_COLORS=light is for always)",
-        "  :help NAME       one function or word, like :help print",
-    };
     printf("Type code and it runs. For example, line by line:\n");
     for (size_t i = 0; i < sizeof(FIRST) / sizeof(FIRST[0]); i++) show_help_line(FIRST[i]);
     printf("\nCommands (functions, help add, quit, ... work without the colon too):\n");
-    for (size_t i = 0; i < sizeof(COMMAND_LINES) / sizeof(COMMAND_LINES[0]); i++) show_help_line(COMMAND_LINES[i]);
+    for (size_t i = 0; i + 1 < COMMAND_LINE_COUNT; i++) show_help_line(COMMAND_LINES[i]);   /* :quit comes last */
     printf("  %s:help%s TOPIC      ", color(COLOR_COMMAND), color_end());
     for (size_t i = 0; i < TOPIC_COUNT; i++) printf("%s%s", TOPICS[i].name, i + 1 < TOPIC_COUNT ? ", " : ", or all\n");
-    show_help_line("  :quit            leaves (Ctrl+D too)");
+    show_help_line(COMMAND_LINES[COMMAND_LINE_COUNT - 1]);
     printf("\n"
            "Keys\n"
            "  Enter            runs it, or starts a new line in a block that isn't finished (Alt+Enter always does)\n"

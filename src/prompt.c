@@ -238,6 +238,14 @@ static void show_replaced(Runtime *rt, const char *name, int arity, bool existed
     show_info("%s is now version %llu (:revert %s goes back)", who, (unsigned long long)cell->version, who);
 }
 
+bool show_exit(Runtime *rt) {
+    if (!rt->exited) return false;
+    rt->exited = false;
+    start_new_line();
+    show_info("(exit(%d) ended the program, but not the prompt. Its functions are still here, and :quit leaves)", rt->exit_code);
+    return true;
+}
+
 static void show_help(Runtime *rt, char *argument) {
     if (!*argument) { help_show(); return; }
     char *name = argument;
@@ -245,7 +253,10 @@ static void show_help(Runtime *rt, char *argument) {
     if (*name && !ispunct((unsigned char)*name)) name = plain_name(name);
     if (help_show_topic(rt, name)) return;
     Command command;
-    if (find_command(name, &command)) { help_show(); return; }
+    if (find_command(name, &command)) {
+        if (command == COMMAND_HELP || !help_show_command(command_name(command))) help_show();
+        return;
+    }
     char hint[256], message[400];
     hint_for_variable(rt, name, true, hint, sizeof(hint));
     snprintf(message, sizeof(message), "there's no help about %.80s%s", name, *hint ? hint : " (:help all lists everything)");
@@ -263,6 +274,7 @@ static void load(Runtime *rt, char *path) {
     for (int i = 0; i < rt->cell_count; i++) before += rt->cells[i]->ast != NULL;
     bool ok = rt_run_file(rt, full, false, NULL, error, sizeof(error));
     start_new_line();
+    if (!ok && show_exit(rt)) return;
     if (!ok) {
         fflush(stdout);
         char message[sizeof(full) + sizeof(error) + 2];
@@ -496,7 +508,9 @@ static void run_code(Runtime *rt, const char *source) {
     int64_t value = 0;
     bool ok = runs ? rt_run_program(rt, &program, &value, error, sizeof(error)) : rt_define_functions(rt, &program, error, sizeof(error));
     start_new_line();
-    if (!ok) {
+    if (!ok && show_exit(rt)) {
+        /* it has said everything */
+    } else if (!ok) {
         if (strncmp(error, "interrupted", 11) == 0 && isatty(STDIN_FILENO)) putchar('\n');   /* after the terminal's ^C */
         show_error(error);
     } else {
@@ -612,6 +626,7 @@ int run_prompt(Runtime *rt) {
     g_debug_rt = rt;
     bool interactive = isatty(STDIN_FILENO) != 0;
     bool editor = line_editor_works();
+    rt->at_prompt = true;
     rt_open_prompt(dying);
     signal(SIGTERM, stopped);
     signal(SIGHUP, stopped);

@@ -7,6 +7,7 @@
 #include "edit.h"
 
 int  run_prompt(Runtime *rt);
+bool show_exit(Runtime *rt);      /* if the program ended with exit, says so; false if it was an error */
 
 /* The commands: "functions", ... NULL after the last one. */
 const char *prompt_command(size_t index);
@@ -56,6 +57,7 @@ const char *history_at(size_t index);                           /* 0 is the olde
 /* ---------- help.c ---------- */
 
 void help_show(void);                                           /* :help */
+bool help_show_command(const char *name);                       /* :help load; false if there's no such command */
 void help_show_all(void);                                       /* every topic */
 void help_show_functions(void);                                 /* :functions, edit's own */
 void help_show_builtins(Runtime *rt);                           /* :builtins */

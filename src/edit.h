@@ -443,6 +443,9 @@ typedef struct {
     char      **arguments;     /* what follows the file name on the command line */
     int         argument_count;
     bool        loaded;        /* __loaded__: started as "edit_lang FILE", not as an interpreter */
+    bool        at_prompt;     /* a prompt is open, or comes after this file (-i): exit in a program goes back to it */
+    bool        exited;        /* the last run ended with exit(exit_code), and that's not an error */
+    int         exit_code;
     int64_t     debug_length;  /* __debug__length__: how many lines __debug__ keeps (default 16) */
     char       *debug_text;    /* __debug__: the last error, as an interned text, or NULL */
     const char *debug_input;   /* what was typed at the prompt and runs now, for __debug__; NULL in a program */

@@ -455,9 +455,12 @@ static void describe_error(Runtime *rt, int jumped, char *error, size_t error_si
     }
 }
 
+#define JUMPED_EXIT 3   /* 1 is a signal, 2 an error of a builtin */
+
 static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t *result_out, char *error, size_t error_size) {
     g_runtime_error[0] = '\0';
     g_crash_signal = 0;
+    rt->exited = false;
     /* an error jumps straight out of any load_file in progress: forget those files */
     TopCode *const top = rt->top;
     SourceFile *const source = rt->source;
@@ -484,7 +487,9 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
     g_in_native = 0;
     finish_stop();
     rt->source = source;
-    describe_error(rt, jumped, error, error_size);
+    rt->exited = jumped == JUMPED_EXIT;
+    if (rt->exited) snprintf(error, error_size, "exit(%d) ended the program", rt->exit_code);
+    else describe_error(rt, jumped, error, error_size);
     pop_top_code(rt, top);
     forget_tries();
     return false;
@@ -1591,13 +1596,19 @@ int64_t rt_builtin_argument(Runtime *rt, int64_t index) {
 
 int64_t rt_builtin_argument_count(Runtime *rt) { return rt->argument_count; }
 
-/* exit(code): ends the program. Linux keeps only the low 8 bits, so 256 would turn into 0, "it worked". */
+/* exit(code): ends the program. At the prompt, that's edit_lang itself only when exit was typed there: when a
+ * file or a function calls it, that program stops and the prompt goes on, past any rescue. Linux keeps only the low 8 bits, so 256 would turn into 0, "it worked". */
 int64_t rt_builtin_exit(Runtime *rt, int64_t code) {
     if (code < 0 || code > 255) {
         builtin_error(rt, __builtin_return_address(0), "exit(%lld): the code goes from 0 to 255", (long long)code);
         return 0;
     }
     fflush(NULL);
+    if (rt->at_prompt && (rt->source || cell_at_address(rt, (uintptr_t)__builtin_return_address(0)))) {
+        rt->exit_code = (int)code;
+        g_in_native = 0;
+        siglongjmp(g_edit_jump, JUMPED_EXIT);
+    }
     exit((int)code);
 }
 

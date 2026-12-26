@@ -17,6 +17,7 @@ static int run_file(Runtime *rt, const char *path, bool loaded) {
     char error[512];
     rt->loaded = loaded;
     bool ok = rt_run_file(rt, path, true, NULL, error, sizeof(error));
+    if (!ok && show_exit(rt)) return 0;   /* only before a prompt */
     if (!ok) fprintf(stderr, "edit: %s: %s\n", path, error);
     return ok ? 0 : 1;
 }
@@ -58,6 +59,7 @@ int main(int argc, char **argv) {
             status = 1;
         }
     } else if (strcmp(argv[1], "-i") == 0 && argc >= 3) {
+        rt.at_prompt = true;
         run_file(&rt, argv[2], false);
         status = run_prompt(&rt);
     } else if (strcmp(argv[1], "run") == 0 && argc >= 3) {

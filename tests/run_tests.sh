@@ -465,6 +465,20 @@ assert_eq "exit(code) stops there, output and all" $'a\nb 3 0 255' \
      "$("$BIN" -e 'exit(0)'; printf '%s ' $?; "$BIN" -e $'def f(x) do: exit(x)\nf(255)'; printf $?)")"
 assert_eq "an exit code that doesn't fit is an error" $'edit: exit(256): the code goes from 0 to 255, called from top level, line 2\nedit: exit(-1): the code goes from 0 to 255, called from top level, line 1' \
   "$(code $'x = 1\nexit(256)'; code 'exit(-1)')"
+printf 'def helper(x) do: x * 2\ndef stop(n) do: exit(n)\ndef main() do\n  write_string("use: ...")\n  try do: exit(2) rescue: print(99)\nend\n' > "$TMP/exits.edit"
+printf 'load_file("exits.edit")\nmain()\nprint(98)\n' > "$TMP/outer.edit"
+ENDED="ended the program, but not the prompt. Its functions are still here, and :quit leaves)"
+assert_eq "exit in a loaded file or a function ends that, and the prompt goes on" \
+"use: ...
+(exit(2) $ENDED
+=> 42
+(exit(0) $ENDED
+use: ...
+(exit(2) $ENDED
+=> 5
+ 0" "$(printf ':load "%s"\nhelper(21)\nstop(0)\n:load %s\n5\n' "$TMP/exits.edit" "$TMP/outer.edit" | "$BIN" 2>&1; printf " $?")"
+assert_eq "exit in a file before the prompt (-i), and in a program" $'use: ...\n(exit(2) '"$ENDED"$'\n=> 42\n 0\nuse: ... 2' \
+  "$(echo 'helper(21)' | "$BIN" -i "$TMP/exits.edit" 2>&1; echo " $?"; "$BIN" "$TMP/exits.edit" 2>&1; printf " $?")"
 assert_eq "exit at the prompt" $'=> 1\n 4' "$(printf '1\nexit(4)\n2\n' | "$BIN" 2>&1; printf " $?")"
 assert_eq "a function can't take a builtin's name" $'edit: line 2: exit is one of edit\'s own functions: give yours another name' \
   "$(code $'x = 1\ndef exit(a, b) do: a')"
@@ -824,6 +838,8 @@ assert_eq ":builtins has keywords, functions and variables" $'1\n1\n1' \
   "$(prompt ':builtins' | grep -c '^Keywords$'
      prompt ':builtins' | grep -c '^Functions$'
      prompt ':builtins' | grep -c 'Variables (__vars__)')"
+assert_eq ":help explains a command" $'1 1 2 1' \
+  "$(for c in load :colors history quit; do prompt ":help $c" | grep -c '^  :'; done | paste -sd' ')"
 assert_eq ":help knows the new names" "0 0 0" \
   "$(for n in __builtins__ __debug__ __debug__length__; do prompt ":help $n" | grep -c '^error'; done | paste -sd' ')"
 
