@@ -22,7 +22,7 @@ run() { "$BIN" run "$@" 2>&1; }
 MACHINE=${SANDBOX_MACHINE:-$(uname -m)}
 if [ "$MACHINE" = aarch64 ]; then
     declare -A NUMBER=([fork]=220 [execve]=221 [kill]=129 [ptrace]=117 [getuid]=174 [getppid]=173
-                       [rt_sigqueueinfo]=138 [setpriority]=140 [prlimit64]=261 [pidfd_open]=434 [socket]=198
+                       [rt_sigqueueinfo]=138 [setpriority]=140 [prlimit64]=261 [pidfd_open]=434 [socket]=198 [connect]=203
                        [utimensat]=88 [setxattr]=5 [fchmod]=52 [symlinkat]=36 [fchmodat]=53 [openat]=56 [shmget]=194)
     FORK=clone   # ARM64 has no fork: clone does it
     ANSWER='\x40\x05\x80\xd2\xc0\x03\x5f\xd6'   # mov x0, #42; ret
@@ -32,7 +32,7 @@ if [ "$MACHINE" = aarch64 ]; then
     SHELL_CODE='\x40\x02\x00\x10\x01\x00\x80\xd2\x02\x00\x80\xd2\xa8\x1b\x80\xd2\x01\x00\x00\xd4\x20\x02\x80\xd2\x01\x00\x80\xd2\x02\x00\x80\xd2\x03\x00\x80\xd2\x04\x00\x80\xd2\x88\x1b\x80\xd2\x01\x00\x00\xd4\x60\x0c\x80\x92\xe1\x00\x00\x10\x02\x00\x80\xd2\x08\x07\x80\xd2\x01\x00\x00\xd4\xc0\x03\x5f\xd6\x2f\x62\x69\x6e\x2f\x73\x68\x00\x2f\x65\x74\x63\x2f\x68\x6f\x73\x74\x6e\x61\x6d\x65\x00'
 else
     declare -A NUMBER=([fork]=57 [execve]=59 [kill]=62 [ptrace]=101 [getuid]=102 [getppid]=110
-                       [rt_sigqueueinfo]=129 [setpriority]=141 [prlimit64]=302 [pidfd_open]=434 [socket]=41
+                       [rt_sigqueueinfo]=129 [setpriority]=141 [prlimit64]=302 [pidfd_open]=434 [socket]=41 [connect]=42
                        [utimensat]=280 [setxattr]=188 [fchmod]=91 [symlinkat]=266 [fchmodat]=268 [openat]=257 [shmget]=29)
     FORK=fork
     ANSWER='\xb8\x2a\x00\x00\x00\xc3'   # mov eax, 42; ret
@@ -178,14 +178,27 @@ everyone=$(edit_file everyone 'print(system_call(@setpriority@, 2, system_call(@
 has "setpriority on every process of the user is refused" "change the priority of every process of user" "$(run "$everyone")"
 
 # --network means IPv4 and IPv6 only: a local socket could reach D-Bus, systemd or ssh-agent
-local_socket=$(edit_file local_socket 'print(system_call(@socket@, 1, 1, 0, 0, 0))')
+local_socket=$(edit_file local_socket 'print(system_call(@socket@, 1, 2, 0, 0, 0))')
 has "--network: a local (unix) socket is refused" "(--network allows IPv4 and IPv6 only: refused)" "$(run --network "$local_socket")"
+# Android looks up names through one local socket, so there a program may open one, but it can't connect to another
+local_socket=$(edit_file local_connect 's = system_call(@socket@, 1, 1, 0, 0, 0)
+for path in ["/dev/socket/logd", "/dev/socket/dnsproxyd2", "/tmp/dnsproxyd"] do
+  print(system_call(@connect@, s, <<1, 0, path::binary, 0>>, 3 + string_length(path), 0, 0))
+end')
+out=$(run --network "$local_socket")
+for path in /dev/socket/logd /dev/socket/dnsproxyd2 /tmp/dnsproxyd; do
+  has "--network: no connection to the local socket $path" "connect to local socket $path  (--network allows IPv4 and IPv6 only: refused)" "$out"
+done
 internet=$(edit_file internet 'print(system_call(@socket@, 2, 1, 0, 0, 0) >= 0)')
 has "--network: an IPv4 socket is allowed" $'\n1\n' "$(run --network "$internet")"
 if [ -r /etc/hosts ]; then
   settings=$(edit_file settings 'print(string_length(read_file("/etc/hosts")) > 0)')
   has "--network: the settings of the network can be read" $'\n1\n' "$(run --network "$settings")"
-  has "... and without --network they can't" "/etc/hosts  (outside what it may touch: refused)" "$(run "$settings")"
+  # On Android they're in /system, with the libraries: every program may read them.
+  case "$(readlink -f /etc/hosts)" in
+    /system/*) ;;
+    *) has "... and without --network they can't" "/etc/hosts  (outside what it may touch: refused)" "$(run "$settings")" ;;
+  esac
 fi
 web=$(edit_file web 'append_file("log.txt", "x")
 print(delete_file("log.txt"))

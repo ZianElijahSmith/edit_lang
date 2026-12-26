@@ -53,6 +53,7 @@ fi
 if [ "$tests" = yes ]; then
   command -v readelf >/dev/null 2>&1 || echo "(no readelf: one test will be skipped; pkg install binutils adds it)"
   command -v python3 >/dev/null 2>&1 || echo "(no python: melbox's device and --ask tests will be skipped; pkg install python adds them)"
+  command -v openssl >/dev/null 2>&1 || echo "(no openssl: the https test will be skipped; pkg install openssl openssl-tool adds it)"
 fi
 
 echo "== Building (make picks the ARM64 backend and builds melbox)"

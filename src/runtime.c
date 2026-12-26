@@ -12,6 +12,7 @@
 #include <netinet/in.h>
 #include <setjmp.h>
 #include <signal.h>
+#include <dlfcn.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,6 +32,32 @@
 static int android_memfd_create(const char *name, unsigned int flags) { return (int)syscall(__NR_memfd_create, name, flags); }
 #define memfd_create android_memfd_create
 #endif
+
+/* Android marks the memory it hands out: the highest byte of an address is 0xb4, which the processor ignores.
+ * In edit a word is just its 64 bits, so such an address would be a huge number below 0. This asks Android
+ * to stop that, for this program. (dlsym: Termux builds for an Android older than this function.) */
+void rt_plain_addresses(void) {
+#if defined(__ANDROID__) && defined(__aarch64__)
+    enum { SET_HEAP_TAGGING_LEVEL = -204, NO_TAGGING = 0 };   /* bionic's malloc.h */
+    int (*set_option)(int, int) = (int (*)(int, int))dlsym(RTLD_DEFAULT, "mallopt");
+    if (!set_option) return;
+    /* Android notes this in its log, or on the error output where a program can't reach the log, as in melbox:
+     * that isn't for the user, so there's no error output for a moment */
+    int errors = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 3);
+    if (errors >= 0) close(STDERR_FILENO);
+    set_option(SET_HEAP_TAGGING_LEVEL, NO_TAGGING);
+    if (errors >= 0) { dup2(errors, STDERR_FILENO); close(errors); }
+#endif
+}
+
+/* No program has memory below 4096 or above 48 bits. An Android that refused still marks its addresses. */
+bool rt_could_be_address(int64_t word) {
+    uint64_t address = (uint64_t)word;
+#if defined(__aarch64__)
+    if (address >> 56 == 0xb4) address &= 0x00ffffffffffffffULL;
+#endif
+    return address >= 4096 && address >> 48 == 0;
+}
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
@@ -883,7 +910,7 @@ CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, ch
     CodeCell *func = rt_func_cell((int64_t)(uintptr_t)name);   /* f = func ...: source(f), inspect_asm(f), ... */
     if (func) return func;
     if (!name) { snprintf(error, error_size, "unknown function :?"); return NULL; }
-    if ((uint64_t)(uintptr_t)name < 4096 || (uint64_t)(uintptr_t)name >> 48) {   /* no program has memory there */
+    if (!rt_could_be_address((int64_t)(uintptr_t)name)) {
         if (ambiguous_out) *ambiguous_out = true;
         snprintf(error, error_size, "this takes a function's name, like :f, and %lld is a number", (long long)(intptr_t)name);
         return NULL;
@@ -2086,7 +2113,7 @@ static CodeCell *look_up_cell(Runtime *rt, const char *name) {
  * in C, so there is no edit code to show. Say so and stop, as the inspect_* functions do,
  * instead of quietly answering "" or 0 as if the function had none. */
 static void need_not_builtin(Runtime *rt, const char *name) {
-    if (!name || (uint64_t)(uintptr_t)name < 4096 || (uint64_t)(uintptr_t)name >> 48) return;
+    if (!rt_could_be_address((int64_t)(uintptr_t)name)) return;
     if (!is_builtin_name(name)) return;
     char why[320];
     rt_resolve_cell(rt, name, NULL, why, sizeof(why));

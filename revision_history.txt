@@ -745,8 +745,8 @@ tests now
 - edit: 251 (13 new). melbox: 105. prompt at a terminal: 42. Not run on the phone yet.
 
 
-2026-12-26: everyday functions, modules, https, and code of other machines
---------------------------------------------------------------------------
+2026-12-26: everyday functions, modules, https, and code of other machines  [59a4096]
+-------------------------------------------------------------------------------------
 
 new in the language
 - [a, b] = x and [first | rest] = x take a list apart, also in case, def and func.
@@ -786,3 +786,18 @@ changed
 tests now
 - edit: 287 (36 new). melbox: 110. prompt at a terminal: 43. ARM64 only in an emulator so
   far, without https. Not run on the phone yet.
+
+
+2026-12-26: fixes for Android phones
+------------------------------------
+
+fixed
+- On an Android phone, source(:f), revert(:f), patch_byte(:f, ...) and everything else that
+  takes a function's name said "this takes a function's name, like :f, and -5476... is a
+  number". Android marks the addresses it hands out, which made them numbers below 0. edit
+  now asks Android for plain addresses. 51 tests failed on the phone because of it.
+- melbox --network: names like example.com work on Android now.
+
+tests now
+- edit: 288 (1 new), and 287 on the phone. melbox: 113 (3 new).
+  Three tests knew only how things are on other Linux systems.

@@ -35,6 +35,10 @@ fi
 assert_eq "strings are addresses" $'0\n1\n104' \
   "$(code $'a = "hello"\nb = "hel" <> "lo"\nprint(a == b)\nprint(string_equal(a, b))\nprint(load_byte(a))')"
 
+# Android marks the highest byte of the addresses it hands out, unless it's asked not to
+assert_eq "addresses are ordinary numbers above 0" "1 1 1" \
+  "$(code $'x = allocate(8)\nprint(x > 0)\nprint("a" <> "b" > 0)\nprint([1] >>> 48 == 0)' | paste -sd' ')"
+
 # 4: memory words compile inline
 assert_eq "memory" $'16\n65\n1' \
   "$(code $'cell = allocate(16)\nstore_word(cell, 7)\nstore_word(cell + 8, 9)\nprint(load_word(cell) + load_word(cell + 8))\nstore_byte(cell, 0x41)\nprint(load_byte(cell))\nfree(cell)\nprint(1)')"
@@ -685,8 +689,9 @@ assert_eq "__loaded__ is false in the interpreter: the prompt, -i, :load and -e"
 assert_eq "a function keeps its __file__ when it changes" "$(for i in 1 2 3 4; do echo "$SPECIAL/program.edit"; done)" \
   "$(printf 'rewrite(source(:where)); print_string(where())\nalter where() do 5; __file__ end\nprint_string(where())\nrevert(:where); print_string(where())\n' \
      | "$BIN" -i "$TMP/special/program.edit" 2>&1 | grep '^/.*program.edit$' | tail -n +2)"
-assert_eq "__pwd__ follows a change of folder" $'/usr\n/' \
-  "$(code "system_call($change_folder, \"/usr\", 0, 0, 0, 0); print_string(__pwd__); system_call($change_folder, \"/\", 0, 0, 0, 0); print_string(__pwd__)")"
+folder=/usr; [ -d "$folder" ] || folder=/system   # Android has no /usr
+assert_eq "__pwd__ follows a change of folder" "$folder"$'\n/' \
+  "$(code "system_call($change_folder, \"$folder\", 0, 0, 0, 0); print_string(__pwd__); system_call($change_folder, \"/\", 0, 0, 0, 0); print_string(__pwd__)")"
 assert_eq "the special names can't be used for something else" $'6\n1\n1' \
   "$(for c in '__file__ = 5' 'def f(__pwd__) do: 1' 'def __loaded__() do: 1' 'alter __file__(x) do x end' 'case 5 do __pwd__ -> 1 end' 'x = (__file__ = 2)'; do code "$c"; done | grep -c 'gets its value from edit'
      code '__pwd__()' | grep -c 'leave out the ( )'
@@ -1124,7 +1129,7 @@ assert_eq "a function that changes the list, or raises, does no harm" "refused 1
 assert_eq "functions of the C library" "5|-7|-7|<|0 2 3 4|[1, 2]|forty-two is 42" \
   "$(code $'c = library_open("")\nprint(library_function(c, "strlen").("hello"))\natoi = library_function(c, "atoi"); print(signed_32(atoi.("-7"))); print(signed_32(0xfffffff9))\nprint_string("" <> library_function(c, "strchr").("a<", string_byte("<", 0)))\nm = allocate(32)\nfor i in range(4) do: store_word(m + i * 8, (7 * i + 3) % 5)\nzero = 0\nlibrary_function(c, "qsort").(m, 4, 8, func a, b -> load_word(a) - load_word(b) + zero end)\n<<p::64-little, q::64-little, r::64-little, s::64-little>> = bytes_at(m, 32)\nprint_string("#{p} #{q} #{r} #{s}")\nprint_value(list_map([-1, 2], library_function(c, "abs")))\nlibrary_function(c, "printf").("%s is %d\\n", "forty-two", 42)' | paste -sd'|')"
 assert_eq "mistakes with C libraries" $'library_function: there\'s no "nope" in this library\nlibrary_function: this isn\'t an open library (library_open("libm.so.6") opens one)\nlibrary_function: this isn\'t an open library (library_open("libm.so.6") opens one)\n1' \
-  "$(for c in 'library_function(library_open(""), "nope")' 'library_function(5, "a")' 'c = library_open(""); library_close(c); library_function(c, "strlen")' 'library_open("libnope.so")'; do code "$c"; done | sed "s/^edit: //;s/, called from.*//;s/^library_open: libnope.so: .*/1/")"
+  "$(for c in 'library_function(library_open(""), "nope")' 'library_function(5, "a")' 'c = library_open(""); library_close(c); library_function(c, "strlen")' 'library_open("libnope.so")'; do code "$c"; done | sed "s/^edit: //;s/, called from.*//;s/^library_open: .*libnope.so.*/1/")"
 assert_eq "an error in C code, and one that leaves C code, get to the rescue" "segmentation fault stop 1" \
   "$(code $'c = library_open("")\ntry do\n  library_function(c, "strlen").(5)\nrescue e\n  write_string(string_slice(e, 0, 18) <> " ")\nend\nm = allocate(16)\ntry do\n  library_function(c, "qsort").(m, 2, 8, func a, b -> raise("stop") end)\nrescue e\n  print_string(string_slice(e, 0, 4) <> " 1")\nend')"
 

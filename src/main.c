@@ -24,6 +24,7 @@ static int run_file(Runtime *rt, const char *path, bool loaded) {
 }
 
 int main(int argc, char **argv) {
+    rt_plain_addresses();
     if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
         printf("edit_lang " EDIT_VERSION " (" EDIT_MACHINE_NAME ")\n");
         return 0;

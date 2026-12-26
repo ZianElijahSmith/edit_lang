@@ -601,6 +601,8 @@ typedef enum { HANDED_NONE = 0, HANDED_MEMORY, HANDED_TEXT, HANDED_BYTES, HANDED
 
 HandedKind rt_kind_of(int64_t word);
 bool       rt_is_text(int64_t word);                         /* a text, a literal or a <<...>> */
+void       rt_plain_addresses(void);                         /* the first thing main does; see runtime.c */
+bool       rt_could_be_address(int64_t word);                /* false: surely a number */
 int64_t    rt_hand_out(void *memory, HandedKind kind, size_t length);   /* length: of a <<...>> */
 int64_t    rt_hand_out_key(char *text, HandedKind kind, size_t length); /* belongs to a map: free refuses it */
 bool       rt_take_back(int64_t address);                    /* forgets it; free() is up to the caller */

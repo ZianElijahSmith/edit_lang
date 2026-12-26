@@ -190,6 +190,14 @@ What a script needs before it's a tool:
 - **nan.** x86-64's `ucomisd` sets the flags for "less" and "equal" with nan, so `<.` and `<=.` compare the other way around, and `==.` and `!=.` also look at the parity flag.
 - **C functions.** `library_function(m, "double pow(double x, double y)")` reads the line and makes a small stub that moves words to the registers of the C calling convention. One stub per function and line, never freed.
 
+## 2026-12-26: Android marks its addresses
+
+On my phone 51 tests failed that passed everywhere else, also on ARM64 in the emulator. Android puts `0xb4` in the highest byte of every address that `malloc` gives. The processor ignores that byte, but in Edit a word is its 64 bits: the address of `:f` was a huge number below 0, and `source(:f)` said that it isn't a name.
+
+- **No hidden tag bits, not even Android's:** `edit_lang` asks Android at its start to hand out plain addresses (`mallopt`, `rt_plain_addresses`). If an old Android refuses, the few places that ask "can this be an address?" know the mark.
+- **It can be tested without a phone:** the ARM64 build with a `malloc` that adds the mark fails the same tests as the phone did.
+- **melbox and names:** programs on Android don't ask a name server themselves, but the system, through the local socket `/dev/socket/dnsproxyd`. With `--network`, melbox lets a program connect to that one, and to no other local socket.
+
 ## Modules, https, and code of other machines
 
 - **A module is a name, not a thing.** `Money.total` is an ordinary function whose name has a point in it. The parser turns the short names inside a module into the full ones, so the engine, `alter` and `snapshot` needed nothing new. A call that could mean two things (your `Door.free` or the builtin) is an error, not a guess.

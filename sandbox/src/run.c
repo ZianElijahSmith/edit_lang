@@ -106,6 +106,7 @@ typedef struct {
     size_t               write_rule_count;
     pid_t                child;
     bool                 exec_used;
+    bool                 code_opened;       /* edit: until then, what happens is the system's doing, not the code's */
     bool                 listener_closed;   /* the child's own close of its listener copy */
     int                  scratch_fd;        /* the scratch folder as the child sees it (O_PATH) */
     bool                 watch_device_io;   /* it was given a device or /sys: log its reads and writes */
@@ -769,6 +770,24 @@ static const ProcessCall PROCESS_CALLS[] = {
     { "pidfd_open",         "get a handle on",                       0, -1, 0 },
 };
 
+/* Android looks up names like example.com for its programs: they ask through a local socket. With --network that
+ * one is allowed. The other is where its C library reports connections: refused, but that's the system's doing. */
+typedef enum { LOCAL_REFUSED, LOCAL_QUIET, LOCAL_NAMES } LocalSocket;
+static LocalSocket local_socket(pid_t pid, uint64_t address, uint64_t length) {
+#if defined(__ANDROID__)
+    struct sockaddr_un local;
+    memset(&local, 0, sizeof(local));
+    if (address == 0 || length < sizeof(sa_family_t) + 1 || length > sizeof(local)) return LOCAL_REFUSED;
+    if (!read_child(pid, address, &local, (size_t)length) || local.sun_family != AF_UNIX) return LOCAL_REFUSED;
+    if (local.sun_path[sizeof(local.sun_path) - 1] != '\0') return LOCAL_REFUSED;
+    if (strcmp(local.sun_path, "/dev/socket/dnsproxyd") == 0) return LOCAL_NAMES;
+    if (strcmp(local.sun_path, "/dev/socket/fwmarkd") == 0) return LOCAL_QUIET;
+#else
+    (void)pid; (void)address; (void)length;
+#endif
+    return LOCAL_REFUSED;
+}
+
 static const char *family_name(int family) {
     switch (family) {
         case AF_UNIX:    return "local (unix)";
@@ -1151,6 +1170,7 @@ static int decide(pid_t pid, long number, const __u64 *args) {
             return EFAULT;
         }
         bool clear = resolve_child_path(pid, directory, path, true, where, sizeof(where));
+        if (g_plan.mode == MODE_EDIT && strcmp(where, g_plan.code_path) == 0) g_plan.code_opened = true;
         int access = (int)(flags & O_ACCMODE);
         bool writes = !(flags & O_PATH) && (access != O_RDONLY || (flags & (O_CREAT | O_TRUNC)));
         bool allowed = clear && may_touch(where, writes);
@@ -1238,10 +1258,21 @@ static int decide(pid_t pid, long number, const __u64 *args) {
 
     if (strcmp(name, "socket") == 0) {
         int family = (int)args[0];
+        if (g_plan.mode == MODE_EDIT && !g_plan.code_opened) {   /* Android's log */
+            record(GROUP_SYSTEM_FILES, false, "open a socket: %s  (refused, quietly: the system's own start)", family_name(family));
+            return EACCES;
+        }
         if (!policy->network) {
             record(GROUP_NETWORK, true, "open a socket: %s  (no network: refused)", family_name(family));
             return EACCES;
         }
+#if defined(__ANDROID__)
+        /* for looking up names; connect lets it go nowhere else. Only this type: it can't send without connecting */
+        if (family == AF_UNIX && ((int)args[1] & ~(SOCK_CLOEXEC | SOCK_NONBLOCK)) == SOCK_STREAM) {
+            record(GROUP_NETWORK, false, "open a socket: %s, for looking up names", family_name(family));
+            return 0;
+        }
+#endif
         /* --network means the internet: a local socket could reach D-Bus, systemd or ssh-agent
          * (programs that act for you outside the sandbox), and the other families reach the kernel. */
         if (family != AF_INET && family != AF_INET6) {
@@ -1254,6 +1285,16 @@ static int decide(pid_t pid, long number, const __u64 *args) {
     if (strcmp(name, "connect") == 0 || strcmp(name, "bind") == 0 || strcmp(name, "sendto") == 0) {
         bool sends = strcmp(name, "sendto") == 0;
         if (sends && args[4] == 0) return 0;   /* sendto on a connected socket: nothing new */
+        if (policy->network && name[0] == 'c') {
+            LocalSocket local = local_socket(pid, args[1], args[2]);
+            if (local == LOCAL_QUIET) return EACCES;
+            if (local == LOCAL_NAMES) {
+                const char *what = "look up a name on the network, through Android";
+                int refusal = ask_first(what, what);
+                record(GROUP_NETWORK, refusal, "%s%s", what, answer_note(refusal));
+                return refusal;
+            }
+        }
         char address[200];
         int family = describe_address(pid, sends ? args[4] : args[1], sends ? args[5] : args[2], address, sizeof(address));
         const char *verb = name[0] == 'c' ? "connect to" : name[0] == 'b' ? "listen on" : "send to";

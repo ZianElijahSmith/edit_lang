@@ -572,7 +572,7 @@ int64_t rt_text_fits(int64_t value, int64_t text) {
     if (rt_is_text(value)) return same_value(value, text);
     /* a word edit knows nothing about can be the address of a text, from a C library for example. A small number or a decimal can't. */
     if (kind != HANDED_NONE && kind != HANDED_MEMORY) return 0;
-    if ((uint64_t)value < 65536 || (uint64_t)value >> 47) return 0;
+    if ((uint64_t)value < 65536 || !rt_could_be_address(value)) return 0;
     return rt_builtin_string_equal((const char *)(uintptr_t)value, (const char *)(uintptr_t)text);
 }
 
