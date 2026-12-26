@@ -41,6 +41,7 @@ typedef struct {
     size_t    (*command_length)(Runtime *rt, const char *text); /* the ":asm" of ":asm add"; 0 for code */
 } Question;
 
+size_t     screen_columns(void);                                /* 80 if there's no terminal */
 bool       line_editor_works(void);                             /* a terminal that can move its cursor? */
 LineResult line_editor_read(const Question *question, char **text);   /* the caller frees *text */
 void       line_editor_restore(void);                           /* gives the terminal back; fine in a signal handler */
@@ -56,6 +57,8 @@ const char *history_at(size_t index);                           /* 0 is the olde
 
 void help_show(void);                                           /* :help */
 void help_show_all(void);                                       /* every topic */
+void help_show_functions(void);                                 /* :functions, edit's own */
+void help_show_special_names(Runtime *rt);                      /* :variables */
 bool help_show_topic(Runtime *rt, const char *name);            /* :help NAME; false if there's no such thing */
 bool help_describe(const char *name, char *buffer, size_t size);   /* "print(x)  a number; ..." for a builtin */
 const char *help_topic(size_t index);                           /* NULL after the last one */

@@ -180,7 +180,7 @@ def leaving_an_unfinished_block(s):
     s.line("def f(x) do\r\x03", "")
     same(s.line("5"), "=> 5")
     s.line("half a line\x03", "")
-    same(s.line(":functions").split(":")[0], "(no functions of yours yet")
+    same(s.line(":history functions").split(":")[0], "(no functions of yours yet")
     s.press("\x04")
     same(s.ended(), 0)
 
@@ -204,8 +204,8 @@ def blocks(s):
 @session
 def numbers(s):
     """Only code is counted, not commands or empty lines."""
-    s.line("7"); s.line(""); s.line(":variables")
-    s.shows(["In [1]: 7", "Out[1]: 7", "In [2]:", "In [2]: :variables", "(no variables yet: x = 5 makes one)", "In [2]:"])
+    s.line("7"); s.line(""); s.line(":history variables")
+    s.shows(["In [1]: 7", "Out[1]: 7", "In [2]:", "In [2]: :history variables", "(no variables yet: x = 5 makes one)", "In [2]:"])
 
 
 @session
@@ -252,6 +252,8 @@ def tab(s):
     s.typed("\x15:h\t", ["In [3]: :h", "h        help     hex      history"])
     s.typed("\x15:source ga\t", ["In [3]: :source gather"])
     s.typed("\x15:he\t mem\t", ["In [3]: :he mem"])           # :he is several commands
+    s.typed("\x15__l\t\t", ["In [3]: __loaded__", "__loaded__  true in a program run with edit_lang FILE, false in the interpreter"])
+    s.typed("\x15:history v\t", ["In [3]: :history variables"])
     s.typed("\x15:help mem\t", ["In [3]: :help memory"])
     s.typed("\x15open(path, :ap\t", ["In [3]: open(path, :append"])
     s.typed("\x15inspect_asm(:ga\t", ["In [3]: inspect_asm(:gather"])
@@ -270,7 +272,7 @@ def tab_and_files():
         try:
             s.ready()
             s.typed(f":load {folder}/o\t", [f"In [1]: :load {folder}/one.edit"])
-            same(s.line("").endswith("(1 new function: :functions lists them)"), True)
+            same(s.line("").endswith("(1 new function: :history functions lists them)"), True)
             s.typed(f'read_file("{folder}/one\t\t', [f'In [1]: read_file("{folder}/one.', f"{folder}/one.edit  {folder}/one.txt"])
             s.typed(f'\x15"{folder}/in\td\t', [f'In [1]: "{folder}/inside/deeper/'])
             s.typed(f'\x15"{folder}/.\t', [f'In [1]: "{folder}/.hidden'])

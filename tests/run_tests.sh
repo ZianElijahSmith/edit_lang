@@ -144,7 +144,7 @@ assert_eq "guards, case, cond, once" $'600\n60\n99\nonce\n7' \
 
 # 17: the prompt
 assert_eq "prompt" $'sq(x) is defined\n=> 81\n  sq/1\nerror: unknown command :bin (did you mean :binary?)' \
-  "$(printf 'def sq(x) do\n  x * x\nend\nsq(9)\n:functions\n:bin sq\n:quit\n' | "$BIN" 2>&1 | sed 's/ *v1 .*//')"
+  "$(printf 'def sq(x) do\n  x * x\nend\nsq(9)\n:history functions\n:bin sq\n:quit\n' | "$BIN" 2>&1 | sed 's/ *v1 .*//')"
 
 # top-level variables keep their values between prompt inputs
 assert_eq "prompt keeps variables" $'=> 5\n=> 6\n=> 10\n=> 100\n=> 110' \
@@ -530,7 +530,7 @@ revert(:double)
 print(double(4))
 revert(:double)
 print(double(4))")"
-assert_eq ":load at the prompt" $'loading\nloaded lists.edit (4 new functions: :functions lists them)\n=> 10\nerror: /none.edit: No such file or directory' \
+assert_eq ":load at the prompt" $'loading\nloaded lists.edit (4 new functions: :history functions lists them)\n=> 10\nerror: /none.edit: No such file or directory' \
   "$(printf ':load %s\ndouble(5)\n:load /none.edit\n' "$TMP/main/lib/lists.edit" | "$BIN" 2>&1 | sed "s|$TMP/main/lib/||")"
 
 # the prompt reads long lines whole, and goes on while a ( is open
@@ -636,14 +636,49 @@ assert_eq "example 08 (memory scan: usage and exit code)" $'use: edit_lang 08_me
 assert_eq "example 07 (a tool with arguments)" $'00000000: 6263                                     bc\nusage: edit_lang 07_hex_tool.edit FILE [OFFSET [COUNT]]\n/none: No such file or directory\n9 is outside the file (4 bytes)\n0 2 1 1' \
   "$(printf abcd > "$TMP/abcd"; codes=; for words in "$TMP/abcd 1 2" "" "/none" "$TMP/abcd 9"; do "$BIN" 07_hex_tool.edit $words 2>&1; codes="$codes $?"; done; echo ${codes# })"
 
+# ---------- __file__, __loaded__ and __pwd__ ----------
+mkdir -p "$TMP/special/lib"
+SPECIAL=$(cd "$TMP/special" && pwd)
+PROGRAM=$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")
+[ "$MACHINE" = aarch64 ] && change_folder=49 || change_folder=80
+cat > "$TMP/special/program.edit" <<'END'
+def where() do: __file__
+load_file("lib/../lib/part.edit")
+print_string(__file__)
+print_string(where())
+print_string(from_part())
+print(string_equal(__file__, where()))
+print(__loaded__)
+print_string(__pwd__)
+END
+printf 'def from_part() do: __file__ <> " " <> integer_to_string(__loaded__)\n' > "$TMP/special/lib/part.edit"
+assert_eq "__file__, __loaded__ and __pwd__ in a program" \
+  "$SPECIAL/program.edit"$'\n'"$SPECIAL/program.edit"$'\n'"$SPECIAL/lib/part.edit 1"$'\n1\n1\n'"$SPECIAL/lib" \
+  "$(cd "$SPECIAL/lib" && "$PROGRAM" ./../program.edit 2>&1)"
+assert_eq "__loaded__ is false in the interpreter: the prompt, -i, :load and -e" $'=> 0\n=> 0\n=> 0|1|0 0' \
+  "$(printf '__loaded__\n__file__\n' | "$BIN" 2>&1
+     printf 'print(__loaded__)\n0\n' > "$TMP/special/loaded.edit"
+     printf '' | "$BIN" -i "$TMP/special/loaded.edit" 2>&1 | sed 's/^/=> /' | tr -d '\n'; echo -n '|'; "$BIN" run "$TMP/special/loaded.edit" | tr -d '\n'; echo -n '|'
+     echo ":load $TMP/special/loaded.edit" | "$BIN" 2>&1 | head -1 | tr '\n' ' '; "$BIN" -e 'print(__loaded__)')"
+assert_eq "a function keeps its __file__ when it changes" "$(for i in 1 2 3 4; do echo "$SPECIAL/program.edit"; done)" \
+  "$(printf 'rewrite(source(:where)); print_string(where())\nalter where() do 5; __file__ end\nprint_string(where())\nrevert(:where); print_string(where())\n' \
+     | "$BIN" -i "$TMP/special/program.edit" 2>&1 | grep '^/.*program.edit$' | tail -n +2)"
+assert_eq "__pwd__ follows a change of folder" $'/usr\n/' \
+  "$(code "system_call($change_folder, \"/usr\", 0, 0, 0, 0); print_string(__pwd__); system_call($change_folder, \"/\", 0, 0, 0, 0); print_string(__pwd__)")"
+assert_eq "the special names can't be used for something else" $'6\n1\n1' \
+  "$(for c in '__file__ = 5' 'def f(__pwd__) do: 1' 'def __loaded__() do: 1' 'alter __file__(x) do x end' 'case 5 do __pwd__ -> 1 end' 'x = (__file__ = 2)'; do code "$c"; done | grep -c 'gets its value from edit'
+     code '__pwd__()' | grep -c 'leave out the ( )'
+     code $'def f(x) do: x\nrename(:f, :x, :__file__)' | grep -c 'belongs to edit')"
+assert_eq "source keeps the names" $'def f() do\n  __file__ <> __pwd__\nend' "$(code $'def f() do: __file__ <> __pwd__\nprint_string(source(:f))' | sed '/^$/d;s/[()]*\(__file__ <> __pwd__\)[()]*/\1/')"
+
 # ---------- The prompt, as a person uses it ----------
 
 prompt() { printf '%s\n' "$@" | "$BIN" 2>&1; }
 ADD='def add(x, y) do: x + y'
 
-assert_eq "commands work without the colon, and with ()" "$(prompt "$ADD" ':functions' ':source add' ':help add' | sed 's/@ .*//')" \
-  "$(prompt "$ADD" 'functions' 'source add' 'help(add)' 'quit()' '99' | sed 's/@ .*//')"
-assert_eq "a command's name can be a variable" $'=> 3\n=> 4\n  functions = 3' "$(prompt 'functions = 3' 'functions + 1' ':variables')"
+assert_eq "commands work without the colon, and with ()" "$(prompt "$ADD" ':history functions' ':source add' ':help add' | sed 's/@ .*//')" \
+  "$(prompt "$ADD" 'history functions' 'source add' 'help(add)' 'quit()' '99' | sed 's/@ .*//')"
+assert_eq "a command's name can be a variable" $'=> 3\n=> 4\n  functions = 3' "$(prompt 'functions = 3' 'functions + 1' ':history variables')"
 assert_eq "source(:add) is still code" "=> 1" "$(prompt "$ADD" 'string_contains(source(:add), "x + y")' | tail -1)"
 assert_eq "all ways to name a function" "1" \
   "$(for name in add :add add/2 '"add"' 'add(1, 2)' 'add()'; do prompt "$ADD" ":source $name" | cksum; done | sort -u | grep -c .)"
@@ -676,7 +711,7 @@ assert_eq "a comma before do: or else: is an error that says so" \
   $'error: line 1:14: leave out the comma before \'do:\'\nerror: line 1:5: leave out the comma before \'do:\'\nerror: line 1:11: leave out the comma before \'else:\'\nerror: line 1:8: leave out the comma before \'do:\'\nerror: line 1:20: leave out the comma before \'do:\'' \
   "$(prompt 'def add(x, y), do: x' 'if 1, do: 5' 'if 1 do: 5, else: 6' 'while 1, do: 5' 'def f(x) when x > 1, do: 5')"
 assert_eq "a value that's a text shows the text" $'=> N  "a\\"b\\n"\nN\n(that\'s the address of "hi": print_string shows the text)\n=> N\n  name = N  "a\\"b\\n"\n  memory = N' \
-  "$(prompt 'name = "a\"b\n"' 'print("h" <> "i")' 'memory = allocate(8)' ':variables' | sed -E 's/[0-9]{6,}/N/')"
+  "$(prompt 'name = "a\"b\n"' 'print("h" <> "i")' 'memory = allocate(8)' ':history variables' | sed -E 's/[0-9]{6,}/N/')"
 assert_eq "freed text isn't read" "=> 0" "$(prompt 'a = "x" <> "y"; free(a)' 'a' | grep -v '=> [0-9]*[1-9][0-9]*$')"
 assert_eq "a new version says so" $'add(x, y) is defined\nadd is now version 2 (:revert add goes back)\nadd is now version 3 (:revert add goes back)\nadd(x) is defined\nadd/2 is now version 4 (:revert add/2 goes back)' \
   "$(prompt "$ADD" "$ADD" 'alter add(x, y) do x - y end' 'def add(x) do: x' "$ADD")"
@@ -698,9 +733,22 @@ for name in $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/built
 done
 assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
 
+own=$(prompt :functions | grep '^  ' | grep -oE '[a-z_0-9]+\(' | sort -u)
+missing=
+for name in $(cut -d' ' -f1 <<< "$builtins") $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u); do
+  grep -qx "$name(" <<< "$own" || missing="$missing $name"
+done
+assert_eq ":functions lists every builtin, and nothing of yours" "0" "$(prompt "$ADD" functions | grep -c ' add(')$missing"
+assert_eq ":variables shows the special names, not yours" $'  true        1\n  false       0\n  nil         0, for "nothing"\n1' \
+  "$(prompt 'mine = 5' ':variables' > "$TMP/special.txt"; sed -n '6,8p' "$TMP/special.txt"; grep -c 'def defmodule alter' "$TMP/special.txt"; grep -w mine "$TMP/special.txt")"
+assert_eq ":history lets you choose" $'(1)|(2)\nx = 5|@limit = 7\n2|functions/1' \
+  "$(prompt "$ADD" 'x = 5' '@limit = 7' ':history' | grep -oE '\([0-9]+\)$' | paste -sd'|'
+     prompt 'x = 5' '@limit = 7' 'history variables' | sed -n 's/^  //p' | paste -sd'|'
+     { prompt "$ADD" "$ADD" ':history add' | grep -c '^=== add/2'; prompt 'def functions(x) do: x' ':history :functions' | grep -oE 'functions/1'; } | paste -sd'|')"
+
 # every word of the language has a color and can be finished with Tab
 missing=
-for word in $(sed -n '/^static ExTokenKind ex_keyword/,/^}/p' src/syntax_elixir.c | grep -oE '"[a-z]+"' | tr -d '"'); do
+for word in $(sed -n '/^const char \*special_name/,/^}/p' src/ast.c | grep -oE '"[a-z_]+"' | tr -d '"') $(sed -n '/^static ExTokenKind ex_keyword/,/^}/p' src/syntax_elixir.c | grep -oE '"[a-z]+"' | tr -d '"'); do
   grep -q "{ \"$word\", COLOR_" src/colors.c || missing="$missing $word"
 done
 assert_eq "every word of the language has its color" "" "$missing"

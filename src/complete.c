@@ -142,6 +142,7 @@ void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices
         if (argument && start <= argument + 1 && strspn(command, "abcdefghijklmnopqrstuvwxyz_") == strlen(command)) {
             if (strcmp(command, "colors") == 0) { offer(&to, "dark"); offer(&to, "light"); offer(&to, "off"); }
             else offer_own_functions(rt, &to);
+            if (strcmp(command, "history") == 0) { offer(&to, "functions"); offer(&to, "variables"); }
             if (strcmp(command, "help") == 0 || strcmp(command, "h") == 0) {
                 help_each_name(offer, &to);
                 for (size_t i = 0; language_word(i); i++) offer(&to, language_word(i));
@@ -171,6 +172,6 @@ void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices
         const char *name = choices->items[0];
         const CodeCell *cell = rt_find_cell_by_name(rt, name);
         if (cell && cell->ast) describe_call(cell, choices->note, sizeof(choices->note));
-        else if (is_builtin_name(name)) help_describe(name, choices->note, sizeof(choices->note));
+        else if (is_builtin_name(name) || is_special_name(name)) help_describe(name, choices->note, sizeof(choices->note));
     }
 }

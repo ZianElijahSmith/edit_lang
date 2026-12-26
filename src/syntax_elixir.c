@@ -407,6 +407,15 @@ static void efail(ExParser *p, const char *msg) {
     snprintf(p->error, p->error_size, "line %d:%d: %s", t->line, t->column, msg);
     p->failed = true;
 }
+/* __file__ and the others get their value from edit. Fails, at the name, if this would give it another meaning. */
+static bool ename_is_free(ExParser *p) {
+    const ExToken *t = epeek(p);
+    if (t->kind != ETOKEN_IDENT || !is_special_name(t->text)) return true;
+    char message[160];
+    snprintf(message, sizeof(message), "%s gets its value from edit, so the name can't be used for something else", t->text);
+    efail(p, message);
+    return false;
+}
 /* "expected expression, but here is 'end'" */
 static void efail_expression(ExParser *p) {
     static const char *const NAMES[] = {
@@ -545,6 +554,7 @@ static Expr *eparse_pattern(ExParser *p) {
         return e;
     }
     if (t->kind == ETOKEN_IDENT) {
+        if (!ename_is_free(p)) return NULL;
         eadvance(p);
         Expr *e = expr_new(EXPR_VAR, t->line);
         e->as.var.name = copy_string(t->text);
@@ -832,6 +842,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
     if (t->kind == ETOKEN_ALTER) {
         eadvance(p);
         if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected function name after 'alter'"); return NULL; }
+        if (!ename_is_free(p)) return NULL;
         Expr *e = expr_new(EXPR_ALTER, t->line);
         e->as.alter_expr.target_name = copy_string(eadvance(p)->text);
         if (epeek(p)->kind == ETOKEN_LPAREN) {
@@ -865,6 +876,10 @@ static Expr *eparse_primary_inner(ExParser *p) {
         return inner;
     }
     if (t->kind == ETOKEN_IDENT) {
+        if (is_special_name(t->text) && epeek_at(p, 1)->kind == ETOKEN_LPAREN) {
+            efail(p, "this is a value, not a function: leave out the ( )");
+            return NULL;
+        }
         char *name = copy_string(eadvance(p)->text);
         if (epeek(p)->kind == ETOKEN_LPAREN) {
             Expr *call = expr_new(EXPR_CALL, t->line);
@@ -989,6 +1004,7 @@ static Expr *eparse_pipe(ExParser *p) {
 
 static Expr *eparse_expr_inner(ExParser *p) {
     if (epeek(p)->kind == ETOKEN_IDENT && epeek_at(p, 1)->kind == ETOKEN_ASSIGN) {
+        if (!ename_is_free(p)) return NULL;
         const ExToken *id = eadvance(p); eadvance(p);
         Expr *value = eparse_expr(p);
         if (p->failed) return NULL;
@@ -1028,6 +1044,7 @@ static Expr *eparse_expr(ExParser *p) {
 static bool eparse_def(ExParser *p, Program *out) {
     eadvance(p); /* consume def */
     if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected function name after 'def'"); return false; }
+    if (!ename_is_free(p)) return false;
     char *name = copy_string(eadvance(p)->text);
 
     FnClause clause;

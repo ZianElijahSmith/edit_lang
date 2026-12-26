@@ -211,6 +211,7 @@ typedef struct {
 typedef struct {
     char      *name;
     const char *file;      /* the file load_file read it from (an interned string); NULL for the program itself */
+    const char *path;      /* its __file__: where it was written down (interned); NULL if it was typed at the prompt */
     bool       is_cell;
     int        param_count;
     FnClause  *clauses;
@@ -239,6 +240,8 @@ extern const SyntaxFrontend SYNTAX_ELIXIR;
 /* ---------- Tree helpers (ast.c) ---------- */
 
 char   *copy_string(const char *source);
+const char *special_name(size_t index);      /* __file__, ...: names whose value edit gives; NULL after the last one */
+bool    is_special_name(const char *name);
 char   *copy_string_part(const char *source, size_t length);
 Expr   *expr_new(ExprKind kind, int line);
 void    expr_list_push(ExprList *list, Expr *item);
@@ -371,6 +374,7 @@ typedef struct TopCode {
 typedef struct SourceFile {
     const char        *path;
     const char        *shown;  /* its name in error messages; NULL for the program itself */
+    const char        *full;   /* from the root folder: the __file__ of its code */
     uint64_t           device, inode;
     struct SourceFile *outer;
 } SourceFile;
@@ -407,6 +411,7 @@ typedef struct {
 
     char      **arguments;     /* what follows the file name on the command line */
     int         argument_count;
+    bool        loaded;        /* __loaded__: started as "edit_lang FILE", not as an interpreter */
 } Runtime;
 
 /* For the prompt (prompt.c) */
@@ -435,6 +440,8 @@ AttrEntry *rt_get_or_create_attr(Runtime *rt, const char *name);
 void      rt_register_attr_site(Runtime *rt, AttrEntry *entry, uint8_t *writable_imm64);
 void      rt_forget_attr_sites(Runtime *rt, const uint8_t *writable_start, size_t length);
 int64_t   rt_intern_string(Runtime *rt, const char *source);
+int64_t   rt_special_value(Runtime *rt, const char *name, const char *path);   /* __file__ or __loaded__, in code from this path */
+int64_t   rt_current_folder(Runtime *rt);                                      /* __pwd__ */
 int64_t   rt_register_template(Runtime *rt, FnDef *tmpl);
 void      rt_push_history(CodeCell *cell, CodeVersion version);
 void      rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size_t size);

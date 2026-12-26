@@ -102,6 +102,20 @@ or _. An assignment gives its value. These words are taken:
   def defmodule do end if unless else cond case when while break return once
   alter unquote bake and or not true false nil
 
+These have a value that edit gives them, everywhere, also inside functions:
+
+  __file__      the path of the file the code is in, from the root folder on.
+                At the prompt it's nil (0)
+  __loaded__    true in a program run with "edit_lang FILE", also in the files it
+                loads. False in the interpreter: the prompt, :load, -i and -e
+  __pwd__       the folder edit_lang is running in
+
+    if __loaded__ do: main()            # main() runs in a program, and not when you
+                                        # open the file with "edit_lang -i FILE"
+    print_string(__pwd__ <> "/notes")   # join texts with <>: #{} makes a number
+
+A function keeps its __file__ when it's changed with alter, rewrite or revert.
+
 A variable belongs to the function it's in. Functions don't see the variables of
 the top-level code. Use a parameter or an @attribute.
 
@@ -411,12 +425,14 @@ is the address of a text that edit made, it shows the text too:
     In [1]: name = "Ada"
     Out[1]: 94705781874736  "Ada"
 
-  :functions               every function, with its version and size
-  :variables               every variable and @attribute
+  :functions               edit's own functions, and how to call them
+  :variables               the special names (__file__, nil, main, ...) and reserved words
+  :history functions       the functions you made, with their version and size
+  :history variables       your variables and @attributes
   :source f  :asm f        a function's source or instructions
   :hex f  :binary f        its bytes or bits
   :all f                   all four
-  :history f  :revert f    its versions; back to the one before
+  :history f  :revert f    the versions of f; back to the one before
   :load FILE               run a file
   :colors light            for a light window; or dark, or off
   :help                    how the prompt works

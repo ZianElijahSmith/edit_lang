@@ -148,6 +148,12 @@ static void screen_size(size_t *rows, size_t *columns) {
     if (size.ws_row >= 2) *rows = size.ws_row;
 }
 
+size_t screen_columns(void) {
+    size_t rows, columns;
+    screen_size(&rows, &columns);
+    return columns;
+}
+
 /* ---------- Letters ---------- */
 
 /* The letter at text[at]: its bytes (at least 1) and how many columns it takes. */

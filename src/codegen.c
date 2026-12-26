@@ -78,6 +78,7 @@ typedef struct {
     int        frame_bytes;
     bool       top_level;    /* top-level code: variables outside any def live in rt->variables */
     const char *file;        /* the loaded file this code is from, or NULL */
+    const char *path;        /* its __file__, or NULL */
 
     Scope     *scope;        /* the innermost while or once block */
 
@@ -563,6 +564,12 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         }
 
         case EXPR_VAR: {
+            if (is_special_name(expr->as.var.name)) {
+                const ExprList none = { 0 };
+                if (strcmp(expr->as.var.name, "__pwd__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_current_folder, "__pwd__", &none);
+                else x64_mov_reg_imm64(e, REG_RAX, (uint64_t)rt_special_value(e->rt, expr->as.var.name, e->path), expr->as.var.name);
+                break;
+            }
             int offset = find_local(e, expr->as.var.name);
             if (offset >= 0) {
                 x64_mov_reg_from_rbp(e, REG_RAX, offset);
@@ -984,6 +991,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (!tmpl) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
             tmpl->name = copy_string(expr->as.alter_expr.target_name);
             tmpl->file = e->file;
+            tmpl->path = e->path;
             tmpl->is_cell = true;
             tmpl->param_count = expr->as.alter_expr.param_count;
             tmpl->clause_count = 1;
@@ -1173,6 +1181,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
 
     const FnDef *fn = cell->ast;
     e.file = fn->file;
+    e.path = fn->path;
     if (fn->clause_count > 0 && fn->clauses[0].body) e.current_line = fn->clauses[0].body->line;
     size_t sub_index = 0;
     emit_prologue(&e, &sub_index);
@@ -1271,6 +1280,7 @@ bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *
     e.error_size = error_size;
     e.top_level = true;
     e.file = rt->source ? rt->source->shown : NULL;
+    e.path = rt->source ? rt->source->full : NULL;
     size_t variables_before = rt->variable_count;
 
     size_t sub_index = 0;

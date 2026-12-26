@@ -1072,6 +1072,42 @@ static size_t count_lines(const char *text) {
     return lines;
 }
 
+/* The path from the root folder, without "." and ".." parts. Links stay as they are. */
+static const char *full_path(Runtime *rt, const char *path) {
+    char folder[4096] = "";
+    if (path[0] != '/' && !getcwd(folder, sizeof(folder))) return (const char *)(uintptr_t)rt_intern_string(rt, path);
+    char *full = malloc(strlen(folder) + strlen(path) + 3);
+    if (!full) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    sprintf(full, "%s/%s/", folder, path);
+    size_t length = 0;
+    for (const char *part = full + 1; *part;) {   /* what's kept is never longer than what was read */
+        size_t size = strcspn(part, "/");
+        if (size == 2 && part[0] == '.' && part[1] == '.') { while (length > 0 && full[--length] != '/') { } }
+        else if (size > 0 && !(size == 1 && part[0] == '.')) {
+            full[length] = '/';
+            memmove(full + length + 1, part, size);
+            length += 1 + size;
+        }
+        part += size;
+        if (*part) part++;
+    }
+    full[length] = '\0';
+    const char *kept = (const char *)(uintptr_t)rt_intern_string(rt, length ? full : "/");
+    free(full);
+    return kept;
+}
+
+int64_t rt_special_value(Runtime *rt, const char *name, const char *path) {
+    if (strcmp(name, "__loaded__") == 0) return rt->loaded;
+    return path ? rt_intern_string(rt, path) : 0;
+}
+
+/* Asks each time: a program can go to another folder with a system call. */
+int64_t rt_current_folder(Runtime *rt) {
+    char folder[4096];
+    return getcwd(folder, sizeof(folder)) ? rt_intern_string(rt, folder) : 0;
+}
+
 /* Reads and parses a file, and fills in "source" (which file it is). The caller puts it on rt->source. */
 static bool read_source_file(Runtime *rt, const char *path, SourceFile *source, Program *program, char *error, size_t error_size) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
@@ -1112,6 +1148,7 @@ static bool read_source_file(Runtime *rt, const char *path, SourceFile *source, 
 
     source->path = (const char *)(uintptr_t)rt_intern_string(rt, path);
     source->shown = source->path;
+    source->full = full_path(rt, path);
     source->device = (uint64_t)information.st_dev;
     source->inode = (uint64_t)information.st_ino;
     source->outer = rt->source;
@@ -1126,7 +1163,10 @@ bool rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_v
     Program program;
     if (!read_source_file(rt, path, &source, &program, error, error_size)) return false;
     if (is_program) source.shown = NULL;   /* its errors start with the file's name anyway */
-    for (size_t i = 0; i < program.def_count; i++) program.defs[i]->file = source.shown;
+    for (size_t i = 0; i < program.def_count; i++) {
+        program.defs[i]->file = source.shown;
+        program.defs[i]->path = source.full;
+    }
     rt->source = &source;
     bool ok = rt_run_program(rt, &program, last_value, error, error_size);
     rt->source = source.outer;
@@ -1317,6 +1357,7 @@ int64_t rt_builtin_load_file(Runtime *rt, const char *path) {
         FnDef *fn = program.defs[i];
         program.defs[i] = NULL;
         fn->file = source.shown;
+        fn->path = source.full;
         ok = rt_define_and_compile(rt, fn, error, sizeof(error));
     }
     TopCode code = { .file = source.shown };
@@ -1768,6 +1809,8 @@ int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
         char name[EDIT_MAX_NAME];
         snprintf(name, sizeof(name), "%s", fn->name);
         int arity = fn->param_count;
+        const CodeCell *before = rt_find_cell(rt, name, arity);   /* new code in an old place: the same __file__ */
+        fn->path = before && before->ast ? before->ast->path : rt->source ? rt->source->full : NULL;
         if (!rt_define_and_compile(rt, fn, error, sizeof(error))) {
             complain("rewrite: %s", error);
             program_free(&program);
@@ -1784,6 +1827,10 @@ int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var,
     if (!fn_name || !old_var || !new_var) return 0;
     if (strlen(new_var) >= EDIT_MAX_NAME) {
         complain("rename: a name can be at most %d characters long", EDIT_MAX_NAME - 1);
+        return 0;
+    }
+    if (is_special_name(old_var) || is_special_name(new_var)) {
+        complain("rename: %s belongs to edit: it can't be renamed, and nothing else can get its name", is_special_name(old_var) ? old_var : new_var);
         return 0;
     }
     CodeCell *cell = need_cell(rt, fn_name, false);
@@ -1945,6 +1992,7 @@ int64_t rt_builtin_alter_apply(Runtime *rt, int64_t template_id, const int64_t *
         if (!next_fn) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
         next_fn->name = copy_string(tmpl->name);
         next_fn->file = tmpl->file;
+        next_fn->path = existing && existing->ast ? existing->ast->path : tmpl->path;
         next_fn->is_cell = true;
         next_fn->param_count = new_clause.param_count;
         next_fn->clause_count = 1;

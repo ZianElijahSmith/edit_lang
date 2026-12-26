@@ -117,7 +117,7 @@ static void list_functions(Runtime *rt) {
                cell->raw_patched ? " [raw-patched]" : "", color_end());
         count++;
     }
-    if (count == 0) show_info("(no functions of yours yet: def add(x, y) do: x + y makes one. :help all lists edit's own)");
+    if (count == 0) show_info("(no functions of yours yet: def add(x, y) do: x + y makes one. :functions lists edit's own)");
 }
 
 /* "a text\n", cut off when it's long. The bytes that aren't letters are written \xNN. */
@@ -208,12 +208,33 @@ static void load(Runtime *rt, char *path) {
         return;
     }
     for (int i = 0; i < rt->cell_count; i++) after += rt->cells[i]->ast != NULL;
-    if (after > before) show_info("loaded %s (%d new function%s: :functions lists them)", full, after - before, after - before == 1 ? "" : "s");
+    if (after > before) show_info("loaded %s (%d new function%s: :history functions lists them)", full, after - before, after - before == 1 ? "" : "s");
     else show_info("loaded %s", full);
+}
+
+/* ":history" alone: what there is to choose from */
+static void offer_histories(Runtime *rt) {
+    int functions = 0;
+    for (int i = 0; i < rt->cell_count; i++) functions += rt->cells[i]->ast != NULL;
+    size_t variables = rt->variable_count + (size_t)rt->attr_count;
+    const char *start = color(COLOR_COMMAND), *end = color_end();
+    printf("  %s:history%s functions   the functions you made (%d)\n", start, end, functions);
+    printf("  %s:history%s variables   your variables and @attributes (%zu)\n", start, end, variables);
+    printf("  %s:history%s NAME        all versions of one function\n", start, end);
+}
+
+/* A function of yours with one of these names: ":history :functions" */
+static bool run_history(Runtime *rt, const char *argument) {
+    if (!*argument) offer_histories(rt);
+    else if (strcmp(argument, "functions") == 0 || strcmp(argument, "function") == 0) list_functions(rt);
+    else if (strcmp(argument, "variables") == 0 || strcmp(argument, "variable") == 0) list_variables(rt);
+    else return false;
+    return true;
 }
 
 static void run_function_command(Runtime *rt, Command command, char *argument) {
     char error[512];
+    if (command == COMMAND_HISTORY && run_history(rt, argument)) return;
     if (!*argument) {
         size_t used = (size_t)snprintf(error, sizeof(error), "which function? For example :%s ", command_name(command));
         int count = 0;
@@ -221,7 +242,7 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
             const CodeCell *cell = rt->cells[i];
             if (!cell->ast) continue;
             if (count == 0) used += (size_t)snprintf(error + used, sizeof(error) - used, "%s", cell->name);
-            if (count == 1) used += (size_t)snprintf(error + used, sizeof(error) - used, " (:functions lists yours)");
+            if (count == 1) used += (size_t)snprintf(error + used, sizeof(error) - used, " (:history functions lists yours)");
             count++;
         }
         if (count == 0) snprintf(error + used, sizeof(error) - used, "add, after def add(x, y) do: x + y");
@@ -232,7 +253,7 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
     CodeCell *cell = rt_resolve_cell(rt, name, NULL, error, sizeof(error));
     if (!cell) {
         size_t used = strlen(error);
-        if (!strchr(error, '(')) snprintf(error + used, sizeof(error) - used, " (:functions lists yours)");
+        if (!strchr(error, '(')) snprintf(error + used, sizeof(error) - used, " (:history functions lists yours)");
         show_error(error);
         return;
     }
@@ -325,8 +346,8 @@ static CommandResult run_command(Runtime *rt, const char *input) {
         result = COMMAND_DONE;
         if (!line.known) unknown_command(rt, line.word);
         else switch (line.command) {
-            case COMMAND_FUNCTIONS: list_functions(rt); break;
-            case COMMAND_VARIABLES: list_variables(rt); break;
+            case COMMAND_FUNCTIONS: help_show_functions(); break;
+            case COMMAND_VARIABLES: help_show_special_names(rt); break;
             case COMMAND_HELP:      show_help(rt, line.argument); break;
             case COMMAND_LOAD:      load(rt, line.argument); break;
             case COMMAND_COLORS:    choose_colors(line.argument); break;

@@ -43,6 +43,9 @@ static const HelpEntry ENTRIES[] = {
     { "language", "while x < 10 do ... end",       "while break",     "break leaves it" },
     { "language", "return x",                      "return",          "leaves the function with x" },
     { "language", "address.(x, y)",                NULL,              "calls the machine code at an address" },
+    { "language", "__file__",                      "__file__",        "the path of the file this code is in; nil (0) at the prompt" },
+    { "language", "__loaded__",                    "__loaded__",      "true in a program run with edit_lang FILE, false in the interpreter" },
+    { "language", "__pwd__",                       "__pwd__",         "the folder edit_lang is running in" },
     { "language", "# text",                        "comment",         "a comment, up to the end of the line" },
 
     { "program", "argument(n)",            NULL, "word n after the file name on the command line (0 is the first), or 0" },
@@ -188,6 +191,79 @@ void help_show_all(void) {
     }
 }
 
+/* How to call each of edit's own functions, by topic, as many on a line as fit. */
+void help_show_functions(void) {
+    size_t columns = screen_columns() < 100 ? screen_columns() : 100;
+    for (size_t i = 0; i < TOPIC_COUNT; i++) {
+        size_t used = 0;
+        for (size_t j = 0; j < ENTRY_COUNT; j++) {
+            if (strcmp(ENTRIES[j].topic, TOPICS[i].name) != 0) continue;
+            char name[EDIT_MAX_NAME];
+            size_t length = strcspn(ENTRIES[j].usage, "("), size = strlen(ENTRIES[j].usage);
+            snprintf(name, sizeof(name), "%.*s", (int)length, ENTRIES[j].usage);
+            if (!is_builtin_name(name)) continue;   /* a word of the language */
+            if (used == 0) printf("%s%s%s\n", color(COLOR_INFO), TOPICS[i].title, color_end());
+            else if (used + 2 + size >= columns) { putchar('\n'); used = 0; }
+            fputs("  ", stdout);
+            show_code(stdout, ENTRIES[j].usage);
+            used += 2 + size;
+            for (const char *word = ENTRIES[j].words; word && *word; word += strspn(word, " ")) {   /* its other names */
+                size_t other = strcspn(word, " ");
+                if (other != length || memcmp(word, name, length) != 0) {
+                    if (used + 7 + other >= columns) { putchar('\n'); used = 0; }
+                    used += (size_t)printf("  %.*s(...)", (int)other, word);
+                }
+                word += other;
+            }
+        }
+        if (used > 0) putchar('\n');
+    }
+    printf("%s(:help NAME explains one. :history functions lists yours)%s\n", color(COLOR_INFO), color_end());
+}
+
+static void show_heading(const char *text) { printf("%s%s%s\n", color(COLOR_INFO), text, color_end()); }
+
+void help_show_special_names(Runtime *rt) {
+    static const struct { const char *name, *text; } NAMES[] = {
+        { "true",   "1" },
+        { "false",  "0" },
+        { "nil",    "0, for \"nothing\"" },
+        { "_",      "a parameter or pattern that fits everything and isn't kept" },
+        { "main()", "yours to define: runs by itself in a file that has only functions" },
+    };
+    static const struct { const char *names, *text; } ATOMS[] = {
+        { ":read :write :append :read_write", "for open" },
+        { ":start :current :end",             "for seek" },
+    };
+    const char *now = (const char *)(uintptr_t)rt_current_folder(rt);
+    show_heading("Special names");
+    printf("  %s__file__%s    the path of the file the code is in; nil at the prompt\n", color(COLOR_CONSTANT), color_end());
+    printf("  %s__loaded__%s  true in a program run with edit_lang FILE; false here, in the interpreter\n", color(COLOR_CONSTANT), color_end());
+    printf("  %s__pwd__%s     the folder edit_lang is running in", color(COLOR_CONSTANT), color_end());
+    if (now) printf(": %s\"%s\"%s", color(COLOR_STRING), now, color_end());
+    putchar('\n');
+    for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
+        fputs("  ", stdout);
+        show_code(stdout, NAMES[i].name);
+        printf("%*s  %s\n", 10 - (int)strlen(NAMES[i].name), "", NAMES[i].text);
+    }
+    show_heading("Names with a meaning for one function");
+    for (size_t i = 0; i < sizeof(ATOMS) / sizeof(ATOMS[0]); i++) {
+        fputs("  ", stdout);
+        show_code(stdout, ATOMS[i].names);
+        printf("%*s  %s\n", 33 - (int)strlen(ATOMS[i].names), "", ATOMS[i].text);
+    }
+    show_heading("Reserved words (they can't be names of yours)");
+    size_t columns = screen_columns() < 100 ? screen_columns() : 100, used = 0;
+    for (size_t i = 0; language_word(i); i++) {
+        const char *word = language_word(i);
+        if (used > 0 && used + 1 + strlen(word) >= columns) { putchar('\n'); used = 0; }
+        used += (size_t)printf(used == 0 ? "  " : " ") + strlen(word);
+        show_code(stdout, word);
+    }
+    printf("\n%s(:history variables lists yours)%s\n", color(COLOR_INFO), color_end());
+}
+
 /* One line of the text below: the code before the gap in it gets its colors, and a command its own. */
 static void show_help_line(const char *line) {
     const char *gap = strstr(line + strspn(line, " "), "  ");
@@ -212,11 +288,12 @@ void help_show(void) {
         "  :revert add                    goes back",
     };
     static const char *const COMMAND_LINES[] = {
-        "  :functions       the functions you made",
-        "  :variables       your variables and @attributes",
+        "  :functions       edit's own functions, and how to call them",
+        "  :variables       the names that are special: true, nil, main, ... and the reserved words",
+        "  :history         what you made: :history functions, or :history variables",
         "  :source f        a function's source",
         "  :asm f           its instructions; :hex f its bytes, :binary f its bits, :all f everything",
-        "  :history f       all its versions; :revert f goes back to the one before",
+        "  :history f       all versions of f; :revert f goes back to the one before",
         "  :load FILE       runs a file here",
         "  :colors light    for a light window; or dark, or off (EDIT_COLORS=light is for always)",
         "  :help NAME       one function or word, like :help print",
@@ -320,6 +397,7 @@ void hint_for_variable(Runtime *rt, const char *name, bool top_level, char *buff
 
     Closest closest = { .wanted = name };
     for (size_t i = 0; i < rt->variable_count && top_level; i++) closest_offer(&closest, rt->variables[i]->name);
+    for (size_t i = 0; special_name(i); i++) closest_offer(&closest, special_name(i));
     offer_functions(rt, &closest, false);
     if (closest.name[0]) snprintf(buffer, size, " (did you mean %s?)", closest.name);
 }

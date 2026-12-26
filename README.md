@@ -267,6 +267,23 @@ melbox: the code wants to write 5 bytes to /dev/ttyUSB0: 68 65 6c 6c 6f
 
 "Always" and "never" remember the kind of call and the device or file, so `a` on a write lets every later write to that device through. Answers can come from a pipe too (`printf 'y\nn\n' | melbox run --ask ...`); when they run out, the answer is no.
 
+## `__file__`, `__loaded__` and `__pwd__`
+
+```elixir
+def main() do
+  print_string("this is " <> __file__)
+  print_string("running in " <> __pwd__)
+end
+
+if __loaded__ do: main()
+```
+
+- `__file__` is the path of the file the code is in. In a file that `load_file` loads, it's that file. At the prompt it's `nil`.
+- `__loaded__` is true in a program run with `edit_lang prog.edit`, and false in the interpreter (the prompt, `:load`, `-i`, `-e`). So `edit_lang -i prog.edit` gives you the functions of the file above without running `main()`.
+- `__pwd__` is the folder `edit_lang` is running in.
+
+`__file__` and `__loaded__` are constants in the machine code. `__pwd__` asks the system each time, because a program can change its folder.
+
 ## The prompt
 
 `:help` shows how it works, `:help print` explains one function, and `:help text` lists a group of them.
@@ -292,6 +309,7 @@ It works like [Eli](https://github.com/ZianElijahSmith/Eli):
 - **Whole blocks.** Enter runs what's finished, and otherwise starts a new, indented line. `end` moves back to where its block started. The arrow keys go through all the lines. Alt+Enter always starts a new line.
 - **Tab** finishes names of functions, variables, `@attributes`, commands and files. On a finished name it shows how to call it.
 - **Earlier inputs** are kept between sessions, in `~/.local/share/edit_lang/history` (`EDIT_HISTORY=FILE` for another place, `EDIT_HISTORY=` for none). Type a few letters and press Up to see only what starts with them, or search with Ctrl+R. An input that starts with one space isn't kept.
+- **What there is:** `:functions` lists Edit's own functions, and `:variables` the special names and reserved words. `:history functions` and `:history variables` list yours, and `:history f` shows every version of `f`.
 - **A paste** is one input, and nothing of it runs before Enter. Ctrl+_ undoes a change, and Ctrl+Y puts back what Ctrl+K, Ctrl+U or Ctrl+W took out.
 
 With a pipe, or a terminal that can't move its cursor, the prompt is a plain `edit>` and results start with `=>`.

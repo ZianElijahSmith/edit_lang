@@ -4,6 +4,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+const char *special_name(size_t index) {
+    static const char *const NAMES[] = { "__file__", "__loaded__", "__pwd__" };
+    return index < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[index] : NULL;
+}
+
+bool is_special_name(const char *name) {
+    for (size_t i = 0; special_name(i); i++) if (strcmp(special_name(i), name) == 0) return true;
+    return false;
+}
+
 char *copy_string(const char *source) {
     size_t length = strlen(source);
     char *copy = malloc(length + 1);
@@ -602,6 +612,7 @@ FnDef *fndef_clone(const FnDef *fn) {
     if (!copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     copy->name = copy_string(fn->name);
     copy->file = fn->file;
+    copy->path = fn->path;
     copy->is_cell = fn->is_cell;
     copy->param_count = fn->param_count;
     copy->clause_count = fn->clause_count;

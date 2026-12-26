@@ -74,6 +74,7 @@ typedef struct {
     int        frame_bytes;
     bool       top_level;
     const char *file;        /* the loaded file this code is from, or NULL */
+    const char *path;        /* its __file__, or NULL */
 
     Scope     *scope;        /* the innermost while or once block */
 
@@ -619,6 +620,12 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
 
         case EXPR_VAR: {
+            if (is_special_name(expr->as.var.name)) {
+                const ExprList none = { 0 };
+                if (strcmp(expr->as.var.name, "__pwd__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_current_folder, "__pwd__", &none);
+                else load_constant(e, ARM64_X0, (uint64_t)rt_special_value(e->rt, expr->as.var.name, e->path), expr->as.var.name);
+                break;
+            }
             int offset = find_local(e, expr->as.var.name);
             if (offset >= 0) { load_slot(e, ARM64_X0, offset); break; }
             TopVariable *variable = e->top_level ? rt_find_variable(e->rt, expr->as.var.name) : NULL;
@@ -941,6 +948,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (!template_function) out_of_memory();
             template_function->name = copy_string(expr->as.alter_expr.target_name);
             template_function->file = e->file;
+            template_function->path = e->path;
             template_function->is_cell = true;
             template_function->param_count = expr->as.alter_expr.param_count;
             template_function->clause_count = 1;
@@ -1144,6 +1152,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
 
     const FnDef *function = cell->ast;
     e.file = function->file;
+    e.path = function->path;
     if (function->clause_count > 0 && function->clauses[0].body) e.current_line = function->clauses[0].body->line;
     size_t frame_index = emit_prologue(&e);
 
@@ -1233,6 +1242,7 @@ bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *
     e.error_size = error_size;
     e.top_level = true;
     e.file = rt->source ? rt->source->shown : NULL;
+    e.path = rt->source ? rt->source->full : NULL;
     size_t variables_before = rt->variable_count;
 
     size_t frame_index = emit_prologue(&e);

@@ -56,6 +56,7 @@ static const struct { const char *word; Color color; } WORDS[] = {
     { "return", COLOR_MACRO },  { "do", COLOR_KEYWORD },      { "end", COLOR_KEYWORD },  { "else", COLOR_KEYWORD },
     { "when", COLOR_KEYWORD },  { "and", COLOR_KEYWORD },     { "or", COLOR_KEYWORD },   { "not", COLOR_KEYWORD },
     { "true", COLOR_CONSTANT }, { "false", COLOR_CONSTANT },  { "nil", COLOR_CONSTANT },
+    { "__file__", COLOR_CONSTANT }, { "__loaded__", COLOR_CONSTANT }, { "__pwd__", COLOR_CONSTANT },
 };
 #define WORD_COUNT (sizeof(WORDS) / sizeof(WORDS[0]))
 

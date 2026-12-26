@@ -401,8 +401,8 @@ one new file
 - README lists it; a test checks its usage message and exit code.
 
 
-2026-12-25: a prompt like Eli's, with colors  [not committed yet]
------------------------------------------------------------------
+2026-12-25: a prompt like Eli's, with colors  [8e2ab20]
+-------------------------------------------------------
 
 new at the prompt
 - Colors while typing, and in :source, :asm, :history, :help, results and errors. Eli's dark
@@ -432,3 +432,36 @@ tests now
 - edit: 125 (2 new); tests/prompt.py has 33 tests (12 new), and takes part of a test's name
   to run only that one. Also with clang -O3, on ARM64 under qemu, and under
   AddressSanitizer/UBSan with 14,000 bursts of random keys. melbox: 100. Not run on the phone yet.
+
+
+2026-12-25: :functions, :variables and :history  [not committed yet]
+--------------------------------------------------------------------
+
+changed at the prompt
+- :functions shows edit's own functions, by topic, and how to call them.
+- :variables shows the special names (true, false, nil, _, main, and :read, :start, ... for
+  open and seek) and the reserved words.
+- What you made is in :history functions and :history variables. :history alone shows the
+  choices, and :history f still shows every version of f.
+- Tab knows the new choices.
+
+tests now
+- edit: 128 (3 new): one checks that :functions leaves out none of the builtins. melbox: 100.
+  Not run on the phone yet.
+
+
+2026-12-25: __file__, __loaded__ and __pwd__  [not committed yet]
+-----------------------------------------------------------------
+
+new in the language: names whose value edit gives
+- __file__: the path of the file the code is in; nil at the prompt. A function keeps it
+  through alter, rewrite and revert.
+- __loaded__: true in a program run with "edit_lang FILE", false in the interpreter (the
+  prompt, :load, -i, -e).
+- __pwd__: the folder edit_lang is running in, also after a program changed it.
+- They work inside functions too. Using one of the names for a variable, a parameter or a
+  function is an error that says so.
+- :variables, :help, Tab, the colors and "did you mean" know them.
+
+tests now
+- edit: 134 (6 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
