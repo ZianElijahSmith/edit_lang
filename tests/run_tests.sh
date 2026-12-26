@@ -98,7 +98,7 @@ cat > "$TMP/many.edit" << 'EOF'
 def next(n) do: n + 1
 def spin(0, total) do: total
 def spin(n, total) do
-  alter next(n) do n + unquote(n) end
+  alter next(n) do n + bake(n) end
   spin(n - 1, total + next(1))
 end
 print(spin(100000, 0))
@@ -755,7 +755,7 @@ while read -r name count; do
   got=$(grep -E "^ *$name\(" "$TMP/help.txt" | sed -E "s/^ *$name\(([^)]*)\).*/\1/" | awk -F, '{ print ($0 == "" ? 0 : NF) }' | sort -u | paste -sd'|')
   [[ "|$got|" == *"|$count|"* ]] || missing="$missing $name:$got"
 done <<< "$(grep -v "^peek " <<< "$builtins")"   # peek(...) is read_byte
-for name in $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u) def alter once while case cond if unquote; do
+for name in $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u) def alter once while case cond if bake; do
   prompt ":help $name" | grep -q "^error" && missing="$missing $name"
 done
 assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
@@ -822,8 +822,10 @@ assert_eq "<< and >> are still shifts, also inside a binary's parentheses" "16 4
 assert_eq "source shows a binary the way it reads back" $'def f(b) do\n  <<string_length(b)::16, b::binary, 7::12, (1 + 2)::4, 5::32-little, "x">>\nend\n0 2 0 0 0 115 5 0 0 0 120' \
   "$(code $'def f(b) do: <<string_length(b)::16, b::binary, 7::12-big, 1 + 2::4, 5::32-little, "x">>\nwrite_string(source(:f))'
      bytes $'def f(b) do: <<string_length(b)::16, b::binary, 7::12-big, 1 + 2::4, 5::32-little, "x">>\nrewrite(source(:f))\nhex(f(<<0, 0>>))')"
-assert_eq "a binary in alter, with unquote" "9 97 98" \
-  "$(bytes $'def f() do: 1\nn = 9\nalter f() do <<unquote(n), unquote("ab")::binary>> end\nhex(f())')"
+assert_eq "unquote is bake here, and a free name" $'edit: alter f/1 failed: line 3: edit calls it bake, not unquote: alter price(x) do x + bake(fee) end\n6\nedit: line 1: bake(...) only works inside an alter' \
+  "$(code $'def f(x) do: x\nn = 1\nalter f(x) do x + unquote(n) end'; code $'def unquote(x) do: x + 1\nprint(unquote(5))'; code 'bake(1)')"
+assert_eq "a binary in alter, with bake" "9 97 98" \
+  "$(bytes $'def f() do: 1\nn = 9\nalter f() do <<bake(n), bake("ab")::binary>> end\nhex(f())')"
 assert_eq "mistakes in a binary say what's wrong" \
 "edit: line 1:7: a binary holds whole bytes, and these sizes leave 3 bits over (add 0::5 to fill the last byte)
 edit: line 1:12: this text would start in the middle of a byte: the sizes before it leave 4 bits over
@@ -890,7 +892,7 @@ assert_eq "uncaught, raise says where, and __debug__ has a caught one too" $'edi
   "$(code $'def pay() do: raise("no money")\npay()'; echo "exit $("$BIN" -e 'raise("x")' > /dev/null 2>&1; echo $?)"
      code $'try do: raise("a") rescue: 0\nprint_string(string_slice(__debug__, 0, 13))')"
 assert_eq "source, alter and rename know try, lists and maps" $'def f(x) do\n  try do\n    [x, %{"a" => (x + 1)}]\n  rescue problem\n    problem\n  end\nend\n[4, %{"a" => 5}]\n[9, %{9 => 9}]' \
-  "$(code $'def f(x) do\n  try do\n    [x, %{"a" => x + 1}]\n  rescue problem\n    problem\n  end\nend\nwrite_string(source(:f))\nrewrite(source(:f))\nrename(:f, :x, :y)\nrename(:f, :problem, :trouble)\nprint_value(f(4))\nn = 9\nalter f(x) do try do: [x, %{unquote(n) => unquote(n)}] rescue: 0 end\nprint_value(f(9))' | grep -v '^$')"
+  "$(code $'def f(x) do\n  try do\n    [x, %{"a" => x + 1}]\n  rescue problem\n    problem\n  end\nend\nwrite_string(source(:f))\nrewrite(source(:f))\nrename(:f, :x, :y)\nrename(:f, :problem, :trouble)\nprint_value(f(4))\nn = 9\nalter f(x) do try do: [x, %{bake(n) => bake(n)}] rescue: 0 end\nprint_value(f(9))' | grep -v '^$')"
 
 # ---------- lists and maps ----------
 assert_eq "a list: get, set, add, remove, find, length, join" \
@@ -942,7 +944,7 @@ assert_eq "a for can count further than any list (range alone refuses that many)
 assert_eq "a for doesn't mind a change of its list, or of its own name" "[1, 2, 3, 4, 5, 6] 0 10 20 hi hi 0" \
   "$(code $'l = [1, 2, 3]\nfor x in l do: if x < 4 do: list_add(l, x + 3)\nprint_value(l)\nfor i in range(0, 3) do\n  i = i * 10\n  print(i)\nend\nfor _ in range(0, 2) do: print_string("hi")\ndef none() do\n  for y in [] do: z = 5\n  y + z\nend\nprint(none())' | paste -sd' ')"
 assert_eq "source, rename and alter know for" $'def f(x) do\n  for y in x do\n    print(y)\n  end\nend\n1\n2\n7\n8' \
-  "$(code $'def f(x) do: for y in x do: print(y)\nwrite_string(source(:f))\nrewrite(source(:f))\nrename(:f, :y, :item)\nf([1, 2])\nn = 7\nalter f(x) do for y in range(unquote(n), x) do: print(y) end\nf(9)')"
+  "$(code $'def f(x) do: for y in x do: print(y)\nwrite_string(source(:f))\nrewrite(source(:f))\nrename(:f, :y, :item)\nf([1, 2])\nn = 7\nalter f(x) do for y in range(bake(n), x) do: print(y) end\nf(9)')"
 assert_eq "mistakes with for and range say what edit has" \
 "for goes through a list, and this is 5 (for x in range(5) counts from 0 to 4)
 for goes through a list, and this is a text (string_split(x, \"\") is a list of its letters)
@@ -1083,7 +1085,7 @@ assert_eq "200,000 funcs that are freed take no memory" "1" \
 assert_eq "source, print_value and a snapshot show a func" $'func x -> x * 2 end\nfunc x -> x + n end  (n = 5)\ndef double(list) do\n  list_map(list, func x -> x * 2 end)\nend\n[2, 4]' \
   "$(code $'def double(list) do: list_map(list, func x -> x * 2 end)\nn = 5\nprint_value(func x -> x * 2 end); print_value(func x -> x + n end)\nwrite_string(source(:double))\nrewrite(source(:double))\nprint_value(double([1, 2]))')"
 assert_eq "a func in a live rewrite" "[16]|def h(x) do|  list_map([x], func q -> (q * 7) + x end)|end" \
-  "$(code $'def h(x) do: x\nn = 7\nalter h(x) do list_map([x], func q -> q * unquote(n) + x end) end\nprint_value(h(2))\nwrite_string(source(:h))' | paste -sd'|')"
+  "$(code $'def h(x) do: x\nn = 7\nalter h(x) do list_map([x], func q -> q * bake(n) + x end) end\nprint_value(h(2))\nwrite_string(source(:h))' | paste -sd'|')"
 assert_eq "mistakes with a func" "1:9: a func has -> where Python has a colon, and an end: func x -> x * 2 end|1:12: expected 'end': func x -> x * 2 end|undefined variable 'zz'|(f is a variable: f.(...) calls the function in it)|this is a function, not a text (f.(...) calls it, print_value shows it)" \
   "$(for c in 'lambda x: x + 1' 'func x -> x' 'f = func x -> x + zz end' 'f = func x -> x end; f(3)' 'print_string(func x -> x end)'; do code "$c"; done | sed -E "s/^edit: (line 1:? ?)?//;s/.*(\(f is)/\1/;s/^print_string: //;s/, called from.*//" | sed -E 's/^([0-9]+:)/1:\1/' | paste -sd'|')"
 assert_eq "the prompt and funcs" $'=> N  func x -> ... end  (n = 5)\n--- source [func/1 v1] ---\nfunc x ->\n  y = (x * n)\n  (y + 1)\nend\n=> 11' \

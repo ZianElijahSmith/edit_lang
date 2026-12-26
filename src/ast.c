@@ -801,7 +801,7 @@ static void visit_names_read(void *context, const Expr *expr) {
     if (!expr) return;
     if (expr->kind == EXPR_VAR) outside_name(context, expr->as.var.name);
     else if (expr->kind == EXPR_FUNC) expr_visit_outside_names(expr, outside_name, context);
-    else if (expr->kind == EXPR_ALTER || expr->kind == EXPR_CLAUSE_PREPEND) {   /* only what unquote(...) works out runs here */
+    else if (expr->kind == EXPR_ALTER || expr->kind == EXPR_CLAUSE_PREPEND) {   /* only what bake(...) works out runs here */
         Expr *bakes[EDIT_MAX_BAKES];
         int count = 0;
         expr_collect_bakes(expr->as.alter_expr.guard, bakes, &count, EDIT_MAX_BAKES);
@@ -907,7 +907,7 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             break;
         case EXPR_ALTER:
         case EXPR_CLAUSE_PREPEND: {
-            /* the template runs later, as another function; only what unquote(...) works out runs here */
+            /* the template runs later, as another function; only what bake(...) works out runs here */
             Expr *bakes[EDIT_MAX_BAKES];
             int count = 0;
             for (int i = 0; i < expr->as.alter_expr.param_count; i++) expr_collect_bakes(expr->as.alter_expr.patterns[i], bakes, &count, EDIT_MAX_BAKES);

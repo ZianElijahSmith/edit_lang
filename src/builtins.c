@@ -129,6 +129,7 @@ static const struct { const char *short_name; const char *full_name; } SHORT_NAM
     { "inspect_bin", "inspect_binary" },
     { "code_len",    "code_length" },
     { "alloc",       "allocate" },
+    { "unquote",     "bake" },   /* Elixir's name; not short, but people will try it */
 };
 
 const char *codegen_full_name(const char *short_name) {

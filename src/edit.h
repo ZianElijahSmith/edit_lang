@@ -113,7 +113,7 @@ typedef enum {
     EXPR_BLOCK,
     EXPR_ALTER,          /* alter f(x) do ... end: replace a function while it runs */
     EXPR_CLAUSE_PREPEND, /* prepend a clause (kept for the engine; no Elixir syntax yet) */
-    EXPR_BAKE            /* unquote(expr) / bake(expr) inside alter */
+    EXPR_BAKE            /* bake(expr) inside alter */
 } ExprKind;
 
 typedef struct Expr Expr;

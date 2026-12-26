@@ -149,7 +149,7 @@ raise("no money left")                   # an error of your own
 x >> 4                                   # shift right, keeping the sign bit (sar)
 x >>> 4                                  # shift right, filling with zeros (shr)
 
-alter price(x) do x + unquote(fee) end   # live AST rewrite; unquote bakes a runtime value in
+alter price(x) do x + bake(fee) end      # live AST rewrite; bake puts a runtime value into the new code
 @limit = 10                              # value lives directly inside x86-64 instructions
 once do ... end                          # runs once, then patches its own jump away
 address.(x, y)                           # call the machine code at an address: code_address(:f).(x, y)
@@ -398,7 +398,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `03_tuples_by_hand.edit` | Counted-block tuples and manual value tagging in memory |
 | `04_mel_patch.edit` | Scanning `x + 10` for literal `0x0a`, hex-patching, flipping bit 0, and reverting |
 | `04_mel_patch_arm64.edit` | The same on ARM64, where the `0a` sits in the function's number pool |
-| `05_self_rewrite.edit` | High-level `alter`/`unquote`, `@attributes` inside code, `once`, and `revert` |
+| `05_self_rewrite.edit` | High-level `alter`/`bake`, `@attributes` inside code, `once`, and `revert` |
 | `06_elf_header.edit` | Maps `/bin/ls` and reads its ELF header and section table by hand (`map_file`, `load_16`/`load_32`, `hex_dump`); compare with `readelf -h -S -W /bin/ls` |
 | `07_hex_tool.edit` | A command-line tool: arguments, a usage message, exit codes (`./edit_lang 07_hex_tool.edit edit_lang 0x10 32`) |
 | `08_memory_scan.edit` | Finds a text in another process's memory through `/proc/PID/maps` and `/proc/PID/mem` (`open`/`seek`/`read`), then reads it back (`./edit_lang 08_memory_scan.edit PID WORD`) |
@@ -410,7 +410,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 |---|---|
 | `src/edit.h` | Core AST, arena, and runtime declarations |
 | `src/syntax_elixir.c` | Lexer, parser, and pretty-printer for Edit's Elixir-like syntax |
-| `src/ast.c` | AST helpers (cloning, freeing, `unquote`, `rename`) |
+| `src/ast.c` | AST helpers (cloning, freeing, `bake`, `rename`) |
 | `src/codegen.c` | Direct x86-64 emitter, inline memory ops, raw hex/bit patching |
 | `src/arm64.c`, `src/arm64.h` | The ARM64 emitter (the same functions as `codegen.c`) and its instruction encoders |
 | `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |

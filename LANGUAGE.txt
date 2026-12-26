@@ -174,7 +174,7 @@ A name is letters, digits and _, and can end in ? or !. It starts with a letter
 or _. An assignment gives its value. These words are taken:
 
   def defmodule do end if unless else cond case when while break return once
-  for in try rescue continue func lambda alter unquote bake and or not true false nil
+  for in try rescue continue func lambda alter bake and or not true false nil
 
 These have a value that edit gives them, everywhere, also inside functions:
 
@@ -391,7 +391,7 @@ A function without a name is a value. func and lambda are the same word:
 
     def price(x) do: x + 1
     fee = 5
-    alter price(x) do x + unquote(fee) end
+    alter price(x) do x + bake(fee) end
     print(price(10))                    # 15
     print(versions(:price))             # 2
     revert(:price)
@@ -401,8 +401,9 @@ alter NAME(PARAMETERS) do ... end
     replaces the function with the same name and number of parameters, all its
     clauses at once, when the program gets there. It gives the new version's
     number. The next call runs the new code; a call already running finishes in
-    the old code. unquote(x) puts x's value at that moment into the new code
-    (bake(x) is the same). alter takes no "when".
+    the old code. bake(x) puts x's value at that moment into the new code: above,
+    price contains the number 5, not the name fee. (In Elixir something like it is
+    called unquote.) alter takes no "when".
 
 rewrite(text)
     compiles text with one or more "def"s in it, the same way.
@@ -745,7 +746,7 @@ free, and Linux takes back the rest when the program ends.
   characters in a name                       63
   variables in a function                    128
   older versions kept of a function          256
-  unquotes in one alter                      16
+  bakes in one alter                         16
   levels of nested code                      2000
 
 edit_lang has no fences: a program can do anything you can. To try code you

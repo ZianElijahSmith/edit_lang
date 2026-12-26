@@ -1,12 +1,12 @@
 # Code that rewrites itself while it runs.
 # Run: ./edit_lang 05_self_rewrite.edit
 
-# 1. alter + unquote: bake a value into new machine code.
+# 1. alter + bake: put a value into new machine code.
 def price(x) do: x
 
 def set_fee(fee) do
   alter price(x) do
-    x + unquote(fee)
+    x + bake(fee)
   end
 end
 

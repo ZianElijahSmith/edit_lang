@@ -164,7 +164,7 @@ static const HelpEntry ENTRIES[] = {
     { "network", "tcp_close(fd)",          NULL, "closes it" },
 
     { "change", "alter add(x, y) do x - y end", "alter", "replaces a function; calls already running finish in the old code" },
-    { "change", "alter f(x) do x * unquote(y) end", "unquote bake", "puts y's value now into the new code" },
+    { "change", "alter f(x) do x * bake(y) end", "bake", "puts the value of y, as it is now, into the new code" },
     { "change", "once do ... end",         "once", "runs one time, then patches itself away" },
     { "change", "source(:f)",              NULL, "its source, as a text: print_string(source(:f))" },
     { "change", "rewrite(text)",           NULL, "compiles a text with one or more defs in it" },
@@ -326,8 +326,7 @@ static const char *keyword_description(const char *word) {
         { "def",       "define a function (def f(x) do: x, or do ... end)" },
         { "defmodule", "group functions under a module name" },
         { "alter",     "replace a function with new machine code while it runs" },
-        { "unquote",   "drop a value into the code that alter builds" },
-        { "bake",      "another name for unquote, inside alter" },
+        { "bake",      "put a value, as it is now, into the code that alter builds" },
         { "once",      "run a block only the first time it is reached" },
         { "if",        "run a branch when a test is true" },
         { "unless",    "run a branch when a test is false" },

@@ -41,7 +41,7 @@ typedef enum {
     ETOKEN_RESCUE_KW,
     ETOKEN_RETURN,
     ETOKEN_ALTER,
-    ETOKEN_UNQUOTE,
+    ETOKEN_BAKE,
     ETOKEN_AND,
     ETOKEN_OR,
     ETOKEN_NOT,
@@ -141,8 +141,7 @@ static ExTokenKind ex_keyword(const char *word, size_t length) {
     if (length == 6 && memcmp(word, "rescue", 6) == 0)    return ETOKEN_RESCUE;
     if (length == 6 && memcmp(word, "return", 6) == 0)    return ETOKEN_RETURN;
     if (length == 5 && memcmp(word, "alter", 5) == 0)     return ETOKEN_ALTER;
-    if (length == 7 && memcmp(word, "unquote", 7) == 0)   return ETOKEN_UNQUOTE;
-    if (length == 4 && memcmp(word, "bake", 4) == 0)      return ETOKEN_UNQUOTE;
+    if (length == 4 && memcmp(word, "bake", 4) == 0)      return ETOKEN_BAKE;
     if (length == 3 && memcmp(word, "and", 3) == 0)       return ETOKEN_AND;
     if (length == 2 && memcmp(word, "or", 2) == 0)        return ETOKEN_OR;
     if (length == 3 && memcmp(word, "not", 3) == 0)       return ETOKEN_NOT;
@@ -1063,14 +1062,14 @@ static Expr *eparse_primary_inner(ExParser *p) {
         e->as.string_value = copy_string(eadvance(p)->text);
         return e;
     }
-    if (t->kind == ETOKEN_UNQUOTE) {
+    if (t->kind == ETOKEN_BAKE) {
         eadvance(p);
-        if (!eexpect(p, ETOKEN_LPAREN, "expected '(' after 'unquote'")) return NULL;
+        if (!eexpect(p, ETOKEN_LPAREN, "expected '(' after 'bake'")) return NULL;
         eskip_nl(p);
         Expr *inner = eparse_expr(p);
         if (p->failed) return NULL;
         eskip_nl(p);
-        if (!eexpect(p, ETOKEN_RPAREN, "expected ')' after unquote(...)")) { expr_free(inner); return NULL; }
+        if (!eexpect(p, ETOKEN_RPAREN, "expected ')' after bake(...)")) { expr_free(inner); return NULL; }
         Expr *e = expr_new(EXPR_BAKE, t->line);
         e->as.bake_expr.inner = inner;
         return e;
@@ -1751,7 +1750,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             eprint_indent(out, indent); fputs("end", out);
             break;
         case EXPR_BAKE:
-            fputs("unquote(", out); eprint_expr(out, e->as.bake_expr.inner, indent); fputc(')', out);
+            fputs("bake(", out); eprint_expr(out, e->as.bake_expr.inner, indent); fputc(')', out);
             break;
     }
 }

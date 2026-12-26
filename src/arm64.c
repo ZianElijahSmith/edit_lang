@@ -1025,7 +1025,9 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         case EXPR_CALL: {
             const char *full_name = codegen_full_name(expr->as.call.callee);
             if (full_name && !rt_find_cell_by_name(e->rt, expr->as.call.callee)) {
-                emit_error(e, "line %d: edit writes out words of 6 letters or fewer: use %s, not %s",
+                bool elixir = strcmp(full_name, "bake") == 0;   /* Elixir's name for it; the others are short for something */
+                emit_error(e, elixir ? "line %d: edit calls it %s, not %s: alter price(x) do x + bake(fee) end"
+                                     : "line %d: edit writes out words of 6 letters or fewer: use %s, not %s",
                            expr->line, full_name, expr->as.call.callee);
                 return;
             }
@@ -1259,7 +1261,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             for (int i = 0; i < template_function->param_count; i++) total_bakes += expr_count_bakes(clause->patterns[i]);
             total_bakes += expr_count_bakes(clause->guard) + expr_count_bakes(clause->body);
             if (total_bakes > EDIT_MAX_BAKES) {
-                emit_error(e, "line %d: alter %s uses %d unquote/bake values (at most %d)",
+                emit_error(e, "line %d: alter %s uses %d bake values (at most %d)",
                            expr->line, template_function->name, total_bakes, EDIT_MAX_BAKES);
                 fndef_free(template_function);
                 return;
@@ -1292,7 +1294,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         }
 
         case EXPR_BAKE:
-            emit_error(e, "line %d: 'bake(...)' / 'unquote(...)' is only valid inside a live rewrite", expr->line);
+            emit_error(e, "line %d: bake(...) only works inside an alter", expr->line);
             break;
     }
 }

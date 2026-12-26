@@ -636,8 +636,8 @@ tests now
 - edit: 203 (3 new). melbox: 100. prompt at a terminal: 41. Not run on the phone yet.
 
 
-2026-12-26: func, C libraries, and taking binaries apart
---------------------------------------------------------
+2026-12-26: func, C libraries, and taking binaries apart  [e5a8b23]
+-------------------------------------------------------------------
 
 new
 - func x -> x * 2 end is a function without a name, as a value: f.(5) calls it. lambda is
@@ -679,3 +679,21 @@ on purpose
 tests now
 - edit: 235 (32 new). melbox: 105 (5 new). prompt at a terminal: 42. The suites take about
   two thirds of the time they took. Not run on the phone yet.
+
+
+2026-12-26: bake instead of unquote
+-----------------------------------
+
+changed
+- bake(x) is the one word for putting a value into the code that alter builds. It was a
+  second name for unquote before. In Elixir, unquote belongs to quote, and edit has no
+  quote, so the word said nothing here. bake also is what help, the docs, example 05 and
+  source() show now.
+
+removed
+- unquote isn't a word of the language anymore, unless edit gets quote and unquote like
+  Elixir's one day. A program that still uses it gets an error that says bake. It's a free
+  name for a function of your own.
+
+tests now
+- edit: 236 (1 new). melbox: 105. prompt at a terminal: 42. Not run on the phone yet.

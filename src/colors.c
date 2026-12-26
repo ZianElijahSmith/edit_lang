@@ -50,7 +50,7 @@ const char *error_color_end(void) { return isatty(STDERR_FILENO) ? color_end() :
 
 /* tests/run_tests.sh checks that every word syntax_elixir.c knows is here. */
 static const struct { const char *word; Color color; } WORDS[] = {
-    { "def", COLOR_MACRO },     { "defmodule", COLOR_MACRO }, { "alter", COLOR_MACRO },  { "unquote", COLOR_MACRO },
+    { "def", COLOR_MACRO },     { "defmodule", COLOR_MACRO }, { "alter", COLOR_MACRO },
     { "bake", COLOR_MACRO },    { "once", COLOR_MACRO },      { "if", COLOR_MACRO },     { "unless", COLOR_MACRO },
     { "cond", COLOR_MACRO },    { "case", COLOR_MACRO },      { "while", COLOR_MACRO },  { "break", COLOR_MACRO },
     { "continue", COLOR_MACRO }, { "func", COLOR_MACRO },     { "lambda", COLOR_MACRO },
