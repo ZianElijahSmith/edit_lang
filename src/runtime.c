@@ -48,6 +48,7 @@ static uintptr_t               g_crash_return;    /* x30: where the last call wo
 #endif
 static uintptr_t               g_entry_rsp = 0;
 static char                    g_runtime_error[1024];
+static Runtime                *g_runtime = NULL;   /* where complain keeps its message for __debug__ */
 static bool                    g_signals_installed = false;
 static uint8_t                 g_altstack_buffer[65536];
 
@@ -120,12 +121,13 @@ bool rt_take_interrupt(void) {
 /* "edit: ..." on stderr, for what goes wrong without stopping the program */
 __attribute__((format(printf, 1, 2)))
 static void complain(const char *format, ...) {
+    char message[2048];
     va_list values;
     va_start(values, format);
-    fprintf(stderr, "%sedit: ", error_color());
-    vfprintf(stderr, format, values);
-    fprintf(stderr, "%s\n", error_color_end());
+    vsnprintf(message, sizeof(message), format, values);
     va_end(values);
+    fprintf(stderr, "%sedit: %s%s\n", error_color(), message, error_color_end());
+    if (g_runtime && strncmp(message, "warning", 7) != 0) rt_set_debug(g_runtime, message);
 }
 
 static const char *signal_reason(int signal_number) {
@@ -648,6 +650,7 @@ bool rt_init(Runtime *rt, char *error, size_t error_size) {
     memset(rt, 0, sizeof(*rt));
     rt->syntax = &SYNTAX_ELIXIR;
     rt->debug_length = 16;
+    g_runtime = rt;
     rt->code.name = "edit-code";
     rt->code.chunk_size = EDIT_CODE_CHUNK_SIZE;
     rt->trampolines.name = "edit-trampolines";

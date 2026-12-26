@@ -207,7 +207,9 @@ static void load(Runtime *rt, char *path) {
     start_new_line();
     if (!ok) {
         fflush(stdout);
-        fprintf(stderr, "%serror: %s: %s%s\n", error_color(), full, error, error_color_end());
+        char message[sizeof(full) + sizeof(error) + 2];
+        snprintf(message, sizeof(message), "%s: %s", full, error);
+        show_error(message);
         return;
     }
     for (int i = 0; i < rt->cell_count; i++) after += rt->cells[i]->ast != NULL;
@@ -305,6 +307,15 @@ typedef struct {
     char    *argument;
 } CommandLine;
 
+/* "()", also as "( )", "();" or "()  # a comment" */
+static bool is_empty_call(const char *text) {
+    if (*text++ != '(') return false;
+    text += strspn(text, " \t");
+    if (*text++ != ')') return false;
+    text += strspn(text, " \t;");
+    return *text == '\0' || *text == '#';
+}
+
 /* ":asm add" is a command. So is "asm add", because no code looks like that, and "functions", unless there's a
  * variable with that name. "source(:add)" is code: source is a builtin. */
 static bool read_command(Runtime *rt, const char *input, CommandLine *out) {
@@ -324,7 +335,11 @@ static bool read_command(Runtime *rt, const char *input, CommandLine *out) {
     bool apart = isspace((unsigned char)*rest);
     rest += strspn(rest, " \t");
 
-    if (*rest == '(' && !apart) {   /* quit(), help(print), load("tools.edit") */
+    if (is_empty_call(rest)) {   /* quit() */
+        const CodeCell *own = rt_find_cell_by_name(rt, out->word);
+        if (!out->known || (own && own->ast)) return false;
+        *rest = '\0';
+    } else if (*rest == '(' && !apart) {   /* help(print), load("tools.edit") */
         size_t length = strlen(rest);
         const CodeCell *own = rt_find_cell_by_name(rt, out->word);
         if (!out->known || (own && own->ast) || rest[length - 1] != ')') return false;

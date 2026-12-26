@@ -678,6 +678,11 @@ ADD='def add(x, y) do: x + y'
 
 assert_eq "commands work without the colon, and with ()" "$(prompt "$ADD" ':history functions' ':source add' ':help add' | sed 's/@ .*//')" \
   "$(prompt "$ADD" 'history functions' 'source add' 'help(add)' 'quit()' '99' | sed 's/@ .*//')"
+assert_eq "quit() leaves, however it's typed" "" \
+  "$(for c in 'quit()' ':quit()' 'quit' ':quit' 'exit()' 'quit ()' 'quit( )' ' quit() ' 'quit();' 'quit()  # bye'; do prompt "$c" 'print("still here: '"$c"'")'; done
+     prompt 'quit = 3' 'quit()' '99' | tail -n +2)"
+assert_eq "a quit() of your own is yours, and :quit still leaves" $'=> 5\n=> 5' \
+  "$(prompt 'def quit() do: 5' 'quit()' 'quit ();' ':quit' '99' | tail -n +2)"
 assert_eq "a command's name can be a variable" $'=> 3\n=> 4\n  functions = 3' "$(prompt 'functions = 3' 'functions + 1' ':history variables')"
 assert_eq "source(:add) is still code" "=> 1" "$(prompt "$ADD" 'string_contains(source(:add), "x + y")' | tail -1)"
 assert_eq "all ways to name a function" "1" \
@@ -755,6 +760,10 @@ assert_eq "__builtins__ is a text of builtin names" $'1\n1\n1\n0' \
 assert_eq "__debug__ is nil until an error, then holds the last one" $'0\nline 1: undefined variable \'nope\'' \
   "$(code 'print(__debug__)'
      prompt 'nope' 'print_string(__debug__)' | sed -n 's/^error: //;2p')"
+assert_eq "__debug__ also has the errors of :load and of a refused rename, and no warnings" \
+  $'/nope.edit: No such file or directory\nrename: __file__ belongs to edit\nrename: __file__ belongs to edit' \
+  "$(prompt ':load /nope.edit' 'print_string(__debug__)' 2>&1 | tail -1
+     prompt 'def f(x) do: x' 'rename(:f, :x, :__file__)' 'print_string(__debug__)' 'rename(:f, :nope, :y)' 'print_string(__debug__)' | grep '^rename' | cut -d: -f1-2 | sed "s/ edit.*/ edit/")"
 assert_eq "__debug__length__ trims __debug__ to its last lines" "1" \
   "$(prompt '__debug__length__ = 1' 'oops' 'print(string_contains(__debug__, "oops"))' | grep -c '^1$')"
 assert_eq "the special values can't be assigned, except __debug__length__" $'3\n1' \

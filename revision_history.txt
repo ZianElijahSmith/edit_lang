@@ -434,8 +434,8 @@ tests now
   AddressSanitizer/UBSan with 14,000 bursts of random keys. melbox: 100. Not run on the phone yet.
 
 
-2026-12-25: :functions, :variables and :history  [not committed yet]
---------------------------------------------------------------------
+2026-12-25: :functions, :variables and :history  [68c5cd2]
+----------------------------------------------------------
 
 changed at the prompt
 - :functions shows edit's own functions, by topic, and how to call them.
@@ -450,8 +450,8 @@ tests now
   Not run on the phone yet.
 
 
-2026-12-25: __file__, __loaded__ and __pwd__  [not committed yet]
------------------------------------------------------------------
+2026-12-25: __file__, __loaded__ and __pwd__  [68c5cd2]
+-------------------------------------------------------
 
 new in the language: names whose value edit gives
 - __file__: the path of the file the code is in; nil at the prompt. A function keeps it
@@ -467,7 +467,7 @@ tests now
 - edit: 134 (6 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
 
 
-2026-12-25: __builtins__, __debug__, __debug__length__ and :builtins  [not committed yet]
+2026-12-25: __builtins__, __debug__, __debug__length__ and :builtins  [f997054, 73e1422]
 ----------------------------------------------------------------------------------------
 
 new special names (the first two edit gives you; the third you may set)
@@ -494,3 +494,17 @@ fixed
 
 tests now
 - edit: 143 (10 new). melbox: 100. prompt at a terminal: 33. Not run on the phone yet.
+
+
+2026-12-25: quit() and __debug__  [not committed yet]
+-----------------------------------------------------
+
+fixed
+- quit() left the prompt already, but quit (), quit( ), quit(); and quit()  # comment said
+  "undefined function quit/0". They leave too now, and the same goes for the other
+  commands. A quit() you define yourself is still yours.
+- __debug__ missed two kinds of errors: a file that :load can't run, and the "edit: ..."
+  messages of functions such as rename and revert. It has them now, also in a program.
+
+tests now
+- edit: 146 (3 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.

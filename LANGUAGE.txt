@@ -450,7 +450,7 @@ is the address of a text that edit made, it shows the text too:
   :quit                    leave (Ctrl+D too)
 
 The colon can be left out (functions, help print, quit), unless a variable has
-that name. A function can be written f, :f or f/2.
+that name. quit() works too, unless you made a function with that name. A function can be written f, :f or f/2.
 
 A block or a "(" that isn't finished goes on in the next line. Ctrl+C drops it,
 and stops a program that's running. If the program is inside a builtin, it stops
