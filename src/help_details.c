@@ -1,0 +1,1423 @@
+/* The long text behind :help NAME: what a word or function does, an example, and what to look at next.
+ * help.c has the short lines, and shows both.
+ *
+ * tests/run_tests.sh runs every example. What it prints, joined with ", ", has to be the same as the comments behind
+ * its lines, joined with ", ". A comment in parentheses is only a remark. */
+#include "prompt.h"
+
+#include <stddef.h>
+
+const HelpDetail HELP_DETAILS[] = {
+    { "def",
+      "def makes a function. After its name come the parameters, and then the code: \"do:\" and one "
+      "expression, or \"do\", any number of lines, and \"end\". The function gives the value of its last line.\n"
+      "A function can have several clauses, one below the other. They are tried from top to bottom, and "
+      "the first one whose patterns fit is the one that runs. add with one parameter and add with two are "
+      "two different functions.",
+      "def add(x, y) do: x + y\n"
+      "print(add(2, 3))                    # 5\n"
+      "\n"
+      "def size(0) do: \"nothing\"\n"
+      "def size(n) do\n"
+      "  if n > 100 do: return \"a lot\"\n"
+      "  \"some\"\n"
+      "end\n"
+      "print_string(size(0))               # nothing\n"
+      "print_string(size(5))               # some\n",
+      "when return func alter" },
+    { "defmodule",
+      "Groups functions, as Elixir does. In edit it changes nothing: the name of the module isn't used, "
+      "and you call the functions without it. It's there so that code from Elixir reads the same.",
+      "defmodule Money do\n"
+      "  def tax(x) do: x / 5\n"
+      "end\n"
+      "print(tax(100))                     # 20\n",
+      "def load_file" },
+    { "alter",
+      "alter replaces a function while the program runs. It takes the name, the parameters and the new "
+      "code, compiles it to machine code right there, and from then on every call runs the new code. A "
+      "call that is already running finishes in the old code.\n"
+      "It replaces the function with the same name and the same number of parameters, all its clauses at "
+      "once. The old version is kept, and revert goes back to it. alter gives the number of the new "
+      "version.\n"
+      "The new code can't see the variables around the alter. To put one of their values into it, use "
+      "bake.",
+      "def greet() do: print_string(\"hello\")\n"
+      "greet()                             # hello\n"
+      "alter greet() do print_string(\"good evening\") end\n"
+      "greet()                             # good evening\n"
+      "revert(:greet)\n"
+      "greet()                             # hello\n",
+      "bake rewrite revert versions source" },
+    { "bake",
+      "bake puts a value into the code that alter builds. bake(fee) works out fee once, at the moment the "
+      "alter runs, and writes the result into the new code as a fixed number. If fee is 5, then x + "
+      "bake(fee) becomes x + 5.\n"
+      "The new function doesn't know the name fee, only the number. So changing fee afterwards changes "
+      "nothing in the function. To give it the new value, run the alter again.\n"
+      "Without bake, x + fee is an error, because a function doesn't see the variables outside it. bake "
+      "only works inside an alter. What's in the parentheses can be any expression: bake(fee * 2).",
+      "def price(x) do: x\n"
+      "fee = 5\n"
+      "alter price(x) do x + bake(fee) end\n"
+      "print(price(10))                    # 15\n"
+      "\n"
+      "# price has the 5 in it, not the variable\n"
+      "fee = 100\n"
+      "print(price(10))                    # 15\n"
+      "\n"
+      "# the alter again: now it's 100\n"
+      "alter price(x) do x + bake(fee) end\n"
+      "print(price(10))                    # 110\n",
+      "alter @ source" },
+    { "once",
+      "The block after once runs one time only, however often the program gets there. After that first "
+      "time, the code rewrites itself so that it jumps over the block. That costs nothing: there's no "
+      "variable that has to be looked at each time.\n"
+      "Leaving the block with break or return counts as that one time.",
+      "def visit() do\n"
+      "  once do\n"
+      "    print_string(\"welcome\")\n"
+      "  end\n"
+      "  print_string(\"hello\")\n"
+      "end\n"
+      "visit()                             # welcome, hello\n"
+      "visit()                             # hello\n",
+      "alter @" },
+    { "if",
+      "if runs the first part when its condition is true, and otherwise the part after else. 0 (which is "
+      "also false and nil) counts as false, and every other number as true.\n"
+      "if gives a value: that of the last line that ran. Without an else, and when the condition is false, "
+      "it gives 0. The short form is on one line, with \"do:\" and \"else:\", and has no end.",
+      "score = 95\n"
+      "if score >= 90 do\n"
+      "  print_string(\"top\")               # top\n"
+      "else\n"
+      "  print_string(\"keep going\")\n"
+      "end\n"
+      "grade = if score >= 90 do: 1 else: 2\n"
+      "print(grade)                        # 1\n",
+      "else unless cond case" },
+    { "unless",
+      "unless is \"if not\": it runs its part when the condition is false. It can have an else as well. Use "
+      "it when that reads better than if not.",
+      "money = 0\n"
+      "unless money > 0 do\n"
+      "  print_string(\"no money\")          # no money\n"
+      "end\n"
+      "unless money == 5 do: print(5 - money)  # 5\n",
+      "if not" },
+    { "else",
+      "The other part of an if or an unless: it runs when the first part doesn't. In the short form it's "
+      "written \"else:\", without a comma before it. For more than two choices, cond or case is easier to "
+      "read.",
+      "n = 7\n"
+      "print_string(if n % 2 == 0 do: \"even\" else: \"odd\")  # odd\n",
+      "if unless cond" },
+    { "cond",
+      "cond goes through its lines from top to bottom. Each has a condition, an arrow, and what to do. The "
+      "first one whose condition is true runs, and the rest are skipped. \"true ->\" as the last line "
+      "catches everything that's left.\n"
+      "cond gives the value of the line that ran, or 0 if none did. Use cond for different conditions, and "
+      "case to compare one value.",
+      "def sign(x) do\n"
+      "  cond do\n"
+      "    x < 0 -> \"below zero\"\n"
+      "    x == 0 -> \"zero\"\n"
+      "    true -> \"above zero\"\n"
+      "  end\n"
+      "end\n"
+      "print_string(sign(-5))              # below zero\n"
+      "print_string(sign(8))               # above zero\n",
+      "if case" },
+    { "case",
+      "case compares one value with patterns, from top to bottom, and runs the first one that fits. A "
+      "pattern can be a number, a text (compared letter by letter), a name (fits anything, and holds it "
+      "from there on), <<...>> for the bytes of a binary, or _ (fits anything, and isn't kept).\n"
+      "\"when\" adds a condition to a pattern. If nothing fits, case gives 0.",
+      "def answer(word) do\n"
+      "  case word do\n"
+      "    \"yes\" -> 1\n"
+      "    \"no\" -> 0\n"
+      "    other when string_length(other) > 5 -> -2\n"
+      "    _ -> -1\n"
+      "  end\n"
+      "end\n"
+      "print(answer(\"yes\"))                # 1\n"
+      "print(answer(\"perhaps\"))            # -2\n"
+      "print(answer(\"hm\"))                 # -1\n",
+      "_ when cond <<" },
+    { "_",
+      "_ is the pattern that fits everything and isn't kept. Use it for the last line of a case, for a "
+      "parameter you don't need, or for a part of a binary you want to skip.",
+      "def second(_, x) do: x\n"
+      "print(second(1, 2))                 # 2\n"
+      "print(case 9 do 1 -> 10; _ -> 20 end)  # 20\n"
+      "for _ in range(2) do: print_string(\"hey\")  # hey, hey\n",
+      "case def for" },
+    { "when",
+      "when adds a condition to a pattern: in a def, in a func, and in a line of a case. That clause only "
+      "runs if its patterns fit and the condition is true. Otherwise the next one is tried.",
+      "def kind(n) when n < 0 do: \"negative\"\n"
+      "def kind(n) when n > 1000 do: \"big\"\n"
+      "def kind(_) do: \"normal\"\n"
+      "print_string(kind(-3))              # negative\n"
+      "print_string(kind(5000))            # big\n"
+      "print_string(kind(7))               # normal\n",
+      "def case func" },
+    { "while",
+      "while repeats its block as long as the condition is true. The condition is looked at before each "
+      "round, so the block may not run at all. Something in the block has to change the condition, or it "
+      "goes on forever (Ctrl+C stops it).\n"
+      "break leaves the loop, and continue skips the rest of one round. To count, or to go through a list, "
+      "for is shorter.",
+      "n = 100\n"
+      "steps = 0\n"
+      "while n > 1 do\n"
+      "  n = n / 2\n"
+      "  steps = steps + 1\n"
+      "end\n"
+      "print(steps)                        # 6\n",
+      "break continue for" },
+    { "for",
+      "for runs its block once for each item of a list, and the name after for is that item. With range it "
+      "counts: for i in range(5) is 0, 1, 2, 3 and 4, and makes no list, so range can be as big as you "
+      "like.\n"
+      "break leaves the loop, and continue goes on with the next item. For a map, go through "
+      "map_keys(map).",
+      "for name in [\"Ada\", \"Mel\"] do\n"
+      "  print_string(\"hi #{name}\")        # hi Ada, hi Mel\n"
+      "end\n"
+      "sum = 0\n"
+      "for i in range(1, 11) do: sum = sum + i\n"
+      "print(sum)                          # 55\n",
+      "range in break continue list_map" },
+    { "in",
+      "in stands between the name and the list of a for: \"for x in list\". It has no other use. To ask "
+      "whether something is in a list, use list_find, and for a map, map_has.",
+      "for x in [10, 20] do: print(x + 1)  # 11, 21\n"
+      "print(list_find([10, 20], 20) >= 0)  # 1\n",
+      "for list_find map_has" },
+    { "break",
+      "break leaves the nearest while or for at once. The program goes on after its end. If loops are "
+      "inside each other, only the inner one ends. To leave them all, put them in a function and use "
+      "return.",
+      "for n in range(1, 1000) do\n"
+      "  if n * n > 50 do: break\n"
+      "end\n"
+      "print(n)                            # 8\n",
+      "continue return while for" },
+    { "continue",
+      "continue skips the rest of this round and goes on with the next one: in a while with looking at the "
+      "condition, in a for with the next item. In a while, change what the condition needs before the "
+      "continue, or it never ends.",
+      "for n in range(6) do\n"
+      "  if n % 2 == 0 do: continue\n"
+      "  print(n)                          # 1, 3, 5\n"
+      "end\n",
+      "break while for" },
+    { "func lambda",
+      "func makes a function without a name. It's a value: put it in a variable, give it to another "
+      "function, or give it back from one. Its form is: func, the parameters, ->, the code, end. lambda is "
+      "another word for exactly the same.\n"
+      "Call it with a dot: f.(5). Without the dot, f(5) would look for a function named f.\n"
+      "A func can use the variables around it. It gets a copy of their values at the moment it's made, so "
+      "changing them later doesn't change the func. Such a func is new memory, and free(f) gives it back. "
+      "A func that uses no outside variables is only code and costs nothing.",
+      "double = func x -> x * 2 end\n"
+      "print(double.(21))                  # 42\n"
+      "\n"
+      "n = 10\n"
+      "add_n = lambda x -> x + n end\n"
+      "n = 1000\n"
+      "print(add_n.(1))                    # 11\n"
+      "free(add_n)\n"
+      "\n"
+      "print_value(list_map([1, 2, 3], func x -> x * x end))  # [1, 4, 9]\n",
+      "list_map list_filter list_sort def code_address" },
+    { "try rescue",
+      "try runs its first part. If an error happens there, also in a function that it calls, the rest of "
+      "that part is skipped, and the part after rescue runs. Without an error, the rescue is skipped.\n"
+      "The name after rescue holds the message as a text. You can leave it out. try gives the value of the "
+      "part that ran to its end. What was changed before the error stays changed.\n"
+      "Your own errors come from raise. Ctrl+C isn't an error, so a rescue doesn't stop it. The short form "
+      "is: try do: x rescue: y.",
+      "def half(n) do\n"
+      "  if n % 2 == 1 do: raise(\"#{n} is odd\")\n"
+      "  n / 2\n"
+      "end\n"
+      "try do\n"
+      "  print(half(8))                    # 4\n"
+      "  print(half(7))\n"
+      "rescue problem\n"
+      "  print_string(\"sorry: \" <> string_slice(problem, 0, 8))  # sorry: 7 is odd\n"
+      "end\n"
+      "print(try do: load_word(8) rescue: -1)  # -1\n",
+      "raise __debug__" },
+    { "return",
+      "return leaves the function at once and gives this value to the caller. It works from inside if, "
+      "while, for and try too. \"return\" alone gives 0. At the end of a function you don't need it: the "
+      "last line is the value already.",
+      "def find_a(text) do\n"
+      "  for i in range(string_length(text)) do\n"
+      "    if string_byte(text, i) == 97 do: return i\n"
+      "  end\n"
+      "  -1\n"
+      "end\n"
+      "print(find_a(\"banana\"))             # 1\n"
+      "print(find_a(\"xyz\"))                # -1\n",
+      "def break exit" },
+    { "do",
+      "do starts a block: the code that belongs to a def, if, unless, cond, case, while, for, try, once or "
+      "alter. The block goes on until its end. With a colon, \"do:\" takes one expression and has no end. "
+      "There's no comma before it.",
+      "def twice(x) do: x * 2\n"
+      "def thrice(x) do\n"
+      "  x * 3\n"
+      "end\n"
+      "print(twice(5) + thrice(5))         # 25\n",
+      "end def" },
+    { "end",
+      "end finishes a block that began with do, or a func. Each do needs its own end. \"do:\" with a colon "
+      "has none. At the prompt, a new line is only a new line until every block has its end, and then "
+      "Enter runs it all.",
+      "if 5 > 3 do\n"
+      "  if 2 > 1 do\n"
+      "    print_string(\"both\")            # both\n"
+      "  end\n"
+      "end\n",
+      "do func" },
+    { "and &&",
+      "\"a and b\" is true when both sides are true. If the left side is false, the right side isn't worked "
+      "out at all, so you can check something first and use it after. && is the same.\n"
+      "It gives one of the two values and not always 1: a if a is 0, and otherwise b.",
+      "list = [5]\n"
+      "if list_length(list) > 0 and list_get(list, 0) == 5 do: print(1)  # 1\n"
+      "print(3 and 8)                      # 8\n"
+      "print(0 and 8)                      # 0\n",
+      "or not &" },
+    { "or ||",
+      "\"a or b\" is true when at least one side is true. If the left side is true, the right side isn't "
+      "worked out. || is the same.\n"
+      "It gives a if a isn't 0, and otherwise b. That's handy for a value to fall back on.",
+      "print(1 > 2 or 2 > 1)               # 1\n"
+      "name = environment(\"NO_SUCH_SETTING\") or \"nobody\"\n"
+      "print_string(name)                  # nobody\n",
+      "and not |" },
+    { "not !",
+      "not turns true into false and false into true: not 0 is 1, and not of anything else is 0. ! is the "
+      "same. For \"is not equal\", use !=.",
+      "print(not true)                     # 0\n"
+      "print(not 0)                        # 1\n"
+      "if not string_equal(\"a\", \"b\") do: print_string(\"different\")  # different\n",
+      "and or unless !=" },
+    { "true false nil",
+      "Three names for two numbers: true is 1, and false and nil are 0. Comparisons give 1 or 0, too. In a "
+      "condition, 0 is false and every other number is true, also the address of an empty text.\n"
+      "nil means \"nothing\": it's what argument, environment, read_line and map_get give when there's "
+      "nothing.\n"
+      "Edit's values are plain 64-bit numbers, so it can't tell 0, false and nil apart.",
+      "print(true)                         # 1\n"
+      "print(5 > 3)                        # 1\n"
+      "print(nil == false)                 # 1\n"
+      "if \"\" do: print_string(\"an address isn't 0\")  # an address isn't 0\n",
+      "if and or not" },
+    { "=",
+      "= gives a variable a value. You don't declare it first, and it can get another value whenever you "
+      "like. An assignment is a value too, so a = b = 0 sets both.\n"
+      "A variable belongs to the function it's in. A function doesn't see the variables of the code "
+      "outside it: give them as parameters, or use an @attribute. To compare, use ==.\n"
+      "With <<...>> on the left, = takes a binary apart.",
+      "x = 5\n"
+      "x = x + 1\n"
+      "print(x)                            # 6\n"
+      "a = b = 3\n"
+      "print(a + b)                        # 6\n",
+      "== @ <<" },
+    { "@",
+      "An @attribute is a value that the whole program shares, also inside functions. Edit keeps it in the "
+      "machine code itself, inside the instruction that uses it. Setting it rewrites those bytes, so "
+      "reading one is as fast as a fixed number.\n"
+      "Until it's set, it's 0. Ordinary variables are better for everything that belongs to one function.",
+      "@limit = 10\n"
+      "def allowed(x) do: x < @limit\n"
+      "print(allowed(12))                  # 0\n"
+      "@limit = 20\n"
+      "print(allowed(12))                  # 1\n",
+      "= bake once" },
+    { "# #{ comment",
+      "In code, # starts a comment: everything up to the end of the line is for people, and edit skips it.\n"
+      "In a text, #{...} puts in the value of what's between the braces: a number as decimal, and a text "
+      "as it is. It can be any expression. For a list or a map, use list_join. \\# is a plain #.",
+      "# this line does nothing\n"
+      "name = \"Ada\"\n"
+      "print_string(\"#{name} is #{6 * 6}\")  # Ada is 36\n"
+      "print_string(\"a plain \\#{name}\")    # a plain #{name}\n",
+      "<> integer_to_string list_join" },
+    { "<>",
+      "Joins two texts into a new one. Neither of the two changes. It works for binaries too, 0 bytes "
+      "included. The result is new memory: free it when a program makes many of them. A number has to "
+      "become a text first, and \"#{x}\" does both at once.",
+      "name = \"Mel\" <> \" \" <> \"Kaye\"\n"
+      "print_string(name)                  # Mel Kaye\n"
+      "print(string_length(name))          # 8\n"
+      "free(name)\n",
+      "# string_concat list_join" },
+    { "+ - * / %",
+      "Whole numbers of 64 bits. / leaves out what's behind the point, always toward 0, and % is what's "
+      "left over. Dividing by 0 is an error. There are no numbers with a point: count in the smaller unit "
+      "instead, like cents.\n"
+      "A result that's too big wraps around, as in the processor. * / % come before + and -, and "
+      "parentheses come before everything.\n"
+      "A line that ends in an operator goes on in the next one.",
+      "print(7 / 2)                        # 3\n"
+      "print(7 % 2)                        # 1\n"
+      "print(-7 / 2)                       # -3\n"
+      "print(2 + 3 * 4)                    # 14\n"
+      "print(9223372036854775807 + 1)      # -9223372036854775808\n",
+      "bits & >>>" },
+    { "& | ^",
+      "They work on the bits of two numbers, one place at a time: & gives 1 where both have a 1, | where "
+      "at least one has, and ^ where exactly one has.\n"
+      "They are looser than ==, as in C, so write (x & 1) == 1 with the parentheses. For true and false, "
+      "use and and or.",
+      "print(0b1100 & 0b1010)              # 8\n"
+      "print(0b1100 | 0b1010)              # 14\n"
+      "print(0b1100 ^ 0b1010)              # 6\n"
+      "print((7 & 1) == 1)                 # 1\n",
+      "and or bits >>>" },
+    { ">>>",
+      "Moves all the bits of a number to the right, and puts zeros in on the left. x >>> n is x divided by "
+      "2, n times, for a number without a sign. >> does the same, but keeps the sign: a number below 0 "
+      "stays below 0. << moves them to the left.\n"
+      "Inside <<...>>, a shift to the right needs parentheses.",
+      "print(256 >> 4)                     # 16\n"
+      "print(-256 >> 4)                    # -16\n"
+      "print(-256 >>> 60)                  # 15\n"
+      "print(1 << 10)                      # 1024\n",
+      "<< bits &" },
+    { "== !=",
+      "== is 1 when both sides are the same 64-bit number, and != when they aren't. = with one sign gives "
+      "a variable a value.\n"
+      "A text is the address of its bytes. So == asks whether two texts are at the same place, and not "
+      "whether they read the same. For that, use string_equal. Names like :ok can be compared with ==. Two "
+      "lists with the same items aren't == either.",
+      "print(5 == 5)                       # 1\n"
+      "print(5 != 5)                       # 0\n"
+      "a = \"hel\" <> \"lo\"\n"
+      "print(a == \"hello\")                 # 0\n"
+      "print(string_equal(a, \"hello\"))     # 1\n"
+      "print(:ok == :ok)                   # 1\n",
+      "string_equal = case" },
+    { "< <= > >=",
+      "They compare two numbers and give 1 or 0. Numbers can be below 0. For a text they'd compare the "
+      "addresses, which says nothing about the letters: list_sort puts texts in order.",
+      "print(3 < 5)                        # 1\n"
+      "print(5 <= 5)                       # 1\n"
+      "print(-1 > 0)                       # 0\n"
+      "age = 20\n"
+      "print(age >= 13 and age <= 19)      # 0\n",
+      "== and list_sort" },
+    { "<< >> :: binary little big",
+      "<<...>> makes a binary: new memory with exactly these bytes. A plain number is one byte. x::16 "
+      "takes 16 bits, with the highest byte first (big), and x::16-little has the lowest byte first. A "
+      "text puts in its letters, and name::binary the bytes of a text or binary in a variable.\n"
+      "Unlike a text, a binary can hold 0 bytes, because edit remembers its length. The functions for "
+      "texts work on it too. free gives it back.\n"
+      "On the left of =, in a case and in the parameters of a function, the same signs take a binary "
+      "apart: each name gets its part. See :help signed for that.\n"
+      "Between two numbers, << and >> move the bits: 1 << 4 is 16.",
+      "x = <<1, 258::16, 5::16-little, \"Hi\">>\n"
+      "print_value(x)                      # <<1, 1, 2, 5, 0, 72, 105>>\n"
+      "print(string_length(x))             # 7\n"
+      "\n"
+      "<<first, second::16, rest::binary>> = x\n"
+      "print(first)                        # 1\n"
+      "print(second)                       # 258\n"
+      "print(string_length(rest))          # 4\n"
+      "free(rest)\n"
+      "free(x)\n",
+      "signed string_byte bytes_at load_16 >>>" },
+    { "signed size",
+      "Two words for taking a binary apart. x::16-signed reads a number that can be below 0: the bytes ff "
+      "ff are -1 with it, and 65535 without. name::binary-size(n) takes the next n bytes as a new binary. "
+      "n can be a number, or a name from further left, which is how most file formats store a length.\n"
+      "A number or a \"text\" in the pattern has to be there. rest::binary at the end takes what's left, and "
+      "_::binary skips it. If something doesn't fit, it's an error that says what. In case and def the "
+      "next clause is tried instead.",
+      "<<a::16-signed, b::16>> = <<0xffff::16, 0xffff::16>>\n"
+      "print(a)                            # -1\n"
+      "print(b)                            # 65535\n"
+      "\n"
+      "packet = <<\"PK\", 3, \"Ada\", 99>>\n"
+      "<<\"PK\", n, name::binary-size(n), _::binary>> = packet\n"
+      "print_string(name)                  # Ada\n",
+      "<< case bytes_at" },
+    { "[ ] []",
+      "Square brackets make a list: any number of items, of any kind, also other lists. The first item is "
+      "number 0. A list is an address, like a text, and it changes in place: after y = x, both names lead "
+      "to the same list.\n"
+      "A list is yours to give back. free(x) frees the list, and free_all(x) also the texts and lists in "
+      "it.",
+      "x = [5, \"two\", [6, 7]]\n"
+      "print(list_length(x))               # 3\n"
+      "print(list_get(x, 0))               # 5\n"
+      "list_add(x, 8)\n"
+      "print_value(x)                      # [5, \"two\", [6, 7], 8]\n"
+      "free_all(x)\n",
+      "list_get list_add for free_all" },
+    { "% %{ { } =>",
+      "%{\"Ada\" => 36} makes a map: keys, each with a value. Keys can be numbers or texts, and texts are "
+      "compared by their letters. % between two numbers is something else: what's left after dividing.\n"
+      "A map is an address and changes in place, like a list. It keeps its keys in the order they came.",
+      "ages = %{\"Ada\" => 36}\n"
+      "print(map_get(ages, \"Ada\"))         # 36\n"
+      "map_set(ages, \"Mel\", 40)\n"
+      "print_value(ages)                   # %{\"Ada\" => 36, \"Mel\" => 40}\n"
+      "print(17 % 5)                       # 2\n"
+      "free_all(ages)\n",
+      "map_get map_set map_has map_keys" },
+    { "|>",
+      "Gives the value on the left to the function on the right, as its first argument: x |> f(y) is f(x, "
+      "y), and x |> f is f(x). A chain of them reads in the order in which things happen, and not from the "
+      "inside out.",
+      "def add(x, y) do: x + y\n"
+      "print(5 |> add(1) |> add(10))       # 16\n"
+      "\"  hi\" |> string_upper |> print_string  #   HI\n",
+      "def func" },
+    { "main",
+      "A function that you make yourself. If a file has only functions and no code outside them, edit_lang "
+      "FILE runs main(). In a file with other code, call it yourself. \"if __loaded__ do: main()\" at the "
+      "end runs it in a program, but not when you open the file with edit_lang -i FILE to try its "
+      "functions.",
+      "def main() do\n"
+      "  print_string(\"the program starts here\")\n"
+      "end\n"
+      "if __loaded__ do: main()\n",
+      "__loaded__ argument exit" },
+    { "__file__",
+      "The path of the file that this code is in, from the root folder on. In a file that load_file runs, "
+      "it's that file. At the prompt and with -e it's nil, because there's no file. Use it to find "
+      "something that lies next to your program.",
+      "if __file__ do\n"
+      "  data = string_replace(__file__, \".edit\", \".txt\")\n"
+      "  print_string(data)\n"
+      "end\n",
+      "__pwd__ __line__ load_file" },
+    { "__line__",
+      "The number of the line it's on, counted from 1. It's for messages, so that you can find the place "
+      "they come from.",
+      "x = 1\n"
+      "print(__line__)                     # 2\n",
+      "__function__ __file__ raise" },
+    { "__function__",
+      "The name of the function it's in, as a text. In code outside a function it's nil. Good for messages "
+      "that say where they come from.",
+      "def save(n) do\n"
+      "  if n < 0 do: raise(__function__ <> \" needs a number from 0 on\")\n"
+      "  n\n"
+      "end\n"
+      "print(string_find(try do: save(-1) rescue: __debug__, \"save\"))  # 12\n",
+      "__line__ raise" },
+    { "__version__",
+      "The version of edit_lang, as a text. \"edit_lang --version\" shows it too.",
+      "print(string_contains(__version__, \".\"))  # 1\n",
+      "__machine__" },
+    { "__machine__",
+      "\"x86-64\" or \"ARM64\": the kind of machine code edit_lang makes on this computer. You need it for "
+      "code that patches machine code, or that uses the number of a system call: these differ between the "
+      "two.",
+      "getpid = if string_equal(__machine__, \"x86-64\") do: 39 else: 172\n"
+      "print(system_call(getpid, 0, 0, 0, 0, 0) > 0)  # 1\n",
+      "system_call inspect_asm __version__" },
+    { "__loaded__",
+      "true in a program that was started with edit_lang FILE, and in the files it loads. false at the "
+      "prompt, and with :load, -i and -e. So a file can run its main() as a program, and only give you its "
+      "functions at the prompt.",
+      "def main() do: print_string(\"running\")\n"
+      "if __loaded__ do: main()\n"
+      "print(__loaded__)                   # 0\n",
+      "main __file__" },
+    { "__pwd__",
+      "The folder edit_lang is running in, as a text: the one your shell was in when you started it. A "
+      "path without a slash in front, like \"notes.txt\", starts there.",
+      "print_string(\"#{string_byte(__pwd__, 0) == 47}\")  # 1\n",
+      "__file__ list_folder open" },
+    { "__builtins__",
+      "A text with every name that edit has itself: the words of the language, its functions, and the "
+      "special names, with a space between them. To ask for one name, split it into a list. "
+      "string_contains would find \"load\" in load_file as well.\n"
+      ":builtins shows the same with an explanation for each.",
+      "names = string_split(__builtins__, \" \")\n"
+      "print(list_find(names, \"while\") >= 0)  # 1\n"
+      "print(list_find(names, \"load\") >= 0)  # 0\n"
+      "free_all(names)\n",
+      "list_find string_split" },
+    { "__debug__",
+      "The last error, as a text: at the prompt, what you typed first, and then \"last error: ...\" with the "
+      "message. Until an error happens it's nil. An error that a rescue caught counts too.",
+      "try do: 1 / 0 rescue: 0\n"
+      "print(string_contains(__debug__, \"division by zero\"))  # 1\n",
+      "__debug__length__ try raise" },
+    { "__debug__length__",
+      "How many lines __debug__ keeps: 16 until you set it. If an error is longer, its last lines stay. It "
+      "takes a number from 1 to 1000, and it's the only special name that you can give a value.",
+      "print(__debug__length__)            # 16\n"
+      "__debug__length__ = 40\n"
+      "print(__debug__length__)            # 40\n",
+      "__debug__" },
+    { "address address. .",
+      "address.(x, y) calls the function at an address. That is a func, code_address(:f), or a function of "
+      "a C library. The dot tells it apart from f(x), which calls a function named f.\n"
+      "Edit doesn't check that the number of arguments is right, or that there's a function at the address "
+      "at all. An address without code is an error.",
+      "def add(x, y) do: x + y\n"
+      "f = code_address(:add)\n"
+      "print(f.(2, 3))                     # 5\n"
+      "print(func x -> x + 1 end.(9))      # 10\n",
+      "func code_address library_function" },
+    { "atom",
+      "A name with a : in front, like :ok or :read, is an atom: a fixed name that stands for itself. Use "
+      "atoms for answers, kinds and settings, where a number would say nothing. The same atom is always "
+      "the same value, so == works on it, which it doesn't for texts. An atom is also a text, and "
+      "print_string shows it.\n"
+      ":f is also how you name a function for source, revert, inspect_asm and the like. :f/2 means the one "
+      "with two parameters.",
+      "def light(:red) do: :stop\n"
+      "def light(_) do: :go\n"
+      "print(light(:red) == :stop)         # 1\n"
+      "print_string(light(:green))         # go\n"
+      "print(versions(:light))             # 1\n",
+      "== case source %" },
+    { "argument",
+      "Gives a word from the command line: what stands after the file name when you start the program. "
+      "argument(0) is the first. Each one is a text, also when it looks like a number, so use "
+      "string_to_integer to calculate with it. Past the last one it's nil.",
+      "# edit_lang hello.edit Ada\n"
+      "name = argument(0) or \"you\"\n"
+      "print_string(\"hello, #{name}\")      # hello, you\n",
+      "argument_count string_to_integer __loaded__" },
+    { "argument_count",
+      "How many words there are after the file name on the command line. The last one is "
+      "argument(argument_count() - 1).",
+      "for i in range(argument_count()) do\n"
+      "  print_string(argument(i))\n"
+      "end\n"
+      "print(argument_count())             # 0\n",
+      "argument range" },
+    { "exit",
+      "Ends the program right away, from any depth. The number is for whoever started it: 0 says that all "
+      "went well, and 1 to 255 that something didn't. In a shell, \"echo $?\" shows it. A rescue doesn't "
+      "stop an exit.\n"
+      "At the prompt, a function that calls exit only ends itself. exit(0) typed there on its own leaves "
+      "edit.",
+      "if argument_count() == 0 do\n"
+      "  print_string(\"give me a file name\")  # give me a file name\n"
+      "  exit(2)\n"
+      "end\n"
+      "print_string(\"not reached\")\n",
+      "return raise argument_count" },
+    { "load_file",
+      "Runs another file as part of this program. Afterwards you can call its functions and use its "
+      "@attributes. Its variables stay its own. It gives the last value of that file.\n"
+      "A path without a slash in front starts from the folder of the file that's running, so files that "
+      "lie together find each other.",
+      "write_file(\"help_tools.edit\", \"def twice(x) do: x * 2\", 22)\n"
+      "load_file(\"help_tools.edit\")\n"
+      "print(twice(21))                    # 42\n",
+      "__file__ __loaded__ library_open" },
+    { "raise",
+      "Stops with an error of your own. If there's a try around it, also further out, its rescue gets the "
+      "text. Otherwise the program ends and shows it, with the function and the line. Raise as soon as "
+      "something is wrong, and say in the text what it is.",
+      "def root_of(n) do\n"
+      "  if n < 0 do: raise(\"no root for #{n}\")\n"
+      "  r = 0\n"
+      "  while (r + 1) * (r + 1) <= n do: r = r + 1\n"
+      "  r\n"
+      "end\n"
+      "print(root_of(30))                  # 5\n"
+      "print(try do: root_of(-1) rescue: 0)  # 0\n",
+      "try exit __function__" },
+    { "print",
+      "Shows a value as a whole number, and goes to a new line. For a text you'd see its address, so use "
+      "print_string, or print_value, which shows what a value is. print gives the number back, so it can "
+      "stand in the middle of a |> chain.",
+      "print(6 * 7)                        # 42\n"
+      "5 |> print |> print                 # 5, 5\n"
+      "print_string(\"text\")                # text\n",
+      "print_string print_value print_hex" },
+    { "print_hex",
+      "Shows a number in hex, with 0x in front. Each digit is 4 bits, which makes it easy to see the bytes "
+      "of an address, of flags or of machine code. For the same as a text, use hex_to_string.",
+      "print_hex(255)                      # 0xff\n"
+      "print_hex(-1)                       # 0xffffffffffffffff\n",
+      "hex_to_string hex_dump print" },
+    { "print_string",
+      "Shows a text and goes to a new line. #{...} in the text puts values in. It needs a text: a plain "
+      "number would be taken as an address, so write print or \"#{x}\". It gives the length of the text.",
+      "name = \"Ada\"\n"
+      "print_string(\"hello #{name}\")       # hello Ada\n"
+      "print_string(\"#{5 + 5}\")            # 10\n",
+      "write_string print print_value #" },
+    { "write_string",
+      "Shows a text and stays on the line, so that the next output follows it. Good for questions, and for "
+      "putting a line together from parts. \"\\n\" in a text is a new line. It gives the length of the text.",
+      "for i in range(3) do: write_string(\"#{i} \")\n"
+      "write_string(\"go\\n\")                # 0 1 2 go\n",
+      "print_string read_line" },
+    { "print_value",
+      "Shows what a value is: a number, a text in quotes, a binary as <<...>>, and a list or map with "
+      "everything in it. Use it to find out what you have in a variable. It gives the value back.\n"
+      "Edit remembers which addresses are its own texts, lists and maps. An address from allocate is shown "
+      "as a number.",
+      "print_value(\"hi\")                   # \"hi\"\n"
+      "print_value([1, \"two\", [3]])        # [1, \"two\", [3]]\n"
+      "print_value(%{\"a\" => 1})            # %{\"a\" => 1}\n",
+      "print print_string hex_dump" },
+    { "read_line",
+      "Waits until someone types a line and presses Enter, and gives it as a new text, without the Enter. "
+      "It's always a text: string_to_integer makes a number of it. At the end of the input (Ctrl+D, or the "
+      "end of a file in a pipe) it gives nil. An empty line is \"\", which isn't nil.",
+      "write_string(\"Your name? \")\n"
+      "name = read_line()\n"
+      "print_string(\"hello #{name or \"you\"}\")  # Your name? hello you\n",
+      "string_to_integer write_string argument" },
+    { "hex_dump",
+      "Shows a piece of memory, 16 bytes on each line: the position, the bytes in hex, and the same bytes "
+      "as letters, with a dot for what isn't one. It works for any address: a text, a binary, memory from "
+      "allocate, or a file from map_file.",
+      "hex_dump(\"Hello\", 5)                # (00000000: 4865 6c6c 6f ... Hello)\n",
+      "print_hex load_byte map_file inspect_hex" },
+    { "string_length",
+      "The length of a text in bytes. A to Z, digits and signs are one byte each. Letters like é take two, "
+      "and an emoji four. For a binary, the 0 bytes in it count too.",
+      "print(string_length(\"hello\"))       # 5\n"
+      "print(string_length(\"é\"))           # 2\n"
+      "print(string_length(\"\"))            # 0\n",
+      "string_byte string_slice list_length" },
+    { "string_equal",
+      "Asks whether two texts read the same, letter by letter: 1 if so, and otherwise 0. Use this and not "
+      "==, which only asks whether they're at the same address. Capital and small letters are different.",
+      "a = \"hel\" <> \"lo\"\n"
+      "print(string_equal(a, \"hello\"))     # 1\n"
+      "print(string_equal(\"Yes\", \"yes\"))   # 0\n"
+      "print(string_equal(string_lower(\"Yes\"), \"yes\"))  # 1\n",
+      "== case string_lower" },
+    { "string_contains",
+      "Asks whether one text is somewhere inside another: 1 if so, and otherwise 0. string_find tells you "
+      "where.",
+      "print(string_contains(\"breakfast\", \"fast\"))  # 1\n"
+      "print(string_contains(\"breakfast\", \"Fast\"))  # 0\n",
+      "string_find string_split" },
+    { "string_find",
+      "Tells where one text starts inside another, counted in bytes from 0. If it's there more than once, "
+      "you get the first place. If it isn't there, you get -1. Don't use the answer as a condition by "
+      "itself, because 0 means \"at the start\": compare it with -1.",
+      "line = \"color=green\"\n"
+      "at = string_find(line, \"=\")\n"
+      "print(at)                           # 5\n"
+      "print_string(string_slice(line, 0, at))  # color\n"
+      "print(string_find(line, \"?\"))       # -1\n",
+      "string_contains string_slice string_split" },
+    { "string_replace",
+      "Gives a new text in which every place that reads like old has new instead. The first text stays as "
+      "it was. With \"\" for new, the old parts are taken out.",
+      "print_string(string_replace(\"a-b-c\", \"-\", \", \"))  # a, b, c\n"
+      "print_string(string_replace(\"1,000,000\", \",\", \"\"))  # 1000000\n",
+      "string_split string_find rename" },
+    { "string_split",
+      "Cuts a text at every separator and gives a list of the parts, without the separators. With \"\" as "
+      "the separator you get a list of the letters. The list and its texts are new memory: free_all gives "
+      "back all of it.",
+      "parts = string_split(\"Ada,Mel,Grace\", \",\")\n"
+      "print(list_length(parts))           # 3\n"
+      "print_string(list_get(parts, 1))    # Mel\n"
+      "free_all(parts)\n",
+      "list_join list_get free_all" },
+    { "string_upper",
+      "Gives a new text with capital letters. Only a to z change: é stays é. The first text stays as it "
+      "was.",
+      "print_string(string_upper(\"Hello 5\"))  # HELLO 5\n",
+      "string_lower string_equal" },
+    { "string_lower",
+      "Gives a new text with small letters. Only A to Z change. Use it on both sides before string_equal "
+      "when capitals shouldn't matter.",
+      "print_string(string_lower(\"Hello 5\"))  # hello 5\n",
+      "string_upper string_equal" },
+    { "string_byte",
+      "Gives one byte of a text as a number from 0 to 255. Byte 0 is the first. Outside the text it gives "
+      "-1, so a loop can simply go on until then. \"A\" is 65, \"a\" is 97, \"0\" is 48 and a space is 32.",
+      "print(string_byte(\"ABC\", 0))        # 65\n"
+      "print(string_byte(\"ABC\", 9))        # -1\n"
+      "print(string_byte(\"7\", 0) - 48)     # 7\n",
+      "string_length string_slice load_byte" },
+    { "string_slice",
+      "Gives a part of a text as a new text: from byte start (0 is the first), length bytes long. If the "
+      "text ends earlier, you get what's there.",
+      "print_string(string_slice(\"butterfly\", 0, 6))  # butter\n"
+      "print_string(string_slice(\"butterfly\", 6, 100))  # fly\n",
+      "string_find string_byte string_split" },
+    { "string_concat",
+      "Joins two texts into a new one. It's the same as a <> b, as a function, which fits into a |> chain "
+      "or a list_reduce.",
+      "print_string(\"snow\" |> string_concat(\"ball\"))  # snowball\n",
+      "<> list_join #" },
+    { "integer_to_string",
+      "Makes a text from a number: 42 becomes \"42\". You need it to join a number to a text with <>. \"#{x}\" "
+      "does the same inside a text.",
+      "print_string(\"room \" <> integer_to_string(12))  # room 12\n"
+      "print(string_length(integer_to_string(1000)))  # 4\n",
+      "# string_to_integer hex_to_string" },
+    { "hex_to_string",
+      "Makes a text from a number, in hex and with 0x in front.",
+      "print_string(\"the flags are \" <> hex_to_string(255))  # the flags are 0xff\n",
+      "print_hex integer_to_string" },
+    { "string_to_integer",
+      "Reads the number at the start of a text. What comes from read_line, argument or a file is always a "
+      "text, so you need this before you calculate. \"0x\" in front means hex, and a 0 in front octal. It "
+      "stops at the first letter that doesn't fit, and without any number it gives 0. So \"0\" and \"abc\" "
+      "both give 0.",
+      "print(string_to_integer(\"42\") + 1)  # 43\n"
+      "print(string_to_integer(\"0xff\"))    # 255\n"
+      "print(string_to_integer(\"12 eggs\"))  # 12\n"
+      "print(string_to_integer(\"eggs\"))    # 0\n",
+      "integer_to_string read_line argument" },
+    { "range",
+      "Makes a list of numbers. range(5) is 0, 1, 2, 3, 4: it starts at 0 and stops before 5, as in "
+      "Python. range(1, 5) starts at 1 and also stops before 5. The third number is the step, which can be "
+      "below 0 to count down.\n"
+      "In a for, range only counts and makes no list, so it takes no memory, however far it goes. Anywhere "
+      "else it's a new list, and free gives it back.",
+      "print_value(range(5))               # [0, 1, 2, 3, 4]\n"
+      "print_value(range(1, 5))            # [1, 2, 3, 4]\n"
+      "print_value(range(10, 0, -5))       # [10, 5]\n"
+      "for i in range(2) do: print(i)      # 0, 1\n",
+      "for list_map" },
+    { "list_length",
+      "How many items a list has. The last item is number list_length(x) - 1.",
+      "x = [5, 6, 7]\n"
+      "print(list_length(x))               # 3\n"
+      "print(list_get(x, list_length(x) - 1))  # 7\n"
+      "print(list_length([]))              # 0\n",
+      "list_get map_length string_length" },
+    { "list_get",
+      "Gives one item of a list. Item 0 is the first. Without an item n it stops with an error. To see all "
+      "of them one by one, use for.",
+      "x = [\"a\", \"b\", \"c\"]\n"
+      "print_string(list_get(x, 0))        # a\n"
+      "print(try do: list_get(x, 3) rescue: -1)  # -1\n",
+      "for list_length list_set" },
+    { "list_set",
+      "Puts x in the place of item n. The list itself changes, and the old item isn't freed. There has to "
+      "be an item n already: list_add makes a new one. It gives the list.",
+      "x = [1, 2, 3]\n"
+      "list_set(x, 1, 20)\n"
+      "print_value(x)                      # [1, 20, 3]\n",
+      "list_add list_get" },
+    { "list_add",
+      "Puts x at the end of a list. The list itself changes, and grows as needed. It gives the list, so "
+      "you can go on with |>.",
+      "x = []\n"
+      "list_add(x, 5)\n"
+      "x |> list_add(6) |> list_add(7)\n"
+      "print_value(x)                      # [5, 6, 7]\n",
+      "list_remove list_set [" },
+    { "list_remove",
+      "Takes item n out of a list and gives it to you. The items after it move up by one. list_remove(x, "
+      "0) takes the first, and list_remove(x, list_length(x) - 1) the last.",
+      "x = [\"a\", \"b\", \"c\"]\n"
+      "print_string(list_remove(x, 0))     # a\n"
+      "print_value(x)                      # [\"b\", \"c\"]\n",
+      "list_add list_filter" },
+    { "list_find",
+      "Tells at which place x is in a list, counted from 0, or gives -1 if it isn't there. Texts are "
+      "compared by their letters. To ask only whether it's there, write list_find(x, y) >= 0.",
+      "x = [\"red\", \"green\"]\n"
+      "print(list_find(x, \"green\"))        # 1\n"
+      "print(list_find(x, \"blue\"))         # -1\n",
+      "list_get list_filter map_has" },
+    { "list_sort",
+      "Sorts a list. The list itself changes, and it's also what you get back. Numbers go from low to "
+      "high, and after them the texts, by their bytes, so capital letters come before small ones.\n"
+      "With a function you choose the order. It gets two items, and gives true if the first one belongs in "
+      "front.",
+      "x = [3, 1, 2]\n"
+      "list_sort(x)\n"
+      "print_value(x)                      # [1, 2, 3]\n"
+      "list_sort(x, func a, b -> a > b end)\n"
+      "print_value(x)                      # [3, 2, 1]\n",
+      "func list_map" },
+    { "list_map",
+      "Calls a function with each item of a list and gives a new list of the answers. The first list stays "
+      "as it was. The function is a func, or the name of one of yours with a : in front.",
+      "def double(n) do: n * 2\n"
+      "print_value(list_map([1, 2, 3], :double))  # [2, 4, 6]\n"
+      "print_value(list_map([1, 2, 3], func n -> n + 100 end))  # [101, 102, 103]\n",
+      "list_filter list_reduce for func" },
+    { "list_filter",
+      "Gives a new list with only some of the items: those for which the function gives true. The first "
+      "list stays as it was.",
+      "print_value(list_filter([5, 12, 8, 20], func n -> n >= 10 end))  # [12, 20]\n",
+      "list_map list_find list_reduce" },
+    { "list_reduce",
+      "Makes one value from a whole list. The function gets the value so far and the next item, and gives "
+      "the new value. The first time, the value so far is start. That's how you add up, find the highest, "
+      "or count. For an empty list you get start.",
+      "x = [4, 9, 2]\n"
+      "print(list_reduce(x, 0, func sum, n -> sum + n end))  # 15\n"
+      "high = func a, b -> if a > b do: a else: b end\n"
+      "print(list_reduce(x, 0, high))      # 9\n",
+      "list_map list_filter for" },
+    { "list_join",
+      "Makes one text from a list, with the separator between the items. Numbers become decimal. It's "
+      "string_split the other way around.",
+      "print_string(list_join([\"a\", \"b\", 5], \", \"))  # a, b, 5\n"
+      "print_string(list_join([\"to\", \"day\"], \"\"))  # today\n",
+      "string_split print_value" },
+    { "map_length",
+      "How many keys a map has.",
+      "print(map_length(%{\"Ada\" => 36, \"Mel\" => 40}))  # 2\n",
+      "map_keys list_length" },
+    { "map_get",
+      "Gives the value that belongs to a key, or nil (0) if the map doesn't have that key. If a value can "
+      "be 0 itself, ask map_has to tell the two apart. A text key is compared by its letters.",
+      "ages = %{\"Ada\" => 36, \"baby\" => 0}\n"
+      "print(map_get(ages, \"Ada\"))         # 36\n"
+      "print(map_get(ages, \"Mel\"))         # 0\n"
+      "print(map_has(ages, \"baby\"))        # 1\n",
+      "map_has map_set %" },
+    { "map_set",
+      "Gives a key a value. A new key is added at the end, and for one that's there already the value "
+      "changes. The map itself changes, and it's also what you get back. The map keeps its own copy of a "
+      "text key, but not of a text value.",
+      "count = %{}\n"
+      "for word in [\"tea\", \"milk\", \"tea\"] do\n"
+      "  map_set(count, word, map_get(count, word) + 1)\n"
+      "end\n"
+      "print_value(count)                  # %{\"tea\" => 2, \"milk\" => 1}\n",
+      "map_get map_remove" },
+    { "map_has",
+      "Asks whether a map has a key: 1 if so, and otherwise 0, whatever the key's value is.",
+      "ages = %{\"Ada\" => 36}\n"
+      "print(map_has(ages, \"Ada\"))         # 1\n"
+      "print(map_has(ages, \"Mel\"))         # 0\n",
+      "map_get list_find" },
+    { "map_remove",
+      "Takes a key out of a map and gives you the value it had, or nil (0) if it wasn't there.",
+      "ages = %{\"Ada\" => 36, \"Mel\" => 40}\n"
+      "print(map_remove(ages, \"Ada\"))      # 36\n"
+      "print_value(ages)                   # %{\"Mel\" => 40}\n",
+      "map_set map_has" },
+    { "map_keys",
+      "Gives a new list of the keys, in the order in which they were added. That's how you go through a "
+      "map. The texts in it are copies, so free_all on the list leaves the map as it is.",
+      "ages = %{\"Ada\" => 36, \"Mel\" => 40}\n"
+      "for name in map_keys(ages) do\n"
+      "  print_string(\"#{name}: #{map_get(ages, name)}\")  # Ada: 36, Mel: 40\n"
+      "end\n",
+      "for map_get map_length" },
+    { "free_all",
+      "Gives back a list or a map together with everything in it: the texts, and lists in lists. free(x) "
+      "gives back only the list itself. Use free_all when nothing else needs the items, like after "
+      "string_split. Don't use what was in it afterwards.",
+      "words = string_split(\"one two three\", \" \")\n"
+      "print(list_length(words))           # 3\n"
+      "free_all(words)\n",
+      "free string_split list_folder" },
+    { "allocate",
+      "Gives you a new piece of memory, filled with 0, and you get its address. Say how many bytes you "
+      "need: a 64-bit number takes 8. Keep the address, because you need it to use the memory and to give "
+      "it back with free.\n"
+      "Edit doesn't check that you stay inside. Writing past the end can damage something else in the "
+      "program.",
+      "numbers = allocate(3 * 8)           # (room for 3 numbers)\n"
+      "store_word(numbers, 10)\n"
+      "store_word(numbers + 8, 20)\n"
+      "print(load_word(numbers) + load_word(numbers + 8))  # 30\n"
+      "print(load_word(numbers + 16))      # 0\n"
+      "free(numbers)\n",
+      "free store_word load_word hex_dump" },
+    { "free",
+      "Gives memory back: from allocate, or a text, binary, list, map or func that you don't need anymore. "
+      "After that, don't use the address, and don't free it a second time.\n"
+      "Edit never frees anything by itself, so you decide what lives how long. For a short program it "
+      "doesn't matter, because Linux takes everything back at its end. In a loop that runs for hours it "
+      "does.",
+      "for i in range(1000) do\n"
+      "  text = \"round #{i}\"\n"
+      "  free(text)                        # (without this, 1000 texts would stay)\n"
+      "end\n"
+      "print_string(\"done\")                # done\n",
+      "allocate free_all" },
+    { "bytes_at",
+      "Copies bytes from any place in memory into a new binary. After that edit knows how long it is, so "
+      "print_value, <> and the functions for texts work on it.",
+      "memory = allocate(8)\n"
+      "store_32(memory, 0x04030201)\n"
+      "print_value(bytes_at(memory, 4))    # <<1, 2, 3, 4>>\n"
+      "free(memory)\n",
+      "<< load_byte hex_dump" },
+    { "load_word load_32 load_16 load_byte",
+      "They read a number from memory: load_byte 1 byte, load_16 2 bytes, load_32 4 bytes, and load_word 8 "
+      "bytes, a whole 64-bit word. With more than one byte, the lowest comes first (little-endian), as the "
+      "processor keeps them. For the other order, use byte_swap.\n"
+      "The number is never below 0, except from load_word. An address where there's no memory is an error "
+      "that a rescue can catch.",
+      "x = <<1, 2, 3, 4, 5, 6, 7, 8>>\n"
+      "print(load_byte(x + 2))             # 3\n"
+      "print_hex(load_16(x))               # 0x201\n"
+      "print_hex(load_32(x))               # 0x4030201\n"
+      "print_hex(load_word(x))             # 0x807060504030201\n",
+      "store_word byte_swap string_byte <<" },
+    { "store_word store_32 store_16 store_byte",
+      "They write a number into memory: store_byte 1 byte, store_16 2 bytes, store_32 4 bytes, and "
+      "store_word all 8 bytes of a word. The lowest byte goes first. If the number is too big for the "
+      "place, only its low bytes are written.\n"
+      "Write only into memory that's yours, from allocate or map_file. Edit doesn't check how long it is.",
+      "memory = allocate(16)\n"
+      "store_word(memory, 1000)\n"
+      "store_byte(memory + 8, 300)         # (300 is 256 + 44: only the 44 fits)\n"
+      "print(load_word(memory))            # 1000\n"
+      "print(load_byte(memory + 8))        # 44\n"
+      "free(memory)\n",
+      "load_word allocate free" },
+    { "byte_swap byte_swap_32 byte_swap_16",
+      "They turn the order of the bytes around: byte_swap all 8 bytes of a word, byte_swap_32 the low 4, "
+      "and byte_swap_16 the low 2. The processor keeps the lowest byte first, but network data and many "
+      "file formats have the highest first. So swap after loading, or before storing.",
+      "print_hex(byte_swap_16(0x1234))     # 0x3412\n"
+      "print_hex(byte_swap_32(0x11223344))  # 0x44332211\n"
+      "print_hex(byte_swap(1))             # 0x100000000000000\n",
+      "load_16 load_32 <<" },
+    { "bits",
+      "Takes a few bits out of a number: count bits, from bit start on. Bit 0 is the lowest. Many formats "
+      "pack several small numbers into one, and this gets them out.",
+      "x = 0b1011_0110\n"
+      "print(bits(x, 0, 4))                # 6\n"
+      "print(bits(x, 4, 4))                # 11\n"
+      "print(bits(0xff8800, 8, 8))         # 136\n",
+      "& >>> patch_bit" },
+    { "read_file",
+      "Reads a whole file into new memory and gives it as a text, or as a binary if there are 0 bytes in "
+      "it. If it can't, because there's no such file for example, it stops with an error that a rescue can "
+      "catch. Give the memory back with free. For a very big file, map_file is better.",
+      "write_file(\"help_note.txt\", \"tea\\nmilk\", 8)\n"
+      "text = read_file(\"help_note.txt\")\n"
+      "for line in string_split(text, \"\\n\") do: print_string(line)  # tea, milk\n"
+      "print(try do: read_file(\"/no/such/file\") rescue: 0)  # 0\n",
+      "write_file string_split map_file file_size" },
+    { "write_file",
+      "Writes bytes from memory into a file. If the file is there already, its old content is gone. For a "
+      "text, give the text and its string_length. It gives the number of bytes written, or a negative "
+      "error code. To add at the end of a file, use open with :append.",
+      "text = \"hello\\n\"\n"
+      "print(write_file(\"help_note.txt\", text, string_length(text)))  # 6\n"
+      "code = write_file(\"/no/such/folder/x\", text, 6)\n"
+      "if code < 0 do: print_string(error_text(code))  # No such file or directory\n",
+      "read_file open error_text" },
+    { "file_size",
+      "How many bytes a file has, or a negative error code, for example if there's no such file. It's also "
+      "a quick way to ask whether a file is there.",
+      "write_file(\"help_note.txt\", \"12345\", 5)\n"
+      "print(file_size(\"help_note.txt\"))   # 5\n"
+      "print(file_size(\"/no/such/file\") >= 0)  # 0\n",
+      "read_file error_text" },
+    { "open",
+      "Opens a file or a device, and gives a small number for it, the file descriptor (fd). read, write, "
+      "seek and close want that number. Below 0 it's an error code.\n"
+      "The mode is :read, :write (makes the file, or empties it), :append (adds at the end) or "
+      ":read_write. For a whole file at once, read_file and write_file are shorter.",
+      "fd = open(\"help_log.txt\", :write)\n"
+      "if fd < 0 do: raise(error_text(fd))\n"
+      "write(fd, \"one\\n\", 4)\n"
+      "close(fd)\n"
+      "fd = open(\"help_log.txt\", :append)\n"
+      "write(fd, \"two\\n\", 4)\n"
+      "close(fd)\n"
+      "write_string(read_file(\"help_log.txt\"))  # one, two\n",
+      "read write seek close error_text" },
+    { "read",
+      "Reads up to length bytes from an open file into your memory, and gives how many it really got. That "
+      "can be fewer than you asked for. 0 means that the file is at its end, and below 0 it's an error "
+      "code. The next read goes on where this one stopped.",
+      "write_file(\"help_note.txt\", \"abcdef\", 6)\n"
+      "fd = open(\"help_note.txt\", :read)\n"
+      "memory = allocate(100)\n"
+      "print(read(fd, memory, 4))          # 4\n"
+      "print(read(fd, memory, 100))        # 2\n"
+      "print(read(fd, memory, 100))        # 0\n"
+      "close(fd)\n"
+      "free(memory)\n",
+      "open seek read_file allocate" },
+    { "write",
+      "Writes length bytes from memory to an open file, and gives how many were written, or a negative "
+      "error code. For a text, that's write(fd, text, string_length(text)). fd 1 is the normal output, and "
+      "fd 2 is the one for errors.",
+      "write(1, \"hello\\n\", 6)              # hello\n",
+      "open write_file print_string" },
+    { "seek",
+      "Moves to another place in an open file: the next read or write is there. The offset is counted in "
+      "bytes from :start, :current (where you are now) or :end, and can be below 0. It gives the new "
+      "place, counted from the start.",
+      "write_file(\"help_note.txt\", \"abcdef\", 6)\n"
+      "fd = open(\"help_note.txt\", :read)\n"
+      "memory = allocate(8)\n"
+      "print(seek(fd, -2, :end))           # 4\n"
+      "read(fd, memory, 2)\n"
+      "print_string(memory)                # ef\n"
+      "close(fd)\n"
+      "free(memory)\n",
+      "read write open" },
+    { "close",
+      "Closes a file that open gave you. Afterwards its number isn't yours anymore. A program can only "
+      "have a certain number of files open (often 1024), so close each one when you're done. It gives 0, "
+      "or a negative error code.",
+      "fd = open(\"/dev/null\", :read)\n"
+      "print(close(fd))                    # 0\n",
+      "open tcp_close" },
+    { "ioctl",
+      "Asks a device something that isn't reading or writing, like the size of a terminal or the speed of "
+      "a serial port. Which requests there are depends on the device: the manual pages (man ioctl) and the "
+      "kernel's header files have the numbers. argument is a number or an address, as the request wants "
+      "it. It gives what the kernel answers, or a negative error code.",
+      "# 0x5413 asks a terminal for its size\n"
+      "size = allocate(8)\n"
+      "if ioctl(1, 0x5413, size) == 0 do\n"
+      "  print(load_16(size))              # (its rows)\n"
+      "end\n"
+      "free(size)\n",
+      "open system_call error_text" },
+    { "map_file",
+      "Makes a file look like memory: you get an address, and the bytes of the file are there. Reading "
+      "with load_byte, hex_dump and the like needs no copy, even for a file of many gigabytes. Storing "
+      "there changes the file itself, if you may write to it.\n"
+      "offset is where in the file to start, and length how many bytes. A length of 0 goes up to the end. "
+      "If it can't, it stops with an error. Let go of it with unmap.",
+      "program = map_file(\"/proc/self/exe\", 0, 64)\n"
+      "print_hex(byte_swap_32(load_32(program)))  # 0x7f454c46\n"
+      "unmap(program, 64)\n",
+      "unmap hex_dump load_32 read_file" },
+    { "unmap",
+      "Lets go of memory from map_file. Give the same address and the length. The file stays, with "
+      "whatever you changed. Afterwards the address can't be used anymore.",
+      "file = map_file(\"/proc/self/exe\", 0, 4096)\n"
+      "print(unmap(file, 4096))            # 0\n",
+      "map_file free" },
+    { "error_text",
+      "Tells in words what a negative error code from Linux means. open, read, write and the other "
+      "functions for files give such codes instead of stopping. The text is new memory.",
+      "fd = open(\"/no/such/file\", :read)\n"
+      "if fd < 0 do: print_string(error_text(fd))  # No such file or directory\n",
+      "open system_call raise" },
+    { "system_call",
+      "Calls the Linux kernel directly, for everything that has no function of its own. The number says "
+      "which call (man 2 syscalls lists them), and it's a different one on x86-64 and on ARM64. After it "
+      "come always 5 arguments: put 0 where the call needs none. It gives the kernel's answer, or a "
+      "negative error code.",
+      "# getpid, the number of this program: 39 on x86-64, 172 on ARM64\n"
+      "number = if string_equal(__machine__, \"x86-64\") do: 39 else: 172\n"
+      "print(system_call(number, 0, 0, 0, 0, 0) > 0)  # 1\n",
+      "__machine__ error_text ioctl library_open" },
+    { "time",
+      "The time now, as the number of seconds since the start of 1970 (UTC). To measure how long something "
+      "takes, time_milliseconds is finer. For a date to read, ask the date program.",
+      "print(time() > 1_700_000_000)       # 1\n"
+      "date = command_output(\"date -u -d @0 +%Y\")\n"
+      "write_string(date)                  # 1970\n",
+      "time_milliseconds sleep" },
+    { "time_milliseconds",
+      "The time now, in milliseconds (thousandths of a second) since the start of 1970. Ask before and "
+      "after something, and the difference is how long it took.",
+      "start = time_milliseconds()\n"
+      "sleep(20)\n"
+      "print(time_milliseconds() - start >= 20)  # 1\n",
+      "time sleep" },
+    { "sleep",
+      "Waits. The number is in milliseconds: sleep(1000) is one second. The program does nothing in that "
+      "time and uses no processor. Ctrl+C stops it.",
+      "for i in range(3, 0, -1) do\n"
+      "  print(i)                          # 3, 2, 1\n"
+      "  sleep(10)\n"
+      "end\n",
+      "time_milliseconds" },
+    { "random",
+      "Gives a number by chance, from 0 up to but not with limit. random(6) + 1 is a die. The numbers come "
+      "from the Linux kernel, and are good enough for passwords.",
+      "die = random(6) + 1\n"
+      "print(die >= 1 and die <= 6)        # 1\n"
+      "colors = [\"red\", \"green\", \"blue\"]\n"
+      "pick = list_get(colors, random(list_length(colors)))\n"
+      "print(list_find(colors, pick) >= 0)  # 1\n",
+      "list_get time" },
+    { "environment",
+      "Gives a setting of the shell as a new text: environment(\"HOME\") is your home folder. Without a "
+      "setting of that name it's nil, and with \"or\" you can give a value for that case.",
+      "home = environment(\"HOME\") or \"/\"\n"
+      "print(string_byte(home, 0) == 47)   # 1\n"
+      "print(environment(\"NO_SUCH_SETTING\"))  # 0\n",
+      "or run_command __pwd__" },
+    { "run_command",
+      "Runs a command as if you had typed it in a shell, and waits until it's done. What it prints goes to "
+      "the screen. It gives the command's exit code: 0 is fine, and 127 means there's no such command.\n"
+      "Never put a text from someone else into a command: \"; rm -rf ~\" in it would run too.",
+      "print(run_command(\"test -d /\"))     # 0\n"
+      "print(run_command(\"exit 3\"))        # 3\n",
+      "command_output exit system_call" },
+    { "command_output",
+      "Runs a command and gives you what it printed, as a new text, instead of showing it. The new line at "
+      "the end is still in it. The same warning goes for it: never put a text from someone else into a "
+      "command.",
+      "text = command_output(\"echo hello\")\n"
+      "print(string_length(text))          # 6\n"
+      "print_string(string_replace(text, \"\\n\", \"\"))  # hello\n"
+      "free(text)\n",
+      "run_command string_replace string_split" },
+    { "list_folder",
+      "Gives a sorted list of the names in a folder, files and folders alike, without the path in front. "
+      "\".\" is the folder you're in. If it can't, it stops with an error. The list and its texts are new "
+      "memory, so give them back with free_all.",
+      "names = list_folder(\"/proc/self\")\n"
+      "print(list_find(names, \"maps\") >= 0)  # 1\n"
+      "free_all(names)\n",
+      "__pwd__ file_size free_all for" },
+    { "tcp_connect",
+      "Connects to another computer, or to a program on this one. host is a name or an address like "
+      "\"127.0.0.1\", and port a number: 80 is for web pages. It gives a file descriptor (fd) for tcp_send, "
+      "tcp_recv and tcp_close, or -1 if it didn't work. What's sent isn't encrypted.",
+      "# fd = tcp_connect(\"example.com\", 80)\n"
+      "# tcp_send(fd, \"GET / HTTP/1.0\\r\\nHost: example.com\\r\\n\\r\\n\")\n"
+      "# print_string(tcp_recv(fd, 4096))\n"
+      "print(tcp_connect(\"127.0.0.1\", 1))  # -1\n",
+      "tcp_send tcp_recv tcp_close tcp_listen" },
+    { "tcp_listen",
+      "Opens a port, so that others can connect to this program. It gives an fd for tcp_accept, or -1, for "
+      "example because the port is taken already. The address \"127.0.0.1\" lets in only this computer, and "
+      "\"\" everyone who can reach it. Ports below 1024 need special rights.",
+      "server = tcp_listen(\"127.0.0.1\", 0)  # (port 0: Linux picks a free one)\n"
+      "print(server >= 0)                  # 1\n"
+      "tcp_close(server)\n"
+      "# client = tcp_accept(server) would wait for someone here\n",
+      "tcp_accept tcp_close tcp_connect" },
+    { "tcp_accept",
+      "Waits until someone connects to a port from tcp_listen, and gives an fd for that one connection, or "
+      "-1. Everything stands still until then. A server does it in a loop: accept, talk, close, and again.",
+      "def serve(server) do\n"
+      "  while true do\n"
+      "    client = tcp_accept(server)\n"
+      "    tcp_send(client, \"hello\\n\")\n"
+      "    tcp_close(client)\n"
+      "  end\n"
+      "end\n"
+      "# serve(tcp_listen(\"127.0.0.1\", 8080))\n",
+      "tcp_listen tcp_recv tcp_send" },
+    { "tcp_send",
+      "Sends a text or a binary over a connection. It gives the number of bytes sent, or -1. If the other "
+      "side reads slowly, it can be fewer than the whole.",
+      "def say(fd, text) do\n"
+      "  if tcp_send(fd, text) < 0 do: raise(\"the connection is gone\")\n"
+      "end\n"
+      "print(try do: say(-1, \"hi\") rescue: 0)  # 0\n",
+      "tcp_recv tcp_connect <<" },
+    { "tcp_recv",
+      "Waits for data on a connection and gives what came in, as a new text, or as a binary if there are 0 "
+      "bytes in it. most is how many bytes you want at once, up to 65536. You may get only a part of what "
+      "was sent, so read on until you have it all. \"\" means that the other side has closed the connection, "
+      "or that there was an error.",
+      "def read_all(fd) do\n"
+      "  all = \"\"\n"
+      "  while true do\n"
+      "    part = tcp_recv(fd, 4096)\n"
+      "    if string_length(part) == 0 do: return all\n"
+      "    all = all <> part\n"
+      "  end\n"
+      "end\n",
+      "tcp_send tcp_close string_length" },
+    { "tcp_close",
+      "Closes a connection, or a port from tcp_listen. The other side then gets \"\" from its tcp_recv. It "
+      "gives 0, or -1.",
+      "server = tcp_listen(\"127.0.0.1\", 0)\n"
+      "print(tcp_close(server))            # 0\n",
+      "tcp_connect tcp_accept close" },
+    { "source",
+      "Gives the source of a function as a new text, as it is now: after an alter it's the new code, with "
+      "the baked values in it. The layout is edit's own and comments aren't in it. It's only for your "
+      "functions, because edit's own are written in C.",
+      "def price(x) do: x + 1\n"
+      "write_string(source(:price))        # def price(x) do, (x + 1), end\n",
+      "rewrite inspect_ast alter" },
+    { "rewrite",
+      "Compiles a text with one or more defs in it, and replaces those functions, or makes new ones. "
+      "That's how a program can write code for itself: put the text together, and rewrite it. It gives the "
+      "version, or 0 if the text has a mistake, and then everything stays as it was.\n"
+      "alter does the same with code that stands in the program. Never rewrite a text from someone you "
+      "don't trust.",
+      "def f(x) do: x + 1\n"
+      "print(f(10))                        # 11\n"
+      "rewrite(string_replace(source(:f), \"+\", \"*\"))\n"
+      "print(f(10))                        # 10\n"
+      "revert(:f)\n"
+      "print(f(10))                        # 11\n",
+      "alter source revert bake" },
+    { "revert",
+      "Goes back to the version a function had before the last alter, rewrite or patch. Do it again to go "
+      "back further. It gives the number of the version that runs now, or 0 if there's none before.",
+      "def f(x) do: x + 1\n"
+      "alter f(x) do x + 2 end\n"
+      "print(f(0))                         # 2\n"
+      "revert(:f)\n"
+      "print(f(0))                         # 1\n",
+      "versions alter patch_hex" },
+    { "versions",
+      "How many versions a function has: 1 for a new one, and one more with each alter, rewrite or patch. "
+      ":history f shows them all at the prompt.",
+      "def f(x) do: x\n"
+      "print(versions(:f))                 # 1\n"
+      "alter f(x) do x + 1 end\n"
+      "print(versions(:f))                 # 2\n",
+      "revert alter" },
+    { "rename",
+      "Gives a variable or parameter inside a function another name, and compiles the function again. What "
+      "the function does stays the same. The names are written with a : in front. It gives the number of "
+      "the new version.",
+      "def area(a, b) do: a * b\n"
+      "rename(:area, :a, :width)\n"
+      "write_string(source(:area))         # def area(width, b) do, (width * b), end\n",
+      "source rewrite string_replace" },
+    { "snapshot",
+      "Writes the program as it is now to a file: its functions with all the changes made to them, and its "
+      "@attributes. So a program that rewrote itself can be kept. It gives 1, or 0 if it can't write the "
+      "file.",
+      "def f(x) do: x\n"
+      "alter f(x) do x + 5 end\n"
+      "print(snapshot(\"help_snapshot.edit\"))  # 1\n"
+      "text = read_file(\"help_snapshot.edit\")\n"
+      "print(string_contains(text, \"x + 5\"))  # 1\n",
+      "source load_file alter" },
+    { "library_open",
+      "Opens a C library, so that you can call its functions. \"\" is the C library that's always there, "
+      "\"libm.so.6\" is one that the system finds by its name, and \"./mine.so\" is your own file. It gives a "
+      "value for library_function, or stops with an error. EXTENDING.txt shows how to write one.\n"
+      "C code can do anything, and edit can't check it. Wrong arguments can crash the program.",
+      "c = library_open(\"\")\n"
+      "absolute = library_function(c, \"labs\")\n"
+      "print(absolute.(-5))                # 5\n"
+      "library_close(c)\n",
+      "library_function signed_32 library_close" },
+    { "library_function",
+      "Gives the address of a function in a library from library_open. Put it in a variable and call it "
+      "with a dot. You can give up to 6 numbers or addresses, and get one back. Functions that work with "
+      "float or double don't fit. If there's no such function, it stops with an error.",
+      "c = library_open(\"\")\n"
+      "strlen = library_function(c, \"strlen\")\n"
+      "print(strlen.(\"hello\"))             # 5\n"
+      "library_close(c)\n",
+      "library_open signed_32 address.()" },
+    { "library_close",
+      "Closes a library. The addresses of its functions can't be called after that, so do it at the end, "
+      "or not at all: Linux closes everything when the program ends.",
+      "c = library_open(\"\")\n"
+      "library_close(c)\n"
+      "print_string(\"closed\")              # closed\n",
+      "library_open library_function" },
+    { "signed_32",
+      "Many C functions give an int, which has only 32 bits. If it's below 0, edit would see a big number "
+      "instead: -1 looks like 4294967295. signed_32 makes the right number of it. For a C function that "
+      "gives a long or an address, you don't need it.",
+      "print(signed_32(0xffffffff))        # -1\n"
+      "print(signed_32(5))                 # 5\n"
+      "c = library_open(\"\")\n"
+      "to_number = library_function(c, \"atoi\")\n"
+      "print(signed_32(to_number.(\"-12\")))  # -12\n",
+      "library_function << load_32" },
+    { "inspect_ast",
+      "Shows the source of a function as edit keeps it. source(:f) gives the same as a text, for use in a "
+      "program.",
+      "def f(x) do: x + 1\n"
+      "inspect_ast(:f)                     # (shows def f(x) do ...)\n",
+      "source inspect_asm inspect_all" },
+    { "inspect_asm",
+      "Shows the machine code of a function as instructions: on each line the offset, the bytes, and what "
+      "they do. That's what the processor really runs. The offsets are the ones that patch_hex wants. :asm "
+      "f is the same at the prompt.",
+      "def f(x) do: x + 10\n"
+      "inspect_asm(:f)                     # (shows push rbp, mov rbp, rsp, ...)\n",
+      "inspect_hex patch_hex code_address" },
+    { "inspect_hex",
+      "Shows the machine code of a function as bytes in hex, with the offset in front of each line. The "
+      "offsets are the ones for read_byte and patch_hex. :hex f is the same at the prompt.",
+      "def f(x) do: x + 10\n"
+      "inspect_hex(:f)                     # (one of the bytes is 0a, the 10)\n",
+      "inspect_asm patch_hex hex_dump" },
+    { "inspect_binary",
+      "Shows the machine code of a function as bits. Handy before a patch_bit, to see which bit to change. "
+      ":binary f is the same at the prompt.",
+      "def f(x) do: x + 10\n"
+      "inspect_binary(:f)                  # (its bytes, each as 8 bits)\n",
+      "patch_bit inspect_hex" },
+    { "inspect_all",
+      "Shows everything about a function, one after the other: its source, its instructions, its bytes and "
+      "its bits. :all f is the same at the prompt.",
+      "def f(x) do: x + 10\n"
+      "inspect_all(:f)                     # (source, instructions, bytes and bits)\n",
+      "inspect_ast inspect_asm inspect_hex inspect_binary" },
+    { "code_address",
+      "Tells where in memory the machine code of a function is, or gives 0 if there's no such function. "
+      "You can call that address with a dot, or give it to another function. The address stays with this "
+      "version: after an alter, ask again to get the new one.",
+      "def double(x) do: x * 2\n"
+      "f = code_address(:double)\n"
+      "print(f.(21))                       # 42\n"
+      "alter double(x) do x * 3 end\n"
+      "print(f.(21))                       # 42\n"
+      "print(code_address(:double).(21))   # 63\n",
+      "address.() func code_length" },
+    { "code_length",
+      "How many bytes of machine code a function has, or -1 if there's no such function. Together with "
+      "code_address you can read all of it.",
+      "def f(x) do: x\n"
+      "size = code_length(:f)\n"
+      "print(size > 0)                     # 1\n"
+      "code = bytes_at(code_address(:f), size)\n"
+      "print(string_length(code) == size)  # 1\n",
+      "code_address inspect_hex read_byte" },
+    { "read_byte peek",
+      "Gives one byte of a function's machine code. The offset is counted from its first byte, as "
+      "inspect_hex and inspect_asm show it. peek is another name for it.",
+      "def f(x) do: x\n"
+      "print(read_byte(:f, 0) == load_byte(code_address(:f)))  # 1\n",
+      "patch_hex inspect_hex code_length" },
+    { "patch_hex patch_byte poke",
+      "Writes bytes straight into a function's machine code, from this offset on. Look up the offset with "
+      "inspect_asm first. You can give several bytes at once. The patched code is a new version, so "
+      "revert(:f) takes the change back. It gives the number of that version. patch_byte and poke are "
+      "other names for it.\n"
+      "The bytes are the processor's own, so x86-64 and ARM64 need different ones. Wrong bytes can crash "
+      "the program. 04_mel_patch.edit is a whole example.",
+      "def add_ten(x) do: x + 10\n"
+      "if string_equal(__machine__, \"x86-64\") do\n"
+      "  # find the byte 0a, which is the 10, and make it 42\n"
+      "  at = 0\n"
+      "  while read_byte(:add_ten, at) != 10 do: at = at + 1\n"
+      "  patch_hex(:add_ten, at, 42)\n"
+      "  print(add_ten(5))                 # (47)\n"
+      "  revert(:add_ten)\n"
+      "end\n"
+      "print(add_ten(5))                   # 15\n",
+      "inspect_asm read_byte patch_bit revert" },
+    { "patch_bit",
+      "Sets a single bit in a function's machine code to 0 or 1. offset says which byte, and bit which of "
+      "its bits: 0 is the lowest, 7 the highest. The changed code is a new version, so revert(:f) takes it "
+      "back.",
+      "def add_ten(x) do: x + 10\n"
+      "if string_equal(__machine__, \"x86-64\") do\n"
+      "  at = 0\n"
+      "  while read_byte(:add_ten, at) != 10 do: at = at + 1\n"
+      "  patch_bit(:add_ten, at, 0, 1)\n"
+      "  print(add_ten(5))                 # (16: with bit 0 set, the 10 is 11)\n"
+      "  revert(:add_ten)\n"
+      "end\n"
+      "print(add_ten(5))                   # 15\n",
+      "patch_hex inspect_binary bits" },
+    { NULL, NULL, NULL, NULL },
+};

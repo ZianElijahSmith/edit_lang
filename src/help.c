@@ -1,5 +1,5 @@
 /* What everything is: the text behind :help, and the hints in error messages. tests/run_tests.sh checks that every
- * builtin has an entry here. LANGUAGE.txt says the same at more length. */
+ * builtin has an entry here, and a longer text with an example in help_details.c. */
 #include "edit.h"
 #include "builtins.h"
 #include "prompt.h"
@@ -13,7 +13,7 @@ typedef struct { const char *name, *title; } Topic;
 static const Topic TOPICS[] = {
     { "language", "The language" },
     { "program",  "The program and its files" },
-    { "print",    "Printing, and reading what someone types" },
+    { "printing",    "Printing, and reading what someone types" },
     { "text",     "Text (a text is the address of its bytes, with a 0 at the end)" },
     { "lists",    "Lists and maps ([1, 2] and %{\"a\" => 1}: like a text, they are addresses. They change in place)" },
     { "memory",   "Memory (a word is an address when you use it as one)" },
@@ -31,18 +31,20 @@ typedef struct { const char *topic, *usage, *words, *text; } HelpEntry;
 
 static const HelpEntry ENTRIES[] = {
     { "language", "def add(x, y) do: x + y",      "def do end",      "a function; or on more lines, do ... end" },
+    { "language", "defmodule Name do ... end",      "defmodule",       "groups functions, as in Elixir; the name isn't used" },
+    { "language", "def main() do ... end",         "main",            "yours to define: runs by itself in a file that has only functions" },
     { "language", "def f(n) when n > 0 do: 1",    "when",            "a clause with a condition; clauses are tried in order" },
     { "language", "x = 5",                         "=",               "a variable" },
     { "language", "@limit = 10",                   "@",               "a value shared by the whole program, kept inside its machine code" },
-    { "language", "0xff  \"text\"  :name",         "true false nil",  "every value is one 64-bit word; true is 1, false and nil are 0" },
-    { "language", "\"5 + 5 = #{5 + 5}\"",          "#",               "a number or a text inside a new text" },
-    { "language", "+ - * / %  << >> >>>  & | ^",   NULL,              "whole numbers and their bits; / rounds toward 0. A line that ends in an operator goes on on the next" },
-    { "language", "== != < <= > >=  and or not",   "and or not",      "1 or 0; == compares words, string_equal compares texts" },
+    { "language", "0xff  \"text\"  :name",         "true false nil atom",  "every value is one 64-bit word; true is 1, false and nil are 0" },
+    { "language", "\"5 + 5 = #{5 + 5}\"",          "# #{",               "a number or a text inside a new text" },
+    { "language", "+ - * / %  << >> >>>  & | ^",   "+ - * / % >>> & | ^",         "whole numbers and their bits; / rounds toward 0. A line that ends in an operator goes on on the next" },
+    { "language", "== != < <= > >=  and or not",   "== != < <= > >= and or not && || !",      "1 or 0; == compares words, string_equal compares texts" },
     { "language", "a <> b",                        "<>",              "two texts joined into a new one" },
     { "language", "<<1, x::16, \"text\", 0>>",      "<< >> :: binary little big", "a binary: new memory with these bytes. x::16 is 16 bits, x::32-little turns them around, name::binary puts in a text" },
     { "language", "<<a::16, rest::binary>> = x",    "signed size",     "takes a binary or a text apart; also in case and def. a::16-signed can be below 0, name::binary-size(n) is n bytes, a number or \"text\" has to be there" },
-    { "language", "[1, \"two\", x]",               "[ ]",             "a list: list_get(x, 0) is its first item, list_add(x, 5) adds one" },
-    { "language", "%{\"a\" => 1, :b => 2}",        "%{ } =>",         "a map from keys to values: map_get(x, \"a\"), map_set(x, \"a\", 5)" },
+    { "language", "[1, \"two\", x]",               "[ ] []",          "a list: list_get(x, 0) is its first item, list_add(x, 5) adds one" },
+    { "language", "%{\"a\" => 1, :b => 2}",        "% %{ { } =>",     "a map from keys to values: map_get(x, \"a\"), map_set(x, \"a\", 5)" },
     { "language", "x |> f(y)",                     "|>",              "f(x, y)" },
     { "language", "if x > 5 do ... else ... end",  "if else unless",  "unless is \"if not\"; short: if x > 5 do: 1 else: 2" },
     { "language", "cond do x < 0 -> 1 ... end",    "cond",            "the first line whose condition is true" },
@@ -52,7 +54,7 @@ static const HelpEntry ENTRIES[] = {
     { "language", "f = func x -> x * 2 end",       "func lambda",     "a function without a name, as a value: f.(5) calls it. lambda is the same. It keeps the outside variables it uses, as they are now" },
     { "language", "try do ... rescue problem ... end", "try rescue", "an error in the first part runs the second, and problem is the message; short: try do: f() rescue: 0" },
     { "language", "return x",                      "return",          "leaves the function with x" },
-    { "language", "address.(x, y)",                NULL,              "calls the function at an address: a func, code_address(:f), or one of a C library" },
+    { "language", "address.(x, y)",                "address address. .",         "calls the function at an address: a func, code_address(:f), or one of a C library" },
     { "language", "__file__",                      "__file__",        "the path of the file this code is in; nil (0) at the prompt" },
     { "language", "__line__",                      "__line__",        "the number of the line it's on" },
     { "language", "__function__",                  "__function__",    "the name of the function it's in, as a text; nil in top-level code" },
@@ -63,7 +65,7 @@ static const HelpEntry ENTRIES[] = {
     { "language", "__builtins__",                   "__builtins__",    "a text of every builtin name: keywords, functions and variables. list_find(string_split(__builtins__, \" \"), \"range\") >= 0 asks for one" },
     { "language", "__debug__",                      "__debug__",       "the last error and what you typed; nil until one happens: print_string(__debug__)" },
     { "language", "__debug__length__",              "__debug__length__", "how many lines __debug__ keeps (16); you may set it, from 1 to 1000: __debug__length__ = 40" },
-    { "language", "# text",                        "comment",         "a comment, up to the end of the line" },
+    { "language", "# text",                        "# comment",         "a comment, up to the end of the line" },
 
     { "program", "argument(n)",          NULL, "word n after the file name on the command line (0 is the first), or 0" },
     { "program", "argument_count()",     NULL, "how many words there are after the file name" },
@@ -71,13 +73,13 @@ static const HelpEntry ENTRIES[] = {
     { "program", "load_file(path)",      NULL, "runs another file here: its functions and @attributes stay" },
     { "program", "raise(text)",          NULL, "stops with this error, or goes to the rescue of the try around it. A number becomes its text" },
 
-    { "print", "print(x)",               NULL, "a number; for a text use print_string" },
-    { "print", "print_hex(x)",           NULL, "a number in hex" },
-    { "print", "print_string(text)",     NULL, "a text and a new line" },
-    { "print", "write_string(text)",     NULL, "a text without the new line" },
-    { "print", "print_value(x)",         NULL, "what x is: a number, a text in quotes, a list or a map with everything in it" },
-    { "print", "read_line()",            NULL, "waits for a line and gives it as a new text; nil (0) at the end (Ctrl+D)" },
-    { "print", "hex_dump(address, length)", NULL, "memory, in hex and as text" },
+    { "printing", "print(x)",               NULL, "a number; for a text use print_string" },
+    { "printing", "print_hex(x)",           NULL, "a number in hex" },
+    { "printing", "print_string(text)",     NULL, "a text and a new line" },
+    { "printing", "write_string(text)",     NULL, "a text without the new line" },
+    { "printing", "print_value(x)",         NULL, "what x is: a number, a text in quotes, a list or a map with everything in it" },
+    { "printing", "read_line()",            NULL, "waits for a line and gives it as a new text; nil (0) at the end (Ctrl+D)" },
+    { "printing", "hex_dump(address, length)", NULL, "memory, in hex and as text" },
 
     { "text", "string_length(text)",     NULL, "its length in bytes" },
     { "text", "string_equal(a, b)",      NULL, "1 if both are the same text, or else 0 (== compares their addresses)" },
@@ -164,7 +166,7 @@ static const HelpEntry ENTRIES[] = {
     { "network", "tcp_close(fd)",          NULL, "closes it" },
 
     { "change", "alter add(x, y) do x - y end", "alter", "replaces a function; calls already running finish in the old code" },
-    { "change", "alter f(x) do x * bake(y) end", "bake", "puts the value of y, as it is now, into the new code" },
+    { "change", "alter f(x) do x * bake(y) end", "bake", "works out y once, now, and puts its value into the new code as a fixed number" },
     { "change", "once do ... end",         "once", "runs one time, then patches itself away" },
     { "change", "source(:f)",              NULL, "its source, as a text: print_string(source(:f))" },
     { "change", "rewrite(text)",           NULL, "compiles a text with one or more defs in it" },
@@ -191,17 +193,22 @@ static const HelpEntry ENTRIES[] = {
 };
 #define ENTRY_COUNT (sizeof(ENTRIES) / sizeof(ENTRIES[0]))
 
-static bool entry_is(const HelpEntry *entry, const char *name) {
+/* Whether name is one of the words in a text like "if else unless" */
+static bool has_word(const char *words, const char *name) {
     size_t length = strlen(name);
-    const char *word = entry->words;
-    if (!word) return strncmp(entry->usage, name, length) == 0 && entry->usage[length] == '(';
-    while (*word) {
-        size_t size = strcspn(word, " ");
-        if (size == length && memcmp(word, name, length) == 0) return true;
-        word += size;
-        while (*word == ' ') word++;
+    while (*words) {
+        size_t size = strcspn(words, " ");
+        if (size == length && memcmp(words, name, length) == 0) return true;
+        words += size;
+        while (*words == ' ') words++;
     }
     return false;
+}
+
+static bool entry_is(const HelpEntry *entry, const char *name) {
+    size_t length = strlen(name);
+    if (entry->words) return has_word(entry->words, name);
+    return strncmp(entry->usage, name, length) == 0 && entry->usage[length] == '(';
 }
 
 static const HelpEntry *find_entry(const char *name) {
@@ -270,6 +277,40 @@ static void show_entry(const HelpEntry *entry) {
     show_code(stdout, entry->usage);
     if (length > 34) printf("\n  %-34s  %s\n", "", entry->text);
     else             printf("%*s  %s\n", 34 - length, "", entry->text);
+}
+
+/* A text in lines that fit the window, and a new line where it has one. Letters like é count as one. */
+static void show_wrapped(const char *text) {
+    size_t columns = screen_columns() < 90 ? screen_columns() : 90, used = 0;
+    while (*text) {
+        size_t size = strcspn(text, " \n"), letters = 0;
+        for (size_t i = 0; i < size; i++) letters += ((unsigned char)text[i] & 0xc0) != 0x80;
+        if (used > 0 && used + 1 + letters >= columns) { putchar('\n'); used = 0; }
+        used += (size_t)printf(used == 0 ? "  " : " ") + letters;
+        fwrite(text, 1, size, stdout);
+        text += size;
+        if (*text == '\n') { putchar('\n'); used = 0; }
+        if (*text) text++;
+    }
+    putchar('\n');
+}
+
+/* The long part of :help NAME */
+static void show_detail(const HelpDetail *detail) {
+    putchar('\n');
+    show_wrapped(detail->text);
+    printf("\n%sExample%s\n", color(COLOR_INFO), color_end());
+    for (const char *line = detail->example; *line; ) {
+        char part[200];
+        size_t length = strcspn(line, "\n");
+        snprintf(part, sizeof(part), "%.*s", (int)length, line);
+        if (length) fputs("  ", stdout);
+        show_code(stdout, part);
+        putchar('\n');
+        line += length + (line[length] == '\n');
+    }
+    printf("\n%sSee also%s\n", color(COLOR_INFO), color_end());
+    show_wrapped(detail->see);
 }
 
 static void show_topic(const Topic *topic) {
@@ -477,7 +518,7 @@ static const char *const COMMAND_LINES[] = {
     "  :history f       all versions of f; :revert f goes back to the one before",
     "  :load FILE       runs a file here, like :load tools.edit; its functions stay",
     "  :colors light    for a light window; or dark, or off (EDIT_COLORS=light is for always)",
-    "  :help NAME       one function or word, like :help print",
+    "  :help NAME       one function or word, with an example, like :help bake",
     "  :quit            leaves (Ctrl+D too)",
 };
 #define COMMAND_LINE_COUNT (sizeof(COMMAND_LINES) / sizeof(COMMAND_LINES[0]))
@@ -677,5 +718,7 @@ bool help_show_topic(Runtime *rt, const char *name) {
         show_entry(&ENTRIES[i]);
         found = true;
     }
+    for (const HelpDetail *detail = HELP_DETAILS; found && detail->names; detail++)
+        if (has_word(detail->names, name)) show_detail(detail);   /* two for %, which divides and makes a map */
     return found;
 }

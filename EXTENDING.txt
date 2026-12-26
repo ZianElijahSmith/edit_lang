@@ -204,6 +204,15 @@ Tab, :functions and the messages about a wrong number of arguments use it too:
 
     { "text", "string_repeat(text, times)", NULL, "a new text: this one, so many times" },
 
+And the longer text for ":help string_repeat", in src/help_details.c: the name, what it
+does, an example, and what else to look at. The tests run the example, and compare what
+it prints with the comments in it:
+
+    { "string_repeat",
+      "Gives a new text with the same text so many times in a row.",
+      "print_string(string_repeat(\"ab\", 3))  # ababab\n",
+      "string_concat" },
+
 STEP 5. A test, in tests/run_tests.sh, before the part that prints how many passed. Test
 the mistakes too:
 

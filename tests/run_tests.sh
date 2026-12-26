@@ -760,6 +760,28 @@ for name in $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/built
 done
 assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
 
+# ... and so does every word of the language, with a longer text and an example (src/help_details.c)
+names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{"
+missing=$(set -f; for name in $names; do printf 'print_string("=== %s")\n:help %s\n' "${name//#/\\#}" "$name"; done | "$BIN" 2>&1 |
+  awk '/^=== / { if (name != "" && !seen) print name; name = $2; seen = 0 } /^Example$/ { seen = 1 } END { if (!seen) print name }')
+assert_eq "every word and builtin has a longer help text" "" "$missing"
+
+# Each example prints what its comments say. A comment in parentheses is only a remark.
+full_path=$(cd "$(dirname "$BIN")" && pwd)/$(basename "$BIN")
+mkdir -p "$TMP/examples"
+(set -f; for name in $names; do echo ":help $name"; done) | "$BIN" 2>&1 | awk -v folder="$TMP/examples" '
+  /^See also$/ { if (inside && !(code in done)) { done[code] = 1; file = folder "/" ++count ".edit"; printf "%s", code > file; close(file) } inside = 0 }
+  inside { line = $0; sub(/^  /, "", line); code = code line "\n" }
+  /^Example$/ { inside = 1; code = "" }'
+wrong=
+for file in "$TMP/examples"/*.edit; do
+  want=$(sed -nE '/^ *#/d; s/^.* # +([^(].*)$/\1/p' "$file" | paste -sd'\t' | sed 's/\t/, /g')
+  got=$(cd "$TMP" && "$full_path" -e "$(cat "$file")" 2>&1 < /dev/null | sed 's/^ *//' | paste -sd'\t' | sed 's/\t/, /g')
+  if grep -q '# (' "$file"; then [[ "$got" == *"$want"* && "$got" != *"edit: "* ]]; else [ "$got" = "$want" ]; fi ||
+    wrong="$wrong[$(head -3 "$file") ... want: $want, got: ${got:0:200}]"
+done
+assert_eq "every example in :help is right" "100 or more:" "$([ "$(ls "$TMP/examples" | wc -l)" -ge 100 ] && echo "100 or more:$wrong")"
+
 own=$(prompt :functions | grep '^  ' | grep -oE '[a-z_0-9]+\(' | sort -u)
 missing=
 for name in $(cut -d' ' -f1 <<< "$builtins") $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u); do

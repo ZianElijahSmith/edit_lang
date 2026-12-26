@@ -402,8 +402,7 @@ alter NAME(PARAMETERS) do ... end
     clauses at once, when the program gets there. It gives the new version's
     number. The next call runs the new code; a call already running finishes in
     the old code. bake(x) puts x's value at that moment into the new code: above,
-    price contains the number 5, not the name fee. (In Elixir something like it is
-    called unquote.) alter takes no "when".
+    price contains the number 5, not the name fee. alter takes no "when".
 
 rewrite(text)
     compiles text with one or more "def"s in it, the same way.
@@ -702,7 +701,8 @@ is the address of a text or binary that edit made, it shows that too:
   :load FILE               run a file
   :colors light            for a light window; or dark, or off
   :help                    how the prompt works
-  :help NAME  :help TOPIC  one function or word; a group of them, such as text
+  :help NAME               one function or word, explained, with an example
+  :help TOPIC              a group of them on one line each, such as text
   :quit                    leave (Ctrl+D too)
 
 The colon can be left out (functions, help print, quit), unless a variable has

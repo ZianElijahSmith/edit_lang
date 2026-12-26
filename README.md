@@ -323,7 +323,7 @@ if __loaded__ do: main()
 
 ## The prompt
 
-`:help` shows how it works, `:help print` explains one function, and `:help text` lists a group of them.
+`:help` shows how it works, `:help print` explains one function, word or operator with an example, and `:help text` lists a group of them.
 
 ```
 In [1]: def grade(score) do
@@ -422,7 +422,8 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/line_editor.c` | Typing at the prompt: blocks, arrow keys, undo, search, pasted text |
 | `src/colors.c`, `src/colors.h` | The colors: themes, and which part of the code gets which |
 | `src/complete.c`, `src/history.c` | What Tab can add; earlier inputs and their file |
-| `src/help.c` | The text behind `:help`, and the hints in error messages |
+| `src/help.c` | The short lines behind `:help`, and the hints in error messages |
+| `src/help_details.c` | The longer text and the example of `:help NAME` (the tests run every example) |
 | `tests/run_tests.sh`, `tests/prompt.py` | Test suite (`make test` runs it and the sandbox's); `prompt.py` types at a real terminal |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `LANGUAGE.txt` | A short language reference |

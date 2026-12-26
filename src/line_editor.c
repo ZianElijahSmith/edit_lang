@@ -120,7 +120,7 @@ static bool start_raw(void) {
     raw.c_lflag &= ~(tcflag_t)(ECHO | ICANON | IEXTEN);
     raw.c_cc[VSUSP] = _POSIX_VDISABLE;   /* Ctrl+Z has to give the terminal back first, so it comes as a byte */
     raw.c_cc[VQUIT] = _POSIX_VDISABLE;
-    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VMIN] = 0;    /* a read never waits: see read_input */
     raw.c_cc[VTIME] = 0;
     if (tcsetattr(STDIN_FILENO, TCSADRAIN, &raw) != 0) return false;
     g_raw = 1;
@@ -654,6 +654,7 @@ static void complete(Editor *e) {
 static bool read_input(int milliseconds) {
     struct pollfd terminal = { .fd = STDIN_FILENO, .events = POLLIN };
     struct timespec time = { .tv_sec = milliseconds / 1000, .tv_nsec = (long)(milliseconds % 1000) * 1000000 };
+wait:
     if (ppoll(&terminal, 1, milliseconds < 0 ? NULL : &time, &g_usual_signals) <= 0) return false;
     /* Ctrl+C and another key at the same moment: ppoll only tells about the key. But the terminal throws away
      * what was typed before Ctrl+C, so Ctrl+C came first. */
@@ -673,6 +674,9 @@ static bool read_input(int milliseconds) {
     }
     ssize_t count;
     do count = read(STDIN_FILENO, g_input + g_input_end, 4096); while (count < 0 && errno == EINTR);
+    /* Nothing there after all: Ctrl+C came since ppoll, and the terminal threw the key away. A read that waits would
+     * wait with Ctrl+C blocked. ppoll lets it in. */
+    if (count == 0 && !(terminal.revents & (POLLHUP | POLLERR | POLLNVAL))) goto wait;
     if (count <= 0) { errno = 0; return false; }
     g_input_end += (size_t)count;
     return true;

@@ -63,6 +63,11 @@ void help_show_functions(void);                                 /* :functions, e
 void help_show_builtins(Runtime *rt);                           /* :builtins */
 void help_show_special_names(Runtime *rt);                      /* :variables */
 bool help_show_topic(Runtime *rt, const char *name);            /* :help NAME; false if there's no such thing */
+
+/* The long text of :help NAME, in help_details.c. names and see are separated by spaces; the last entry has no names. */
+typedef struct { const char *names, *text, *example, *see; } HelpDetail;
+extern const HelpDetail HELP_DETAILS[];
+
 bool help_describe(const char *name, char *buffer, size_t size);   /* "print(x)  a number; ..." for a builtin */
 const char *help_topic(size_t index);                           /* NULL after the last one */
 void help_each_name(void (*visit)(void *context, const char *name), void *context);   /* every builtin */
