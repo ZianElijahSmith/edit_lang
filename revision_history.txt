@@ -496,8 +496,8 @@ tests now
 - edit: 143 (10 new). melbox: 100. prompt at a terminal: 33. Not run on the phone yet.
 
 
-2026-12-25: quit() and __debug__  [not committed yet]
------------------------------------------------------
+2026-12-25: quit() and __debug__  [eab56ba]
+-------------------------------------------
 
 fixed
 - quit() left the prompt already, but quit (), quit( ), quit(); and quit()  # comment said
@@ -508,3 +508,18 @@ fixed
 
 tests now
 - edit: 146 (3 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
+
+
+2026-12-25: __debug__ says what you typed  [not committed yet]
+--------------------------------------------------------------
+
+changed
+- print_string(__debug__) printed only the old message, which looked like a new error in
+  the line you just typed. Now it shows the input that failed, and labels the message:
+      In [1]: print_string()
+      last error: line 1: print_string(text) takes 1 argument, but got 0
+  A block shows all its lines. A program has no input to show, so it's only "last error: ...".
+  __debug__length__ now matters: it cuts long input from the top, never the message.
+
+tests now
+- edit: 147 (1 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.

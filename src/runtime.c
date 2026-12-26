@@ -2,6 +2,7 @@
 #include "colors.h"
 #include "builtins.h"
 
+#include <ctype.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -1119,15 +1120,36 @@ int64_t rt_debug_text(Runtime *rt) {
 /* Keep the last __debug__length__ lines of an error, for __debug__. */
 void rt_set_debug(Runtime *rt, const char *text) {
     if (!text) return;
+    /* What was typed comes first and "last error:" is always there: the bare message, printed
+     * later, looks like a new error in the line that prints it. */
+    char *all = NULL;
+    size_t size = 0;
+    FILE *out = open_memstream(&all, &size);
+    if (!out) return;
+    if (rt->debug_input) {
+        const char *input = rt->debug_input;
+        size_t length = strlen(input);
+        while (length > 0 && isspace((unsigned char)input[length - 1])) length--;
+        if (rt->debug_number) fprintf(out, "In [%zu]: ", rt->debug_number);
+        else fputs("input: ", out);
+        for (size_t i = 0; i < length; i++) {
+            fputc(input[i], out);
+            if (input[i] == '\n') fputs("   ...: ", out);
+        }
+        fputc('\n', out);
+    }
+    fprintf(out, "last error: %s", text);
+    fclose(out);
+
     long cap = (long)rt->debug_length;
     if (cap < 1) cap = 1;
     if (cap > 1000) cap = 1000;
-    size_t newlines = 0;
-    for (const char *c = text; *c; c++) if (*c == '\n') newlines++;
-    const char *start = text;
-    long keep = (long)newlines + 1;   /* lines = newlines + 1 */
-    for (const char *c = text; *c && keep > cap; c++) if (*c == '\n') { start = c + 1; keep--; }
+    long keep = 1;   /* lines = newlines + 1 */
+    for (const char *c = all; *c; c++) if (*c == '\n') keep++;
+    const char *start = all;
+    for (const char *c = all; *c && keep > cap; c++) if (*c == '\n') { start = c + 1; keep--; }
     rt->debug_text = (char *)(uintptr_t)rt_intern_string(rt, start);
+    free(all);
 }
 
 /* Reads and parses a file, and fills in "source" (which file it is). The caller puts it on rt->source. */

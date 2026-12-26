@@ -576,11 +576,14 @@ int run_prompt(Runtime *rt) {
         if (read == LINE_END) break;
         if (editor) history_add(text);
 
+        rt->debug_input = text;
+        rt->debug_number = g_number;
         CommandResult result = run_command(rt, text);
         if (result == NOT_A_COMMAND && text[strspn(text, " \t\r\n")] != '\0') {
             run_code(rt, text);
             if (editor) g_number++;
         }
+        rt->debug_input = NULL;
         free(text);
         if (result == COMMAND_LEAVE) break;
     }

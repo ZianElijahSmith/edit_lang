@@ -47,7 +47,7 @@ static const HelpEntry ENTRIES[] = {
     { "language", "__loaded__",                    "__loaded__",      "true in a program run with edit_lang FILE, false in the interpreter" },
     { "language", "__pwd__",                       "__pwd__",         "the folder edit_lang is running in" },
     { "language", "__builtins__",                   "__builtins__",    "a text of every builtin name: keywords, functions and variables" },
-    { "language", "__debug__",                      "__debug__",       "the last error, up to __debug__length__ lines; nil until one happens" },
+    { "language", "__debug__",                      "__debug__",       "the last error and what you typed; nil until one happens: print_string(__debug__)" },
     { "language", "__debug__length__",              "__debug__length__", "how many lines __debug__ keeps (16); you may set it: __debug__length__ = 40" },
     { "language", "# text",                        "comment",         "a comment, up to the end of the line" },
 
@@ -293,7 +293,7 @@ static const char *variable_description(const char *name) {
     if (strcmp(name, "__loaded__") == 0)         return "true in a program run with edit_lang FILE; false in the interpreter";
     if (strcmp(name, "__pwd__") == 0)            return "the folder edit_lang is running in";
     if (strcmp(name, "__builtins__") == 0)       return "a text of every builtin name (keywords, functions, variables)";
-    if (strcmp(name, "__debug__") == 0)          return "the last error, up to __debug__length__ lines; nil if none yet";
+    if (strcmp(name, "__debug__") == 0)          return "the last error and what you typed; nil if none yet";
     if (strcmp(name, "__debug__length__") == 0)  return "how many lines __debug__ keeps (16; you may set it)";
     if (strcmp(name, "true") == 0)               return "1";
     if (strcmp(name, "false") == 0)              return "0";
@@ -354,7 +354,7 @@ void help_show_special_names(Runtime *rt) {
     if (now) printf(": %s\"%s\"%s", color(COLOR_STRING), now, color_end());
     putchar('\n');
     printf("  %s__builtins__%s        a text of every builtin name (keywords, functions, variables)\n", color(COLOR_CONSTANT), color_end());
-    printf("  %s__debug__%s           the last error, up to __debug__length__ lines; nil if none yet\n", color(COLOR_CONSTANT), color_end());
+    printf("  %s__debug__%s           the last error and what you typed; nil if none yet\n", color(COLOR_CONSTANT), color_end());
     printf("  %s__debug__length__%s   how many lines __debug__ keeps (%lld)\n", color(COLOR_CONSTANT), color_end(), (long long)rt->debug_length);
     for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
         fputs("  ", stdout);

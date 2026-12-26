@@ -415,6 +415,8 @@ typedef struct {
     bool        loaded;        /* __loaded__: started as "edit_lang FILE", not as an interpreter */
     int64_t     debug_length;  /* __debug__length__: how many lines __debug__ keeps (default 16) */
     char       *debug_text;    /* __debug__: the last error, as an interned text, or NULL */
+    const char *debug_input;   /* what was typed at the prompt and runs now, for __debug__; NULL in a program */
+    size_t      debug_number;  /* its number: In [8]; 0 when input is piped */
     char       *builtins_text; /* __builtins__: every builtin name, built once, interned */
 } Runtime;
 

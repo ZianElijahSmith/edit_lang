@@ -757,13 +757,17 @@ assert_eq "__builtins__ is a text of builtin names" $'1\n1\n1\n0' \
      code 'print(string_contains(__builtins__, "while"))'
      code 'print(string_contains(__builtins__, "__debug__"))'
      code 'print(string_contains(__builtins__, "notabuiltin"))')"
-assert_eq "__debug__ is nil until an error, then holds the last one" $'0\nline 1: undefined variable \'nope\'' \
+assert_eq "__debug__ is nil until an error, then holds the last one" $'0\ninput: nope\nlast error: line 1: undefined variable \'nope\'' \
   "$(code 'print(__debug__)'
-     prompt 'nope' 'print_string(__debug__)' | sed -n 's/^error: //;2p')"
+     prompt 'nope' 'print_string(__debug__)' | tail -n +2)"
 assert_eq "__debug__ also has the errors of :load and of a refused rename, and no warnings" \
-  $'/nope.edit: No such file or directory\nrename: __file__ belongs to edit\nrename: __file__ belongs to edit' \
+  $'last error: /nope.edit: No such file or directory\nlast error: rename: __file__ belongs to edit\nlast error: rename: __file__ belongs to edit' \
   "$(prompt ':load /nope.edit' 'print_string(__debug__)' 2>&1 | tail -1
-     prompt 'def f(x) do: x' 'rename(:f, :x, :__file__)' 'print_string(__debug__)' 'rename(:f, :nope, :y)' 'print_string(__debug__)' | grep '^rename' | cut -d: -f1-2 | sed "s/ edit.*/ edit/")"
+     prompt 'def f(x) do: x' 'rename(:f, :x, :__file__)' 'print_string(__debug__)' 'rename(:f, :nope, :y)' 'print_string(__debug__)' | grep '^last error' | cut -d: -f1-3 | sed "s/ edit.*/ edit/")"
+assert_eq "__debug__ shows a block as it was typed, and no input in a program" \
+  $'input: if 1 do\n   ...:   nope\n   ...: end\nlast error: line 2: undefined variable \'nope\'\nlast error: rename: __file__ belongs to edit' \
+  "$(prompt $'if 1 do\n  nope\nend' 'print_string(__debug__)' | tail -n +2
+     code $'def f(x) do: x\nrename(:f, :x, :__file__)\nprint_string(__debug__)' | tail -1 | sed 's/ edit: it.*/ edit/')"
 assert_eq "__debug__length__ trims __debug__ to its last lines" "1" \
   "$(prompt '__debug__length__ = 1' 'oops' 'print(string_contains(__debug__, "oops"))' | grep -c '^1$')"
 assert_eq "the special values can't be assigned, except __debug__length__" $'3\n1' \
