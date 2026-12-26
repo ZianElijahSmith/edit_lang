@@ -503,19 +503,22 @@ static void new_line(Editor *e) {
     size_t length = end - start;
     bool word_do = length >= 2 && memcmp(last - 2, "do", 2) == 0 && (length == 2 || !in_word(last[-3]));
     bool word_else = length >= 4 && memcmp(last - 4, "else", 4) == 0 && (length == 4 || !in_word(last[-5]));
+    size_t first = leading_spaces(e->text + start);
+    bool word_rescue = length >= first + 6 && memcmp(e->text + start + first, "rescue", 6) == 0 && (length == first + 6 || e->text[start + first + 6] == ' ');
     bool arrow = length >= 2 && memcmp(last - 2, "->", 2) == 0;
-    if (word_do || word_else || arrow || (length >= 1 && last[-1] == '(')) indent += INDENT;
+    if (word_do || word_else || word_rescue || arrow || (length >= 1 && strchr("([{", last[-1]))) indent += INDENT;
     insert(e, "\n", 1);
     while (indent-- > 0) insert(e, " ", 1);
 }
 
-/* "end" or "else", typed on a line of its own: moves it to where its block started. */
+/* "end", "else" or "rescue", typed on a line of its own: moves it to where its block started. */
 static void move_end_back(Editor *e) {
     size_t start = line_start(e, e->cursor);
     if (e->cursor != line_end(e, e->cursor)) return;
     size_t spaces = leading_spaces(e->text + start), length = e->cursor - start - spaces;
     const char *word = e->text + start + spaces;
-    if (!(length == 3 && memcmp(word, "end", 3) == 0) && !(length == 4 && memcmp(word, "else", 4) == 0)) return;
+    if (!(length == 3 && memcmp(word, "end", 3) == 0) && !(length == 4 && memcmp(word, "else", 4) == 0) &&
+        !(length == 6 && memcmp(word, "rescue", 6) == 0)) return;
     size_t indent = block_indent(e->text, start);
     if (indent >= spaces) return;
     size_t cursor = e->cursor - (spaces - indent);

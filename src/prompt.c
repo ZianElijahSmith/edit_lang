@@ -33,7 +33,7 @@ static void show_info(const char *format, ...) {
 
 /* What the program wrote may have ended in the middle of a line. */
 static void start_new_line(void) {
-    if (rt_line_open()) rt_builtin_write_string("\n");
+    if (rt_line_open()) rt_builtin_write_string(NULL, "\n");
 }
 
 /* ---------- Commands ---------- */
@@ -123,11 +123,11 @@ static void list_functions(Runtime *rt) {
     if (count == 0) show_info("(no functions of yours yet: def add(x, y) do: x + y makes one. :functions lists edit's own)");
 }
 
-/* "a text\n", cut off when it's long. The bytes that aren't letters are written \xNN. */
-static void show_text(const char *text) {
+/* "a text\n", cut off when it's long, unless it has to be whole. The bytes that aren't letters are written \xNN. */
+static void show_text(const char *text, bool whole) {
     printf("%s\"", color(COLOR_STRING));
     size_t shown = 0;
-    for (; *text && shown < 60; text++) {
+    for (; *text && (whole || shown < 60); text++) {
         unsigned char c = (unsigned char)*text;
         if (c == '\n')                   fputs("\\n", stdout);
         else if (c == '\t')              fputs("\\t", stdout);
@@ -135,18 +135,76 @@ static void show_text(const char *text) {
         else if (c < 32 || c == 127)     printf("\\x%02x", c);
         else                             putchar(c);
         if ((c & 0xc0) != 0x80) shown++;
-        if (shown == 60) while (((unsigned char)text[1] & 0xc0) == 0x80) putchar(*++text);   /* the rest of this letter */
+        if (!whole && shown == 60) while (((unsigned char)text[1] & 0xc0) == 0x80) putchar(*++text);   /* the rest of this letter */
     }
     printf("%s%s", *text ? "\"..." : "\"", color_end());
 }
 
-/* "5", or "94705781874736  "hello"" when that's the address of a text edit made */
-static void show_word(Runtime *rt, int64_t value) {
+/* <<72, 105>>  "Hi": the bytes, and the text if that's what they are */
+static void show_bytes(const char *bytes, size_t length, bool whole) {
+    bool text = length > 0;
+    for (size_t i = 0; i < length; i++) {
+        unsigned char c = (unsigned char)bytes[i];
+        if (c >= 127 || (c < 32 && c != '\n' && c != '\t')) text = false;
+    }
+    fputs("<<", stdout);
+    for (size_t i = 0; i < length && (whole || i < 16); i++) printf("%s%s%u%s", i ? ", " : "", color(COLOR_NUMBER), (unsigned char)bytes[i], color_end());
+    if (!whole && length > 16) printf(", ...>>  (%zu bytes)", length);
+    else fputs(">>", stdout);
+    if (text && bytes[length] == '\0') { fputs("  ", stdout); show_text(bytes, whole); }
+}
+
+#define SHOWN_ITEMS 20    /* of a list or map at the prompt; print_value shows all of them */
+#define SHOWN_LEVELS 8    /* lists in lists. A list can hold itself, so there has to be an end */
+
+typedef struct { bool whole, map; size_t count; int level; } Shown;
+
+static void show_part(int64_t value, bool whole, int level);
+
+static void show_item(void *context, int64_t key, int64_t value) {
+    Shown *shown = context;
+    if (!shown->whole && shown->count >= SHOWN_ITEMS) return;
+    if (shown->count++ > 0) fputs(", ", stdout);
+    if (shown->map) {
+        show_part(key, shown->whole, shown->level);
+        fputs(" => ", stdout);
+    }
+    show_part(value, shown->whole, shown->level);
+}
+
+static void show_part(int64_t value, bool whole, int level) {
+    HandedKind kind = rt_kind_of(value);
+    const char *text = rt_known_text(value);
+    size_t length;
+    if (text) show_text(text, whole);
+    else if (rt_known_bytes(value, &length)) show_bytes((const char *)(uintptr_t)value, length, whole);
+    else if (kind == HANDED_LIST || kind == HANDED_MAP) {
+        bool map = kind == HANDED_MAP;
+        fputs(map ? "%{" : "[", stdout);
+        Shown shown = { .whole = whole, .map = map, .level = level + 1 };
+        if (level >= SHOWN_LEVELS) fputs("...", stdout);
+        else rt_visit_collection(value, show_item, &shown);
+        size_t count = rt_collection_count(value);
+        if (level < SHOWN_LEVELS && shown.count < count) printf(", ...%s  (%zu items)", map ? "}" : "]", count);
+        else fputs(map ? "}" : "]", stdout);
+    }
+    else printf("%s%lld%s", color(COLOR_NUMBER), (long long)value, color_end());
+}
+
+void show_value(int64_t value, bool whole) { show_part(value, whole, 0); }
+
+/* Is there more to see at this address than a number? */
+static bool has_contents(int64_t value) {
+    HandedKind kind = rt_kind_of(value);
+    return rt_known_text(value) || kind == HANDED_BYTES || kind == HANDED_LIST || kind == HANDED_MAP;
+}
+
+/* "5", or "94705781874736  "hello"" when that's the address of something edit made */
+static void show_word(int64_t value) {
     printf("%s%lld%s", color(COLOR_NUMBER), (long long)value, color_end());
-    const char *text = rt_known_text(rt, value);
-    if (text) {
+    if (has_contents(value)) {
         fputs("  ", stdout);
-        show_text(text);
+        show_value(value, false);
     }
     putchar('\n');
 }
@@ -154,11 +212,11 @@ static void show_word(Runtime *rt, int64_t value) {
 static void list_variables(Runtime *rt) {
     for (size_t i = 0; i < rt->variable_count; i++) {
         printf("  %s = ", rt->variables[i]->name);
-        show_word(rt, rt->variables[i]->value);
+        show_word(rt->variables[i]->value);
     }
     for (int i = 0; i < rt->attr_count; i++) {
         printf("  %s@%s%s = ", color(COLOR_ATTRIBUTE), rt->attrs[i]->name, color_end());
-        show_word(rt, rt->attrs[i]->table[1]);
+        show_word(rt->attrs[i]->table[1]);
     }
     if (rt->variable_count == 0 && rt->attr_count == 0) show_info("(no variables yet: x = 5 makes one)");
 }
@@ -405,17 +463,17 @@ static void show_result(Runtime *rt, const Expr *last, int64_t value) {
         return;
     }
     if (last->kind == EXPR_CALL && is_builtin_name(last->as.call.callee) && only_shows(last->as.call.callee)) {
-        const char *text = strcmp(last->as.call.callee, "print") == 0 ? rt_known_text(rt, value) : NULL;
-        if (text) {
+        if (strcmp(last->as.call.callee, "print") == 0 && has_contents(value)) {
             fputs("(that's the address of ", stdout);
-            show_text(text);
-            fputs(": print_string shows the text)\n", stdout);
+            show_value(value, false);
+            printf(": %s shows the %s)\n", rt_known_text(value) ? "print_string" : "print_value",
+                   rt_known_text(value) ? "text" : rt_kind_of(value) == HANDED_LIST ? "list" : rt_kind_of(value) == HANDED_MAP ? "map" : "bytes");
         }
         return;
     }
     if (g_number > 0) printf("%sOut[%zu]:%s ", color(COLOR_RESULT), g_number, color_end());
     else fputs("=> ", stdout);
-    show_word(rt, value);
+    show_word(value);
 }
 
 static void run_code(Runtime *rt, const char *source) {

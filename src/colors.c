@@ -53,10 +53,12 @@ static const struct { const char *word; Color color; } WORDS[] = {
     { "def", COLOR_MACRO },     { "defmodule", COLOR_MACRO }, { "alter", COLOR_MACRO },  { "unquote", COLOR_MACRO },
     { "bake", COLOR_MACRO },    { "once", COLOR_MACRO },      { "if", COLOR_MACRO },     { "unless", COLOR_MACRO },
     { "cond", COLOR_MACRO },    { "case", COLOR_MACRO },      { "while", COLOR_MACRO },  { "break", COLOR_MACRO },
+    { "try", COLOR_MACRO },     { "rescue", COLOR_KEYWORD },
     { "return", COLOR_MACRO },  { "do", COLOR_KEYWORD },      { "end", COLOR_KEYWORD },  { "else", COLOR_KEYWORD },
     { "when", COLOR_KEYWORD },  { "and", COLOR_KEYWORD },     { "or", COLOR_KEYWORD },   { "not", COLOR_KEYWORD },
     { "true", COLOR_CONSTANT }, { "false", COLOR_CONSTANT },  { "nil", COLOR_CONSTANT },
-    { "__file__", COLOR_CONSTANT }, { "__loaded__", COLOR_CONSTANT }, { "__pwd__", COLOR_CONSTANT },
+    { "__file__", COLOR_CONSTANT }, { "__line__", COLOR_CONSTANT }, { "__function__", COLOR_CONSTANT },
+    { "__version__", COLOR_CONSTANT }, { "__machine__", COLOR_CONSTANT }, { "__loaded__", COLOR_CONSTANT }, { "__pwd__", COLOR_CONSTANT },
     { "__builtins__", COLOR_CONSTANT }, { "__debug__", COLOR_CONSTANT }, { "__debug__length__", COLOR_CONSTANT },
 };
 #define WORD_COUNT (sizeof(WORDS) / sizeof(WORDS[0]))
@@ -136,7 +138,8 @@ static size_t color_part(const char *code, size_t at, size_t end, unsigned char 
         } else if (starts_name(c)) {
             while (at < end && in_name(code[at])) at++;
             which = word_color(code + start, at - start);
-            bool can_have_colon = (at - start == 2 && memcmp(code + start, "do", 2) == 0) || (at - start == 4 && memcmp(code + start, "else", 4) == 0);
+            bool can_have_colon = (at - start == 2 && memcmp(code + start, "do", 2) == 0) || (at - start == 4 && memcmp(code + start, "else", 4) == 0) ||
+                                  (at - start == 6 && memcmp(code + start, "rescue", 6) == 0);
             if (can_have_colon && at < end && code[at] == ':' && !(at + 1 < end && code[at + 1] == ':')) { at++; which = COLOR_KEY; }
             else if (at < end && (code[at] == '?' || (code[at] == '!' && !(at + 1 < end && code[at + 1] == '=')))) { at++; which = COLOR_PLAIN; }
         } else {

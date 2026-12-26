@@ -1,6 +1,7 @@
 #include "edit.h"
 #include "builtins.h"
 
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -50,9 +51,10 @@ typedef struct {
     size_t target_disp_offset;
 } OnceFixup;
 
-/* The while and once blocks around the code being compiled. break and return jump out of them. */
+/* The while, once and try blocks around the code being compiled. break and return jump out of them. */
 typedef struct Scope {
     bool          is_loop;
+    bool          is_try;
     size_t       *sites;         /* while: the jumps of its breaks. once: every place that marks it as done */
     size_t        site_count;
     size_t        site_capacity;
@@ -79,6 +81,7 @@ typedef struct {
     bool       top_level;    /* top-level code: variables outside any def live in rt->variables */
     const char *file;        /* the loaded file this code is from, or NULL */
     const char *path;        /* its __file__, or NULL */
+    const char *function;    /* its __function__, or NULL in top-level code */
 
     Scope     *scope;        /* the innermost while or once block */
 
@@ -488,6 +491,19 @@ static void start_at_zero(void *context, const char *name) {
     snprintf(text + used, sizeof(e->insns[0].nasm) - used, "  ; %s starts as 0", name);
 }
 
+/* name = the value in rax */
+static void store_variable(Emitter *e, const char *name) {
+    if (e->top_level && find_local(e, name) < 0) {
+        /* a top-level variable: store it at its fixed address, where the next input finds it */
+        TopVariable *variable = rt_get_or_create_variable(e->rt, name);
+        x64_mov_reg_imm64(e, REG_RCX, (uint64_t)(uintptr_t)&variable->value, name);
+        uint8_t store[3] = { 0x48, 0x89, 0x01 };
+        emit_insn(e, store, 3, "mov [rcx], rax  ; %s", name);
+        return;
+    }
+    x64_mov_rbp_from_reg(e, get_or_alloc_local(e, name), REG_RAX);
+}
+
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
 
 /* Every instruction remembers the source line it came from (for error messages). */
@@ -500,7 +516,8 @@ static void add_site(Scope *scope, size_t site) {
     scope->sites[scope->site_count++] = site;
 }
 
-static bool inside_once(const Emitter *e) {
+/* A once has to be marked as done and a try has to be closed, so there is work left after the last call. */
+static bool inside_once_or_try(const Emitter *e) {
     for (const Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) return true;
     return false;
 }
@@ -522,11 +539,23 @@ static void emit_once_done(Emitter *e, Scope *once) {
     add_site(once, emit_insn(e, patch_imm, 7, "mov dword [r11], <skip>"));
 }
 
+/* The error handler of a try is no longer wanted. Keeps the value in rax. */
+static void emit_try_done(Emitter *e) {
+    uint8_t mov_rdi_rax[3] = { 0x48, 0x89, 0xc7 };
+    emit_insn(e, mov_rdi_rax, 3, "mov rdi, rax");
+    x64_call_abs(e, (void *)(uintptr_t)rt_try_end, "rt_try_end  ; no error: gives the value back");
+}
+
+static void emit_leave(Emitter *e, Scope *scope) {
+    if (scope->is_try) emit_try_done(e);
+    else emit_once_done(e, scope);
+}
+
 static void emit_break(Emitter *e, const Expr *expr) {
     Scope *loop = e->scope;
     while (loop && !loop->is_loop) loop = loop->outer;
     if (!loop) { emit_error(e, "line %d: break only works inside a while", expr->line); return; }
-    for (Scope *scope = e->scope; scope != loop; scope = scope->outer) emit_once_done(e, scope);
+    for (Scope *scope = e->scope; scope != loop; scope = scope->outer) emit_leave(e, scope);
     add_site(loop, x64_emit_jump_placeholder(e));
 }
 
@@ -535,10 +564,10 @@ static void emit_return(Emitter *e, const Expr *expr) {
         emit_error(e, "line %d: return only works inside a function (exit(code) ends the program)", expr->line);
         return;
     }
-    if (expr->as.return_expr.value) emit_expr(e, expr->as.return_expr.value, !inside_once(e));
+    if (expr->as.return_expr.value) emit_expr(e, expr->as.return_expr.value, !inside_once_or_try(e));
     else x64_mov_rax_imm(e, 0);
     if (e->failed) return;
-    for (Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) emit_once_done(e, scope);
+    for (Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) emit_leave(e, scope);
     x64_epilogue(e);
 }
 
@@ -574,7 +603,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                     x64_mov_reg_imm64(e, REG_RAX, (uint64_t)(uintptr_t)&e->rt->debug_length, special);
                     uint8_t load[3] = { 0x48, 0x8b, 0x00 };
                     emit_insn(e, load, 3, "mov rax, [rax]  ; __debug__length__");
-                } else x64_mov_reg_imm64(e, REG_RAX, (uint64_t)rt_special_value(e->rt, special, e->path), special);
+                } else x64_mov_reg_imm64(e, REG_RAX, (uint64_t)rt_special_value(e->rt, special, e->path, e->function, expr->line), special);
                 break;
             }
             int offset = find_local(e, expr->as.var.name);
@@ -632,6 +661,25 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 uint8_t call_r10[3] = { 0x41, 0xff, 0xd2 };
                 emit_insn(e, call_r10, 3, "call r10  ; an address");
             }
+            break;
+        }
+
+        case EXPR_BYTES: {
+            x64_call_abs(e, (void *)(uintptr_t)rt_bytes_start, "rt_bytes_start  ; <<");
+            int builder_slot = alloc_slot(e), value_slot = alloc_slot(e);
+            x64_mov_rbp_from_reg(e, builder_slot, REG_RAX);
+            for (size_t i = 0; i < expr->as.bytes.items.count; i++) {
+                emit_expr(e, expr->as.bytes.items.items[i], false);
+                if (e->failed) return;
+                x64_mov_rbp_from_reg(e, value_slot, REG_RAX);
+                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_mov_reg_from_rbp(e, REG_RSI, builder_slot);
+                x64_mov_reg_from_rbp(e, REG_RDX, value_slot);
+                x64_mov_reg_imm64(e, REG_RCX, expr->as.bytes.formats[i], expr->as.bytes.formats[i] & BYTES_BINARY ? "::binary" : "its size in bits");
+                x64_call_abs(e, (void *)(uintptr_t)rt_bytes_add, "rt_bytes_add");
+            }
+            x64_mov_reg_from_rbp(e, REG_RDI, builder_slot);
+            x64_call_abs(e, (void *)(uintptr_t)rt_bytes_end, "rt_bytes_end  ; >>");
             break;
         }
 
@@ -703,6 +751,57 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        case EXPR_LIST:
+        case EXPR_MAP: {
+            bool map = expr->kind == EXPR_MAP;
+            const ExprList none = { 0 };
+            emit_c_call(e, false, map ? (void *)(uintptr_t)rt_map_new : (void *)(uintptr_t)rt_list_new, map ? "rt_map_new" : "rt_list_new", &none);
+            int slots[3] = { alloc_slot(e), alloc_slot(e), alloc_slot(e) };   /* the list or map, and one or two values */
+            x64_mov_rbp_from_reg(e, slots[0], REG_RAX);
+            size_t parts = map ? 2 : 1;
+            for (size_t i = 0; i < expr->as.collection.items.count; i += parts) {
+                for (size_t part = 0; part < parts; part++) {
+                    emit_expr(e, expr->as.collection.items.items[i + part], false);
+                    if (e->failed) return;
+                    x64_mov_rbp_from_reg(e, slots[1 + part], REG_RAX);
+                }
+                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                for (size_t part = 0; part <= parts; part++) x64_mov_reg_from_rbp(e, ARG_REGS[1 + part], slots[part]);
+                if (map) x64_call_abs(e, (void *)(uintptr_t)rt_builtin_map_set, "rt_builtin_map_set");
+                else     x64_call_abs(e, (void *)(uintptr_t)rt_builtin_list_add, "rt_builtin_list_add");
+            }
+            x64_mov_reg_from_rbp(e, REG_RAX, slots[0]);
+            break;
+        }
+
+        /* setjmp gives 0 the first time. An error in the body jumps back to it, and then it gives 1 or 2. */
+        case EXPR_TRY: {
+            expr_visit_assigns(expr, start_at_zero, e);
+            const ExprList none = { 0 };
+            emit_c_call(e, true, (void *)(uintptr_t)rt_try_begin, "rt_try_begin", &none);
+            uint8_t mov_rdi_rax[3] = { 0x48, 0x89, 0xc7 };
+            emit_insn(e, mov_rdi_rax, 3, "mov rdi, rax");
+            x64_call_abs(e, (void *)(uintptr_t)_setjmp, "setjmp  ; an error in the try comes back here");
+            uint8_t test_eax[2] = { 0x85, 0xc0 };
+            emit_insn(e, test_eax, 2, "test eax, eax");
+            size_t to_rescue = x64_emit_jnz_placeholder(e);
+            Scope scope = { .is_try = true, .outer = e->scope };
+            e->scope = &scope;
+            emit_expr(e, expr->as.try_expr.body, false);
+            e->scope = scope.outer;
+            if (e->failed) return;
+            emit_try_done(e);
+            size_t to_end = x64_emit_jump_placeholder(e);
+            x64_patch_rel32(e, to_rescue, e->length, "jnz");
+            uint8_t mov_rsi_rax[3] = { 0x48, 0x89, 0xc6 };
+            emit_insn(e, mov_rsi_rax, 3, "mov rsi, rax");
+            emit_c_call(e, true, (void *)(uintptr_t)rt_try_caught, "rt_try_caught  ; gives the message", &none);
+            if (expr->as.try_expr.name) store_variable(e, expr->as.try_expr.name);
+            emit_expr(e, expr->as.try_expr.rescue, false);
+            x64_patch_rel32(e, to_end, e->length, "jmp");
+            break;
+        }
+
         case EXPR_ASSIGN: {
             emit_expr(e, expr->as.assign.value, false);
             if (e->failed) return;
@@ -712,16 +811,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_insn(e, store, 3, "mov [rcx], rax  ; __debug__length__");
                 break;
             }
-            if (e->top_level && find_local(e, expr->as.assign.name) < 0) {
-                /* a top-level variable: store it at its fixed address, where the next input finds it */
-                TopVariable *variable = rt_get_or_create_variable(e->rt, expr->as.assign.name);
-                x64_mov_reg_imm64(e, REG_RCX, (uint64_t)(uintptr_t)&variable->value, expr->as.assign.name);
-                uint8_t store[3] = { 0x48, 0x89, 0x01 };
-                emit_insn(e, store, 3, "mov [rcx], rax  ; %s", expr->as.assign.name);
-                break;
-            }
-            int offset = get_or_alloc_local(e, expr->as.assign.name);
-            x64_mov_rbp_from_reg(e, offset, REG_RAX);
+            store_variable(e, expr->as.assign.name);
             break;
         }
 
@@ -1195,6 +1285,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
     const FnDef *fn = cell->ast;
     e.file = fn->file;
     e.path = fn->path;
+    e.function = fn->name;
     if (fn->clause_count > 0 && fn->clauses[0].body) e.current_line = fn->clauses[0].body->line;
     size_t sub_index = 0;
     emit_prologue(&e, &sub_index);

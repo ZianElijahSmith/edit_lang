@@ -14,6 +14,7 @@ typedef enum {
     KIND_DEVICES,
     KIND_SYSTEM_CALLS,
     KIND_NETWORK,
+    KIND_PROGRAMS,
     KIND_MEMORY_STORES,
     KIND_CODE_CHANGES,
     KIND_ADDRESS_CALLS,
@@ -25,6 +26,7 @@ static const char *const KIND_TITLES[KIND_COUNT] = {
     "devices",
     "raw system calls",
     "network",
+    "other programs, and the shell's settings",
     "raw memory stores",
     "code changes while running",
     "calls to an address",
@@ -50,6 +52,10 @@ static const Rule RULES[] = {
     { "tcp_connect", KIND_NETWORK, "connects to another machine" },
     { "tcp_send",    KIND_NETWORK, "sends data" },
     { "tcp_recv",    KIND_NETWORK, "receives data" },
+    { "list_folder", KIND_FILES,  "reads the names in a folder" },
+    { "run_command", KIND_PROGRAMS, "runs a shell command" },
+    { "command_output", KIND_PROGRAMS, "runs a shell command and reads what it prints" },
+    { "environment", KIND_PROGRAMS, "reads a setting of your shell" },
     { "store_word",  KIND_MEMORY_STORES, "writes 8 bytes at an address it computes" },
     { "store_32",    KIND_MEMORY_STORES, "writes 4 bytes at an address it computes" },
     { "store_16",    KIND_MEMORY_STORES, "writes 2 bytes at an address it computes" },
@@ -121,6 +127,14 @@ static void walk(Checker *checker, const Expr *expr, Visit visit) {
         case EXPR_CALL_ADDRESS:
             walk(checker, expr->as.call_address.target, visit);
             for (size_t i = 0; i < expr->as.call_address.args.count; i++) walk(checker, expr->as.call_address.args.items[i], visit);
+            break;
+        case EXPR_LIST:
+        case EXPR_MAP:
+            for (size_t i = 0; i < expr->as.collection.items.count; i++) walk(checker, expr->as.collection.items.items[i], visit);
+            break;
+        case EXPR_TRY: walk(checker, expr->as.try_expr.body, visit); walk(checker, expr->as.try_expr.rescue, visit); break;
+        case EXPR_BYTES:
+            for (size_t i = 0; i < expr->as.bytes.items.count; i++) walk(checker, expr->as.bytes.items.items[i], visit);
             break;
         case EXPR_RETURN: walk(checker, expr->as.return_expr.value, visit); break;
         case EXPR_IF:
@@ -217,12 +231,18 @@ static void describe_call(Checker *checker, const Expr *expr) {
         } else {
             snprintf(detail, sizeof(detail), "system_call(a number decided while running, ...)");
         }
-    } else if (rule->kind == KIND_FILES || rule->kind == KIND_NETWORK) {
+    } else if (rule->kind == KIND_FILES || rule->kind == KIND_NETWORK || rule->kind == KIND_PROGRAMS) {
         const char *text = args->count > 0 ? text_of(checker, args->items[0]) : NULL;
         bool takes_path = strcmp(name, "open") == 0 || strcmp(name, "file_size") == 0 || strcmp(name, "read_file") == 0 ||
-                          strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0 || strcmp(name, "load_file") == 0;
+                          strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0 || strcmp(name, "load_file") == 0 ||
+                          strcmp(name, "list_folder") == 0;
+        bool takes_command = rule->kind == KIND_PROGRAMS;
         bool takes_host = strcmp(name, "tcp_connect") == 0 || strcmp(name, "tcp_listen") == 0;
-        if (takes_path && text) {
+        if (takes_command && text) {
+            snprintf(detail, sizeof(detail), "%s(\"%s\")", name, text);
+        } else if (takes_command) {
+            snprintf(detail, sizeof(detail), "%s(%s decided while running)", name, strcmp(name, "environment") == 0 ? "a name" : "a command");
+        } else if (takes_path && text) {
             snprintf(detail, sizeof(detail), "%s(\"%s\")", name, text);
             if (is_device_path(text)) checker->touches_device_path = true;
         } else if (takes_host && text && args->count > 1 && args->items[1]->kind == EXPR_INT) {

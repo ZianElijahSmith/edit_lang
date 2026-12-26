@@ -510,8 +510,8 @@ tests now
 - edit: 146 (3 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
 
 
-2026-12-25: __debug__ says what you typed  [not committed yet]
---------------------------------------------------------------
+2026-12-25: __debug__ says what you typed  [4ffabe0]
+----------------------------------------------------
 
 changed
 - print_string(__debug__) printed only the old message, which looked like a new error in
@@ -523,3 +523,63 @@ changed
 
 tests now
 - edit: 147 (1 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
+
+
+2026-12-25: binaries  [not committed yet]
+-----------------------------------------
+
+new
+- <<1, x::16, y::32-little, "text", name::binary>> makes a binary, as in Elixir: new
+  memory with those bytes, 0 bytes too. Sizes go from 1 to 64 bits. The value is an
+  address, as with a text, and edit remembers the length.
+- <>, string_length, string_equal, string_contains, string_byte, string_slice,
+  print_string, write_string and tcp_send use that length. For texts nothing changes.
+- The prompt shows <<72, 105>>  "Hi": the bytes, and the text if they are one.
+
+the core stays as it was
+- << still means a shift after a value. Where a value starts it was a syntax error, so no
+  program that worked reads differently now.
+- both backends (x86-64 and ARM64), source, alter, rename and melbox know binaries.
+
+not there
+- taking a binary apart with a pattern (<<a, b::16>> = x), sizes that are a variable,
+  and floats.
+
+tests now
+- edit: 161 (14 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
+
+
+2026-12-25: try and rescue, lists, maps, and 31 functions  [not committed yet]
+------------------------------------------------------------------------------
+
+new
+- try do ... rescue problem ... end catches an error, and so does try do: x rescue: y.
+  raise("text") makes one of your own. It works for wrong addresses, division by zero,
+  stack overflow and unknown functions too. Ctrl+C still stops the program.
+- lists: [1, "two", 3], with list_length, list_get, list_set, list_add, list_remove,
+  list_find, list_sort and list_join.
+- maps: %{"a" => 1}, with map_length, map_get, map_set, map_has, map_remove and map_keys.
+- print_value(x) shows a number, text, binary, list or map. free_all(x) frees a list or map
+  with everything in it. The prompt shows lists and maps too.
+- text: string_find, string_replace, string_split, string_upper, string_lower.
+- input and time: read_line, time, time_milliseconds, sleep, random.
+- the system: environment, run_command, command_output, list_folder. melbox check reports
+  them, and melbox run refuses to start other programs, as before.
+- __line__, __function__, __version__ and __machine__.
+
+changed
+- try and rescue are words of the language now, so they can't be names. The new functions'
+  names are taken too.
+- print_string and string_length say so when they get a list or a map.
+- a program that a command starts no longer gets the network connections.
+- the table of texts, binaries, lists and maps also has the program's own texts and its
+  arguments: only for showing and comparing them, not for the machine code.
+
+documentation
+- README: what the build needs, how to run AddressSanitizer, and clearer words about
+  melbox. README.md and Makefile are no longer marked as programs.
+
+tests now
+- edit: 191 (30 new), also on ARM64 under qemu. New: a real server and client over TCP,
+  and example 08 reading real memory. melbox: 100. prompt at a terminal: 39. Not run on
+  the phone yet.

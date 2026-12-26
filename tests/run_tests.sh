@@ -278,7 +278,7 @@ assert_eq "an unknown escape is an error" \
 edit: line 1:16: unknown escape in a string (use \n \t \r \e \" \\ \# or \xNN)
 edit: line 1:16: \x needs two hex digits, like \x41' \
   "$(code $'x = 1\nprint("ab\\q")'; code $'print("#{1 + 1}\\q")'; code $'print("#{1 + 1}\\x4")')"
-NO_ZERO="a string ends at its first 0 byte, so it can't hold one (store_byte can put one in memory)"
+NO_ZERO="a string ends at its first 0 byte, so it can't hold one (a binary can: <<\"a\", 0, \"b\">>)"
 assert_eq "a 0 byte in a string is an error" "edit: line 1:9: $NO_ZERO"$'\n'"edit: line 1:9: $NO_ZERO" \
   "$(code $'print("a\\0b")'; code $'print("a\\x00b")')"
 assert_eq "source writes control bytes as escapes, and they read back" $'def f() do\n  "\\e[1m\\t\\x07\\x7f"\nend\n\n1' \
@@ -630,6 +630,10 @@ else
        "$(for candidate in /bin/ls /system/bin/ls "$BIN"; do printf '%s %s; ' "$candidate" "$(stat -L -c %s "$candidate" 2>&1)"; done))"
 fi
 
+if [ "${EDIT_MACHINE:-$(uname -m)}" = "$(uname -m)" ] && [ -r /proc/self/mem ]; then   # under qemu, /proc/self is qemu's
+  assert_eq "example 08 finds a word in real memory (its own: PID self)" "1" \
+    "$("$BIN" 08_memory_scan.edit self mel-was-here-1959 2>&1 | grep -cE '^found at 0x[0-9a-f]+  \(range 0x[0-9a-f]+, r' | sed 's/^[1-9][0-9]*$/1/')"
+fi
 assert_eq "example 08 (memory scan: usage and exit code)" $'use: edit_lang 08_memory_scan.edit PID WORD\n2' \
   "$("$BIN" 08_memory_scan.edit 2>&1; echo $?)"
 
@@ -706,8 +710,8 @@ assert_eq "what isn't a function of the program" \
   $'edit: this takes a function\'s name, like :f, and 4 is a number\nedit: unknown function :print (print is one of edit\'s own: it\'s written in C, so there\'s no edit code to show or change)' \
   "$(prompt 'inspect_ast(4)' 'inspect_ast(:print)')"
 assert_eq "code people try from other languages" \
-  $'error: line 1:7: expected newline (a call needs parentheses: print(...))\nerror: line 1:1: unexpected character \'[\' (there are no lists or tuples built in: 02_lists_by_hand.edit makes them from memory)\nerror: line 1:7: unexpected character \'\xe2\x80\x9c\' (a text goes in straight double quotes)\nerror: line 1:1: expected expression, but here is \'end\'\nerror: line 1:4: expected expression, but the line ends here' \
-  "$(prompt 'print 5' '[1, 2]' $'print(\xe2\x80\x9chi\xe2\x80\x9d)' 'end' '1 +')"
+  $'error: line 1:7: expected newline (a call needs parentheses: print(...))\nerror: line 1:1: unexpected character \'{\' (a list is [1, 2] and a map is %{"a" => 1}; 03_tuples_by_hand.edit makes tuples from memory)\nerror: line 1:7: unexpected character \'\xe2\x80\x9c\' (a text goes in straight double quotes)\nerror: line 1:1: expected expression, but here is \'end\'\nerror: line 1:4: expected expression, but the line ends here' \
+  "$(prompt 'print 5' '{1, 2}' $'print(\xe2\x80\x9chi\xe2\x80\x9d)' 'end' '1 +')"
 
 assert_eq "do: and else: without a comma" $'=> 2\n=> 5\n=> 3\nf(x) is defined\n=> 0\n=> 2\n=> 5\n=> 9' \
   "$(prompt 'if 0 do: 1 else: 2' 'if 0 do: 1 else: if 1 do: 5 else: 6' 'unless 0 do: 3' 'def f(x) do: if x do: return else: 2' 'f(1)' 'f(0)' \
@@ -744,8 +748,8 @@ for name in $(cut -d' ' -f1 <<< "$builtins") $(grep -oE '"(load|store|byte_swap|
   grep -qx "$name(" <<< "$own" || missing="$missing $name"
 done
 assert_eq ":functions lists every builtin, and nothing of yours" "0" "$(prompt "$ADD" functions | grep -c ' add(')$missing"
-assert_eq ":variables shows the special names, not yours" $'  true        1\n  false       0\n  nil         0, for "nothing"\n1' \
-  "$(prompt 'mine = 5' ':variables' > "$TMP/special.txt"; sed -n '9,11p' "$TMP/special.txt"; grep -c 'def defmodule alter' "$TMP/special.txt"; grep -w mine "$TMP/special.txt")"
+assert_eq ":variables shows the special names, not yours" $'  true                1\n  false               0\n  nil                 0, for "nothing"\n1' \
+  "$(prompt 'mine = 5' ':variables' > "$TMP/special.txt"; sed -n '13,15p' "$TMP/special.txt"; grep -c 'def defmodule alter' "$TMP/special.txt"; grep -w mine "$TMP/special.txt")"
 
 # ---- __builtins__, __debug__, __debug__length__ ----
 assert_eq "__debug__length__ reads 16 and can be set, at top level and in a function" $'16\n42\n7' \
@@ -768,6 +772,49 @@ assert_eq "__debug__ shows a block as it was typed, and no input in a program" \
   $'input: if 1 do\n   ...:   nope\n   ...: end\nlast error: line 2: undefined variable \'nope\'\nlast error: rename: __file__ belongs to edit' \
   "$(prompt $'if 1 do\n  nope\nend' 'print_string(__debug__)' | tail -n +2
      code $'def f(x) do: x\nrename(:f, :x, :__file__)\nprint_string(__debug__)' | tail -1 | sed 's/ edit: it.*/ edit/')"
+# ---- binaries: <<1, x::16, "text">> ----
+HEX='def hex(b) do
+  i = 0
+  while i < string_length(b) do
+    print(string_byte(b, i))
+    i = i + 1
+  end
+  0
+end
+'
+bytes() { "$BIN" -e "$HEX$1" 2>&1 | paste -sd' '; }
+assert_eq "a binary holds bytes, 0 bytes too" "1 0 255 3" "$(bytes $'x = <<1, 0, 255>>\nhex(x)\nprint(string_length(x))')"
+assert_eq "sizes in bits: big first, little turns it around" "1 2 2 1 18 52 86 120 120 86 52 18 69 44" \
+  "$(bytes 'hex(<<258::16, 258::16-little, 0x12345678::32, 0x12345678::32-little, 4::4, 5::4, 300>>)')"
+assert_eq "a whole word, a negative number and single bits" "255 255 255 255 255 255 255 254 255 251 160" \
+  "$(bytes 'hex(<<-2::64, -5::16-big, 1::1, 0::1, 1::1, 0::5>>)')"
+assert_eq "texts in a binary" "65 100 97 0 110 53 98 99 7" \
+  "$(bytes $'name = "Ada"\nhex(<<name::binary, 0, "n#{5}", "b" <> "c", <<7>>>>)')"
+assert_eq "an empty binary, and a nested one" "0 1 0 2" "$(bytes $'print(string_length(<<>>))\nhex(<<<<1, 0>>, 2>>)')"
+assert_eq "the string functions see past a 0 byte" "1 0 2 0 1 1 2 2 0 9 0" \
+  "$(bytes $'hex(<<1, 0>> <> <<2>>)\nx = <<1, 0, 2>>\nprint(string_equal(x, <<1, 0, 3>>))\nprint(string_equal(x, <<1, 0, 2>>))\nprint(string_contains(x, <<0, 2>>))\nprint(string_byte(x, 2))\nprint(string_length(string_slice(x, 1, 5)))\nhex(string_slice(<<9, 0, 9, 0>>, 1, 3) <> "")' | sed 's/^\(.*\)$/\1/')"
+assert_eq "print_string writes every byte" "610062000a" "$("$BIN" -e 'print_string(<<"a", 0, "b", 0>>)' | od -An -tx1 | tr -d ' \n')"
+assert_eq "<< and >> are still shifts, also inside a binary's parentheses" "16 4 16 1 4 8 2" \
+  "$(bytes $'x = 1\nprint(x << 4)\nprint(1 << 4 >> 2)\nprint(256 >> 4)\nprint((-1) >>> 63)\nhex(<<(16 >> 2), 1 << 3, abs(<<(4 >> 1)>>)>>)\ndef abs(b) do: string_byte(b, 0)')"
+assert_eq "source shows a binary the way it reads back" $'def f(b) do\n  <<string_length(b)::16, b::binary, 7::12, (1 + 2)::4, 5::32-little, "x">>\nend\n0 2 0 0 0 115 5 0 0 0 120' \
+  "$(code $'def f(b) do: <<string_length(b)::16, b::binary, 7::12-big, 1 + 2::4, 5::32-little, "x">>\nwrite_string(source(:f))'
+     bytes $'def f(b) do: <<string_length(b)::16, b::binary, 7::12-big, 1 + 2::4, 5::32-little, "x">>\nrewrite(source(:f))\nhex(f(<<0, 0>>))')"
+assert_eq "a binary in alter, with unquote" "9 97 98" \
+  "$(bytes $'def f() do: 1\nn = 9\nalter f() do <<unquote(n), unquote("ab")::binary>> end\nhex(f())')"
+assert_eq "mistakes in a binary say what's wrong" \
+"edit: line 1:7: a binary holds whole bytes, and these sizes leave 3 bits over (add 0::5 to fill the last byte)
+edit: line 1:12: this text would start in the middle of a byte: the sizes before it leave 4 bits over
+edit: line 1:6: after :: comes a number of bits from 1 to 64, little, big or binary, like x::16 or x::32-little
+edit: line 1:15: little turns whole bytes around, so the bits have to be 8, 16, 24, ... 64
+edit: line 1:9: the >> before this ends the binary (a shift inside << >> needs parentheses: <<(x >> 1)>>)
+edit: line 1:7: a binary can't be taken apart with = (string_byte(x, 0) reads its first byte)
+edit: line 1:2: :: gives a value its size inside a binary, like <<x::16>>
+edit: there's a text in << >>, and 8 bits can't hold its address: write ::binary after it, like <<name::binary>>, called from top level, line 1" \
+  "$(for c in '<<1::3>>' '<<1::4, "a">>' '<<1::99>>' '<<1::12-little>>' '<<16 >> 2>>' '<<a>> = 5' '5::8' 'n = "Ada"; <<n>>'; do code "$c"; done)"
+assert_eq "the prompt shows the bytes, and the text if they are one" $'<<1, 0>>\n<<72, 105>>  "Hi"\n<<>>\n<<1, 2>>' \
+  "$(prompt '<<1, 0>>' '<<72, 105>>' '<<>>' '<<1,' '2' '>>' | sed 's/^=> [0-9]*  //')"
+assert_eq "a freed binary is forgotten" "0" "$(prompt 'x = <<1, 0>>' 'free(x)' 'x' | tail -1 | grep -c '<<')"
+assert_eq ":help knows binaries" "1 1 1" "$(for n in '<<' binary little; do prompt ":help $n" | grep -c 'x::32-little'; done | paste -sd' ')"
 assert_eq "__debug__length__ trims __debug__ to its last lines" "1" \
   "$(prompt '__debug__length__ = 1' 'oops' 'print(string_contains(__debug__, "oops"))' | grep -c '^1$')"
 assert_eq "the special values can't be assigned, except __debug__length__" $'3\n1' \
@@ -790,6 +837,139 @@ assert_eq ":history lets you choose" $'(1)|(2)\nx = 5|@limit = 7\n2|functions/1'
   "$(prompt "$ADD" 'x = 5' '@limit = 7' ':history' | grep -oE '\([0-9]+\)$' | paste -sd'|'
      prompt 'x = 5' '@limit = 7' 'history variables' | sed -n 's/^  //p' | paste -sd'|'
      { prompt "$ADD" "$ADD" ':history add' | grep -c '^=== add/2'; prompt 'def functions(x) do: x' ':history :functions' | grep -oE 'functions/1'; } | paste -sd'|')"
+
+# ---------- try and rescue ----------
+RISKY=$'def risky(n) do\n  if n == 0 do: raise("zero is not allowed")\n  100 / (n - 1)\nend\n'
+assert_eq "rescue catches raise, a fault, an unknown function and a builtin's error" \
+"25
+zero is not allowed
+arithmetic fault (division by zero, or the smallest integer divided by -1) in risky/1, line 3
+undefined function nope/1, called from top level, line 6
+free(0x5): that memory is already free, or edit never handed it out, called from top level, line 6" \
+  "$(code "$RISKY"$'def ask(n) do\n  try do\n    print(risky(n))\n  rescue problem\n    print_string(problem)\n  end\nend\nask(5); ask(0); ask(1)' 2>&1
+     for c in 'nope(1)' 'free(5)'; do code "$RISKY"$'try do\n'"$c"$'\nrescue problem\nprint_string(problem)\nend'; done)"
+assert_eq "try gives a value, also on one line and without a name" "7 5 0" \
+  "$(code $'print(try do: load_word(8) rescue: 7)\nprint(try do: 5 rescue: 7)\ntry do\n  raise("x")\nrescue\nend\nprint(0)' | paste -sd' ')"
+assert_eq "tries in tries, and an error in a rescue" "outer from inner" \
+  "$(code $'try do\n  try do\n    raise("inner")\n  rescue e\n    raise("outer from " <> e)\n  end\nrescue e\n  print_string(e)\nend')"
+assert_eq "break, return and once leave a try behind them" "11 22 33 1 zz" \
+  "$(code $'def early(n) do\n  while true do\n    try do\n      if n == 1 do: return 11\n      if n == 2 do: break\n      load_word(8)\n    rescue\n      return 33\n    end\n  end\n  22\nend
+print(early(1)); print(early(2)); print(early(3))
+@runs = 0\ndef only() do\n  try do\n    once do\n      @runs = @runs + 1\n    end\n  rescue\n    0\n  end\nend\nonly(); only(); print(@runs)
+try do: raise("zz") rescue: 0\nraise("zz")' 2>&1 | sed 's/^edit: .*: zz, called.*/zz/;s/^edit: zz, called.*/zz/' | paste -sd' ')"
+assert_eq "an error 200,000 times, and one that's as deep as the stack" $'200000\nstack overflow' \
+  "$(code $'i = 0\nwhile i < 200000 do\n  try do: raise("x") rescue: 0\n  i = i + 1\nend\nprint(i)\ndef deep(n) do: 1 + deep(n + 1)\ntry do\n  deep(0)\nrescue e\n  print_string(string_slice(e, 0, 14))\nend')"
+assert_eq "a file with a mistake doesn't stop the program that loads it" "3" \
+  "$(printf 'x = = 5\n' > "$TMP/broken.edit"; code "$(printf 'n = 0\ntry do: load_file("%s") rescue: n = n + 1\ntry do: load_file("/nope.edit") rescue: n = n + 1\ntry do: read_file("/nope") rescue: n = n + 1\nprint(n)' "$TMP/broken.edit")" 2>/dev/null)"
+assert_eq "uncaught, raise says where, and __debug__ has a caught one too" $'edit: no money, called from pay/0, line 1\nexit 1\nlast error: a' \
+  "$(code $'def pay() do: raise("no money")\npay()'; echo "exit $("$BIN" -e 'raise("x")' > /dev/null 2>&1; echo $?)"
+     code $'try do: raise("a") rescue: 0\nprint_string(string_slice(__debug__, 0, 13))')"
+assert_eq "source, alter and rename know try, lists and maps" $'def f(x) do\n  try do\n    [x, %{"a" => (x + 1)}]\n  rescue problem\n    problem\n  end\nend\n[4, %{"a" => 5}]\n[9, %{9 => 9}]' \
+  "$(code $'def f(x) do\n  try do\n    [x, %{"a" => x + 1}]\n  rescue problem\n    problem\n  end\nend\nwrite_string(source(:f))\nrewrite(source(:f))\nrename(:f, :x, :y)\nrename(:f, :problem, :trouble)\nprint_value(f(4))\nn = 9\nalter f(x) do try do: [x, %{unquote(n) => unquote(n)}] rescue: 0 end\nprint_value(f(9))' | grep -v '^$')"
+
+# ---------- lists and maps ----------
+assert_eq "a list: get, set, add, remove, find, length, join" \
+'3 2 [1, "zwei", 3, 4] "zwei" [1, 3, 4] 1 -1 "1, 3, 4" []' \
+  "$(code $'x = [1, "two", 3]\nprint(list_length(x))\nprint(list_find([5, 6, "a" <> "b"], "ab"))\nlist_set(x, 1, "zwei")\nx |> list_add(4) |> print_value\nprint_value(list_remove(x, 1))\nprint_value(x)\nprint(list_find(x, 3))\nprint(list_find(x, 9))\nprint_value(list_join(x, ", "))\nprint_value([])' | paste -sd' ')"
+assert_eq "sorting: numbers, then texts" '[-3, 0, 10, 200, "Z", "a", "ab", "b"]' "$(code 'print_value(list_sort(["b", 200, "a", -3, "ab", 10, "Z", 0]))')"
+assert_eq "a list of 100,000 and a list on more lines" $'100000 99999\n[1, 2, [3]]' \
+  "$(code $'x = []\ni = 0\nwhile i < 100000 do\n  list_add(x, i)\n  i = i + 1\nend\nprint(list_length(x)); print(list_get(x, 99999))\nfree(x)' | paste -sd' '; code $'print_value([\n  1,\n  2,\n  [3]\n])')"
+assert_eq "a map: texts are compared as text, and the order stays" \
+'1 2 0 0 1 %{"a" => 5, 2 => "b", "c" => 3} 5 %{2 => "b", "c" => 3} [2, "c"] 2' \
+  "$(code $'x = %{"a" => 1, 2 => "b"}\nprint(map_get(x, "" <> "a")); print(map_length(x)); print(map_get(x, "z")); print(map_has(x, "z")); print(map_has(x, 2))\nx |> map_set("a", 5) |> map_set("c", 3) |> print_value\nprint(map_remove(x, "a"))\nprint_value(x)\nprint_value(map_keys(x)); print(map_length(x))' | paste -sd' ')"
+assert_eq "a map keeps its own copy of a key" '9 %{"k1" => 9} "k1"' \
+  "$(code $'m = %{}\nk = "k#{1}"\nmap_set(m, k, 9)\nstore_byte(k, 90)\nfree(k)\nprint(map_get(m, "k1"))\nprint_value(m)\nq = map_keys(m)\nfree(m)\nprint_value(list_get(q, 0))' | paste -sd' ')"
+assert_eq "a map of 50,000, most of them removed again" "16667 49998 0 1" \
+  "$(code $'m = %{}\ni = 0\nwhile i < 50000 do\n  k = "k#{i}"\n  map_set(m, k, i)\n  free(k)\n  i = i + 1\nend\ni = 0\nwhile i < 50000 do\n  if i % 3 > 0 do: map_remove(m, "k#{i}")\n  i = i + 1\nend\nprint(map_length(m)); print(map_get(m, "k49998")); print(map_get(m, "k1")); print(map_has(m, "k3"))\nfree_all(m)' | paste -sd' ')"
+assert_eq "an argument as a key" "5" "$("$BIN" -e 'print(map_get(%{"key" => 5}, argument(0)))' key)"
+assert_eq "a list that holds itself can be shown and freed" "[1, [1, [1, [1, [1, [1, [1, [1, [...]]]]]]]]]" "$(code $'x = [1]\nlist_add(x, x)\nprint_value(x)\nfree_all(x)')"
+assert_eq "mistakes with lists and maps say what's wrong" \
+"list_get: there's no item 2, the list has 0 to 1
+list_get: there's no item 0, the list is empty
+list_add: this isn't a list, but a map
+map_get: this isn't a map, but a list
+list_length: this isn't a list, but a text
+list_get: this isn't a list, but 0
+print_string: this is a list, not a text (print_value shows it)
+string_length: this is a map, not a text (map_length counts its keys)" \
+  "$(for c in 'list_get([1, 2], 2)' 'list_get([], 0)' 'list_add(%{}, 1)' 'map_get([1], 1)' 'list_length("abc")' 'list_get(0, 0)' 'print_string([1])' 'string_length(%{})'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
+assert_eq "a list used after free, and a key given to free" "2" \
+  "$(for c in $'x = [1]\nfree(x)\nlist_get(x, 0)' $'def grab(k) do: free(k)\nx = %{"a#{1}" => 1}\nfree(list_get(map_keys(x), 0))\nlist_get(x, 0)'; do code "$c"; done | grep -c "this isn't a list")"
+assert_eq "syntax that other languages have says what edit has" \
+"line 1:2: there's no x[0]: list_get(x, 0) reads an item of a list, and map_get(x, key) one of a map
+line 1:8: a list can't be taken apart with = (list_get(x, 0) reads its first item)
+line 1:4: expected '=>' and the value for this key, like %{\"a\" => 1}
+line 1:10: a try needs a rescue: try do: x rescue: y
+line 1:10: leave out the comma before 'rescue:'" \
+  "$(for c in 'x[0]' '[a, b] = 5' '%{1}' 'try do: 5' 'try do: 5, rescue: 6'; do code "$c"; done | sed 's/^edit: //')"
+assert_eq "the prompt shows lists and maps, cut off when they're long" $'[1, "b"]\n%{"a" => [1]}\n1\n[1, 2]' \
+  "$(prompt '[1, "b"]' '%{"a" => [1]}' 'string_split("1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21", ",")' '[1,' '2]' | sed 's/^=> [0-9]*  //;s/.*, \.\.\.\]  (21 items)$/1/')"
+
+# ---------- text, input, time, the system ----------
+assert_eq "find, replace, split, upper, lower" '2 -1 0 "a+b+" "abc" ["a", "b", "", "c"] ["h", "é"] ["abc"] "HÉ!"|"abc1"' \
+  "$(code $'print(string_find("hello", "llo")); print(string_find("hello", "z")); print(string_find("a", ""))\nprint_value(string_replace("a-b-", "-", "+")); print_value(string_replace("abc", "", "x"))\nprint_value(string_split("a,b,,c", ",")); print_value(string_split("h\xc3\xa9", "")); print_value(string_split("abc", ";"))\nwrite_string("\\"" <> string_upper("h\xc3\x89!") <> "\\"|"); print_value(string_lower("ABC1"))' | paste -sd' ')"
+assert_eq "they see past a 0 byte in a binary" '2 <<65, 0, 66>> [<<97>>, <<98>>]' \
+  "$(code $'print(string_find(<<1, 0, 2>>, <<2>>))\nprint_value(string_upper(<<"a", 0, "b">>))\nprint_value(string_split(<<"a", 0, "b">>, <<0>>))' | sed 's/>>  "."/>>/g' | paste -sd' ')"
+assert_eq "read_line: lines, an empty one, one without an end, and no more" '"one" "" "three" 0' \
+  "$(printf 'one\r\n\nthree' | "$BIN" -e 'i = 0
+while i < 4 do
+  print_value(read_line())
+  i = i + 1
+end' | paste -sd' ')"
+assert_eq "time, sleep and random" "1 1 1 10 1" \
+  "$(code $'print(time() > 1700000000 and time() - time_milliseconds() / 1000 < 2)\nt = time_milliseconds()\nsleep(60)\nt = time_milliseconds() - t\nprint(t >= 60); sleep(-1); print(random(1) == 0)\nseen = %{}\ni = 0\nwhile i < 1000 do\n  map_set(seen, random(10), 1)\n  i = i + 1\nend\nprint(map_length(seen))\nprint(try do: random(0) rescue: 1)' | paste -sd' ')"
+assert_eq "environment, run_command, command_output, list_folder" 'before|hi|3|"out\n"|"yes"|0|["a", "b.txt"]|refused' \
+  "$(mkdir -p "$TMP/folder"; touch "$TMP/folder/b.txt" "$TMP/folder/a"
+     EDIT_TEST_SETTING=yes "$BIN" -e 'print_string("before"); run_command("echo hi"); print(run_command("exit 3")); print_value(command_output("echo out"))
+print_value(environment("EDIT_TEST_SETTING")); print(environment("EDIT_TEST_NOTHING")); print_value(list_folder(argument(0)))
+print_string(try do: list_folder("/nope") rescue: "refused")' "$TMP/folder" | paste -sd'|')"
+assert_eq "__line__, __function__, __version__ and __machine__" "2 where 0 $("$BIN" --version | grep -oE '[0-9]+\.[0-9]+\.[0-9]+') 1" \
+  "$(code $'def where() do: __function__\nprint(__line__)\nprint_string(where())\nprint(__function__)\nprint_string(__version__)\nprint(string_equal(__machine__, "x86-64") or string_equal(__machine__, "ARM64"))' | paste -sd' ')"
+assert_eq "x86-64 or ARM64 is the right one" "$([ "${EDIT_MACHINE:-$(uname -m)}" = x86_64 ] && echo x86-64 || echo ARM64)" "$(code 'print_string(__machine__)')"
+
+# a real server and client: one request makes an error, and the server lives on
+cat > "$TMP/server.edit" <<'EOF'
+def answer(request) do
+  if string_equal(request, "crash") do: load_word(8)
+  if string_equal(request, "raise") do: raise("not that")
+  "you said " <> request
+end
+fd = tcp_listen("127.0.0.1", string_to_integer(argument(0)))
+if fd < 0 do: exit(7)
+print_string("ready")
+n = 0
+while n < 4 do
+  client = tcp_accept(fd)
+  request = tcp_recv(client, 100)
+  tcp_send(client, try do: answer(request) rescue: "sorry")
+  tcp_close(client)
+  n = n + 1
+end
+tcp_close(fd)
+EOF
+cat > "$TMP/client.edit" <<'EOF'
+for_each = [argument(1), argument(2), argument(3), <<"a", 0, "b">>]
+while list_length(for_each) > 0 do
+  fd = tcp_connect("127.0.0.1", string_to_integer(argument(0)))
+  tcp_send(fd, list_remove(for_each, 0))
+  print_string(tcp_recv(fd, 100))
+  tcp_close(fd)
+end
+EOF
+for attempt in 1 2 3 4 5; do   # another program may have the port
+  port=$((20000 + RANDOM % 12000))
+  timeout 60 "$BIN" "$TMP/server.edit" "$port" > "$TMP/server.txt" 2>&1 &
+  server=$!
+  for wait in $(seq 100); do grep -q ready "$TMP/server.txt" && break; kill -0 "$server" 2>/dev/null || break; sleep 0.05; done
+  grep -q ready "$TMP/server.txt" && break
+done
+answers=$(timeout 20 "$BIN" "$TMP/client.edit" "$port" hello crash raise 2>&1 | tr -d '\0' | paste -sd'|')
+wait "$server"; server_exit=$?
+assert_eq "a server answers over TCP, and gets past two bad requests" "you said hello|sorry|sorry|you said a 0" "$answers $server_exit"
+
+assert_eq "a command doesn't get the program's files and connections" "same" \
+  "$("$BIN" -e 'a = command_output("ls /proc/self/fd | wc -l"); fd = open("/dev/null", :read); s = tcp_listen("127.0.0.1", 0)
+print_string(if string_equal(a, command_output("ls /proc/self/fd | wc -l")) do: "same" else: "more")')"
 
 # every word of the language has a color and can be finished with Tab
 missing=

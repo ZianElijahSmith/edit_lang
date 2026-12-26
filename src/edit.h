@@ -90,6 +90,10 @@ typedef enum {
     EXPR_BINARY,
     EXPR_CALL,
     EXPR_CALL_ADDRESS,   /* address.(arguments): calls the machine code at an address */
+    EXPR_BYTES,          /* <<1, x::16, "text">>: new memory with these bytes in it */
+    EXPR_LIST,           /* [1, 2, 3] */
+    EXPR_MAP,            /* %{"a" => 1}: its items are key, value, key, value, ... */
+    EXPR_TRY,            /* try do ... rescue problem ... end */
     EXPR_RETURN,         /* return, return value: leaves the function */
     EXPR_BREAK,          /* leaves the innermost while */
     EXPR_IF,
@@ -107,6 +111,11 @@ typedef enum {
 } ExprKind;
 
 typedef struct Expr Expr;
+
+/* How an item of <<...>> is written down */
+#define BYTES_BITS   0x00ff   /* x::12 */
+#define BYTES_LITTLE 0x0100   /* x::32-little: the lowest byte comes first */
+#define BYTES_BINARY 0x0200   /* x::binary: the bytes at this address, all of them */
 
 typedef struct {
     Expr **items;
@@ -152,6 +161,18 @@ struct Expr {
             Expr    *target;
             ExprList args;
         } call_address;
+        struct {
+            ExprList  items;
+            uint16_t *formats;  /* for each item: its bits (1 to 64), and BYTES_LITTLE; or only BYTES_BINARY */
+        } bytes;
+        struct {
+            ExprList items;     /* EXPR_LIST and EXPR_MAP */
+        } collection;
+        struct {
+            Expr *body;
+            char *name;         /* the variable that gets the message, or NULL */
+            Expr *rescue;
+        } try_expr;
         struct {
             Expr *value;        /* NULL for a plain "return", which gives 0 */
         } return_expr;
@@ -248,6 +269,8 @@ Expr   *expr_new(ExprKind kind, int line);
 void    expr_list_push(ExprList *list, Expr *item);
 void    expr_list_prepend(ExprList *list, Expr *item);
 Expr   *expr_clone(const Expr *expr);
+void    expr_bytes_push(Expr *bytes, Expr *item, uint16_t format);
+bool    expr_is_text(const Expr *expr);      /* "a", "a" <> b, <<1>>: inside <<...>> it needs no ::binary */
 void    expr_free(Expr *expr);
 FnDef  *fndef_clone(const FnDef *fn);
 void    fndef_describe(const FnDef *fn, char *buffer, size_t size);   /* "f/1", or "f/1 (lists.edit)" from a loaded file */
@@ -423,7 +446,8 @@ typedef struct {
 /* For the prompt (prompt.c) */
 void        rt_open_prompt(void (*dying)(int signal_number));
 bool        rt_take_interrupt(void);                        /* whether Ctrl+C came while no edit code ran; forgets it */
-const char *rt_known_text(Runtime *rt, int64_t word);       /* the text at this address, or NULL if edit put none there */
+bool        rt_known_bytes(int64_t word, size_t *length);    /* is a <<...>> at this address, and how long is it? */
+const char *rt_known_text(int64_t word);       /* the text at this address, or NULL if edit put none there */
 bool        rt_line_open(void);                             /* whether the program's output ended in the middle of a line */
 
 bool      rt_init(Runtime *rt, char *error, size_t error_size);
@@ -446,7 +470,7 @@ AttrEntry *rt_get_or_create_attr(Runtime *rt, const char *name);
 void      rt_register_attr_site(Runtime *rt, AttrEntry *entry, uint8_t *writable_imm64);
 void      rt_forget_attr_sites(Runtime *rt, const uint8_t *writable_start, size_t length);
 int64_t   rt_intern_string(Runtime *rt, const char *source);
-int64_t   rt_special_value(Runtime *rt, const char *name, const char *path);   /* __file__ or __loaded__, in code from this path */
+int64_t   rt_special_value(Runtime *rt, const char *name, const char *path, const char *function, int line);   /* __file__ or __loaded__, in code from this path */
 int64_t   rt_current_folder(Runtime *rt);                                      /* __pwd__ */
 int64_t   rt_builtins_text(Runtime *rt);                                       /* __builtins__ */
 int64_t   rt_debug_text(Runtime *rt);                                          /* __debug__ */
@@ -475,10 +499,75 @@ const char *codegen_full_name(const char *short_name);
 /* Builtins callable from machine code. Every argument and result is one 64-bit word. */
 int64_t   rt_builtin_print(int64_t value);
 int64_t   rt_builtin_print_hex(int64_t value);
-int64_t   rt_builtin_print_string(const char *text);
-int64_t   rt_builtin_write_string(const char *text);
-int64_t   rt_builtin_string_length(const char *source);
+int64_t   rt_builtin_print_string(Runtime *rt, const char *text);
+int64_t   rt_builtin_write_string(Runtime *rt, const char *text);
+int64_t   rt_builtin_string_length(Runtime *rt, const char *source);
 int64_t   rt_builtin_string_concat(const char *left, const char *right);
+int64_t   rt_bytes_start(void);                                                /* <<...>>: start, add every item, end */
+void      rt_bytes_add(Runtime *rt, int64_t builder, int64_t value, int64_t format);
+int64_t   rt_bytes_end(int64_t builder);
+
+/* try do ... rescue ... end. begin gives the jmp_buf for setjmp. */
+void     *rt_try_begin(Runtime *rt);
+int64_t   rt_try_end(int64_t value);
+int64_t   rt_try_caught(Runtime *rt, int jumped);
+int64_t   rt_builtin_raise(Runtime *rt, int64_t reason);
+
+/* ---------- What library.c needs from runtime.c ---------- */
+
+/* What's at an address edit gave the program */
+typedef enum { HANDED_NONE = 0, HANDED_MEMORY, HANDED_TEXT, HANDED_BYTES, HANDED_LIST, HANDED_MAP, HANDED_LITERAL } HandedKind;
+
+HandedKind rt_kind_of(int64_t word);
+bool       rt_is_text(int64_t word);                         /* a text, a literal or a <<...>> */
+int64_t    rt_hand_out(void *memory, HandedKind kind, size_t length);   /* length: of a <<...>> */
+int64_t    rt_hand_out_key(char *text, HandedKind kind, size_t length); /* belongs to a map: free refuses it */
+bool       rt_take_back(int64_t address);                    /* forgets it; free() is up to the caller */
+int64_t    rt_hand_out_like(const char *like, char *text, size_t length);   /* a <<...>> if "like" is one, or else a text */
+size_t     rt_text_length(const char *text);
+void      *rt_take_memory(size_t size);
+bool       rt_stop_wanted(void);                             /* Ctrl+C was pressed: come back soon */
+void       rt_line_ended(void);                              /* what was printed last ended its line */
+void       rt_error(Runtime *rt, void *return_address, const char *format, ...) __attribute__((format(printf, 3, 4)));
+
+/* ---------- Lists, maps, text, time and the system (library.c) ---------- */
+
+int64_t rt_list_new(void);
+int64_t rt_map_new(void);
+void    rt_collection_release(HandedKind kind, void *collection);   /* what a list or map holds itself, not its items */
+void    rt_visit_collection(int64_t word, void (*visit)(void *context, int64_t key, int64_t value), void *context);
+size_t  rt_collection_count(int64_t word);
+int64_t rt_builtin_free_all(int64_t word);
+int64_t rt_builtin_list_add(Runtime *rt, int64_t list, int64_t value);
+int64_t rt_builtin_list_get(Runtime *rt, int64_t list, int64_t n);
+int64_t rt_builtin_list_set(Runtime *rt, int64_t list, int64_t n, int64_t value);
+int64_t rt_builtin_list_remove(Runtime *rt, int64_t list, int64_t n);
+int64_t rt_builtin_list_length(Runtime *rt, int64_t list);
+int64_t rt_builtin_list_find(Runtime *rt, int64_t list, int64_t value);
+int64_t rt_builtin_list_sort(Runtime *rt, int64_t list);
+int64_t rt_builtin_list_join(Runtime *rt, int64_t list, const char *separator);
+int64_t rt_builtin_map_set(Runtime *rt, int64_t map, int64_t key, int64_t value);
+int64_t rt_builtin_map_get(Runtime *rt, int64_t map, int64_t key);
+int64_t rt_builtin_map_has(Runtime *rt, int64_t map, int64_t key);
+int64_t rt_builtin_map_remove(Runtime *rt, int64_t map, int64_t key);
+int64_t rt_builtin_map_length(Runtime *rt, int64_t map);
+int64_t rt_builtin_map_keys(Runtime *rt, int64_t map);
+int64_t rt_builtin_string_find(const char *text, const char *part);
+int64_t rt_builtin_string_replace(const char *text, const char *old, const char *replacement);
+int64_t rt_builtin_string_split(const char *text, const char *separator);
+int64_t rt_builtin_string_upper(const char *text);
+int64_t rt_builtin_string_lower(const char *text);
+int64_t rt_builtin_read_line(void);
+int64_t rt_builtin_time(void);
+int64_t rt_builtin_time_milliseconds(void);
+int64_t rt_builtin_sleep(int64_t milliseconds);
+int64_t rt_builtin_random(Runtime *rt, int64_t limit);
+int64_t rt_builtin_environment(const char *name);
+int64_t rt_builtin_run_command(const char *command);
+int64_t rt_builtin_command_output(Runtime *rt, const char *command);
+int64_t rt_builtin_list_folder(Runtime *rt, const char *path);
+int64_t rt_builtin_print_value(int64_t value);
+void    show_value(int64_t value, bool whole);         /* 5, "text", [1, "a"], ...: prompt.c */
 int64_t   rt_builtin_string_equal(const char *left, const char *right);
 int64_t   rt_builtin_string_byte(const char *source, int64_t index);
 int64_t   rt_builtin_string_slice(const char *source, int64_t start, int64_t length);

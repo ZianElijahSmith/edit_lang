@@ -5,7 +5,8 @@
 #include <string.h>
 
 const char *special_name(size_t index) {
-    static const char *const NAMES[] = { "__file__", "__loaded__", "__pwd__",
+    static const char *const NAMES[] = { "__file__", "__line__", "__function__", "__loaded__", "__pwd__",
+                                         "__version__", "__machine__",
                                          "__builtins__", "__debug__", "__debug__length__" };
     return index < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[index] : NULL;
 }
@@ -63,6 +64,18 @@ void expr_list_prepend(ExprList *list, Expr *item) {
     list->items[0] = item;
 }
 
+void expr_bytes_push(Expr *bytes, Expr *item, uint16_t format) {
+    size_t count = bytes->as.bytes.items.count;
+    bytes->as.bytes.formats = realloc(bytes->as.bytes.formats, (count + 1) * sizeof(uint16_t));
+    if (!bytes->as.bytes.formats) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    bytes->as.bytes.formats[count] = format;
+    expr_list_push(&bytes->as.bytes.items, item);
+}
+
+bool expr_is_text(const Expr *expr) {
+    return expr->kind == EXPR_STRING || expr->kind == EXPR_BYTES || (expr->kind == EXPR_BINARY && expr->as.binary.op == OP_CONCAT);
+}
+
 void expr_free(Expr *expr) {
     if (!expr) return;
     switch (expr->kind) {
@@ -97,6 +110,11 @@ void expr_free(Expr *expr) {
             }
             free(expr->as.call_address.args.items);
             break;
+        case EXPR_BYTES:
+            for (size_t index = 0; index < expr->as.bytes.items.count; index++) expr_free(expr->as.bytes.items.items[index]);
+            free(expr->as.bytes.items.items);
+            free(expr->as.bytes.formats);
+            break;
         case EXPR_BREAK:
             break;
         case EXPR_RETURN:
@@ -129,6 +147,16 @@ void expr_free(Expr *expr) {
             break;
         case EXPR_ONCE:
             expr_free(expr->as.once_expr.body);
+            break;
+        case EXPR_LIST:
+        case EXPR_MAP:
+            for (size_t index = 0; index < expr->as.collection.items.count; index++) expr_free(expr->as.collection.items.items[index]);
+            free(expr->as.collection.items.items);
+            break;
+        case EXPR_TRY:
+            expr_free(expr->as.try_expr.body);
+            free(expr->as.try_expr.name);
+            expr_free(expr->as.try_expr.rescue);
             break;
         case EXPR_ATTR_SET:
             free(expr->as.attr_set.name);
@@ -197,6 +225,11 @@ Expr *expr_clone(const Expr *expr) {
                 expr_list_push(&copy->as.call_address.args, expr_clone(expr->as.call_address.args.items[index]));
             }
             break;
+        case EXPR_BYTES:
+            for (size_t index = 0; index < expr->as.bytes.items.count; index++) {
+                expr_bytes_push(copy, expr_clone(expr->as.bytes.items.items[index]), expr->as.bytes.formats[index]);
+            }
+            break;
         case EXPR_BREAK:
             break;
         case EXPR_RETURN:
@@ -231,6 +264,15 @@ Expr *expr_clone(const Expr *expr) {
             break;
         case EXPR_ONCE:
             copy->as.once_expr.body = expr_clone(expr->as.once_expr.body);
+            break;
+        case EXPR_LIST:
+        case EXPR_MAP:
+            for (size_t index = 0; index < expr->as.collection.items.count; index++) expr_list_push(&copy->as.collection.items, expr_clone(expr->as.collection.items.items[index]));
+            break;
+        case EXPR_TRY:
+            copy->as.try_expr.body = expr_clone(expr->as.try_expr.body);
+            copy->as.try_expr.name = expr->as.try_expr.name ? copy_string(expr->as.try_expr.name) : NULL;
+            copy->as.try_expr.rescue = expr_clone(expr->as.try_expr.rescue);
             break;
         case EXPR_ATTR_SET:
             copy->as.attr_set.name = copy_string(expr->as.attr_set.name);
@@ -295,6 +337,11 @@ void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
                 expr_collect_bakes(tmpl->as.call_address.args.items[index], out, count, max_out);
             }
             break;
+        case EXPR_BYTES:
+            for (size_t index = 0; index < tmpl->as.bytes.items.count; index++) {
+                expr_collect_bakes(tmpl->as.bytes.items.items[index], out, count, max_out);
+            }
+            break;
         case EXPR_RETURN:
             expr_collect_bakes(tmpl->as.return_expr.value, out, count, max_out);
             break;
@@ -322,6 +369,14 @@ void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
             break;
         case EXPR_ONCE:
             expr_collect_bakes(tmpl->as.once_expr.body, out, count, max_out);
+            break;
+        case EXPR_LIST:
+        case EXPR_MAP:
+            for (size_t index = 0; index < tmpl->as.collection.items.count; index++) expr_collect_bakes(tmpl->as.collection.items.items[index], out, count, max_out);
+            break;
+        case EXPR_TRY:
+            expr_collect_bakes(tmpl->as.try_expr.body, out, count, max_out);
+            expr_collect_bakes(tmpl->as.try_expr.rescue, out, count, max_out);
             break;
         case EXPR_ATTR_SET:
             expr_collect_bakes(tmpl->as.attr_set.value, out, count, max_out);
@@ -382,6 +437,11 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
                 expr_list_push(&copy->as.call_address.args, expr_instantiate_bakes(tmpl->as.call_address.args.items[i], values, count, index));
             }
             break;
+        case EXPR_BYTES:
+            for (size_t i = 0; i < tmpl->as.bytes.items.count; i++) {
+                expr_bytes_push(copy, expr_instantiate_bakes(tmpl->as.bytes.items.items[i], values, count, index), tmpl->as.bytes.formats[i]);
+            }
+            break;
         case EXPR_BREAK:
             break;
         case EXPR_RETURN:
@@ -416,6 +476,17 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
             break;
         case EXPR_ONCE:
             copy->as.once_expr.body = expr_instantiate_bakes(tmpl->as.once_expr.body, values, count, index);
+            break;
+        case EXPR_LIST:
+        case EXPR_MAP:
+            for (size_t i = 0; i < tmpl->as.collection.items.count; i++) {
+                expr_list_push(&copy->as.collection.items, expr_instantiate_bakes(tmpl->as.collection.items.items[i], values, count, index));
+            }
+            break;
+        case EXPR_TRY:
+            copy->as.try_expr.body = expr_instantiate_bakes(tmpl->as.try_expr.body, values, count, index);
+            copy->as.try_expr.name = tmpl->as.try_expr.name ? copy_string(tmpl->as.try_expr.name) : NULL;
+            copy->as.try_expr.rescue = expr_instantiate_bakes(tmpl->as.try_expr.rescue, values, count, index);
             break;
         case EXPR_ATTR_SET:
             copy->as.attr_set.name = copy_string(tmpl->as.attr_set.name);
@@ -485,6 +556,11 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
                 changes += expr_rename_var(expr->as.call_address.args.items[index], old_name, new_name);
             }
             break;
+        case EXPR_BYTES:
+            for (size_t index = 0; index < expr->as.bytes.items.count; index++) {
+                changes += expr_rename_var(expr->as.bytes.items.items[index], old_name, new_name);
+            }
+            break;
         case EXPR_RETURN:
             changes += expr_rename_var(expr->as.return_expr.value, old_name, new_name);
             break;
@@ -513,6 +589,19 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
             break;
         case EXPR_ONCE:
             changes += expr_rename_var(expr->as.once_expr.body, old_name, new_name);
+            break;
+        case EXPR_LIST:
+        case EXPR_MAP:
+            for (size_t index = 0; index < expr->as.collection.items.count; index++) changes += expr_rename_var(expr->as.collection.items.items[index], old_name, new_name);
+            break;
+        case EXPR_TRY:
+            changes += expr_rename_var(expr->as.try_expr.body, old_name, new_name);
+            if (expr->as.try_expr.name && strcmp(expr->as.try_expr.name, old_name) == 0) {
+                free(expr->as.try_expr.name);
+                expr->as.try_expr.name = copy_string(new_name);
+                changes++;
+            }
+            changes += expr_rename_var(expr->as.try_expr.rescue, old_name, new_name);
             break;
         case EXPR_ATTR_SET:
             changes += expr_rename_var(expr->as.attr_set.value, old_name, new_name);
@@ -550,6 +639,9 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             expr_visit_assigns(expr->as.call_address.target, visit, context);
             for (size_t i = 0; i < expr->as.call_address.args.count; i++) expr_visit_assigns(expr->as.call_address.args.items[i], visit, context);
             break;
+        case EXPR_BYTES:
+            for (size_t i = 0; i < expr->as.bytes.items.count; i++) expr_visit_assigns(expr->as.bytes.items.items[i], visit, context);
+            break;
         case EXPR_RETURN:   expr_visit_assigns(expr->as.return_expr.value, visit, context); break;
         case EXPR_IF:
             expr_visit_assigns(expr->as.if_expr.cond, visit, context);
@@ -565,6 +657,15 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             expr_visit_assigns(expr->as.while_expr.body, visit, context);
             break;
         case EXPR_ONCE:     expr_visit_assigns(expr->as.once_expr.body, visit, context); break;
+        case EXPR_LIST:
+        case EXPR_MAP:
+            for (size_t index = 0; index < expr->as.collection.items.count; index++) expr_visit_assigns(expr->as.collection.items.items[index], visit, context);
+            break;
+        case EXPR_TRY:
+            expr_visit_assigns(expr->as.try_expr.body, visit, context);
+            if (expr->as.try_expr.name) visit(context, expr->as.try_expr.name);
+            expr_visit_assigns(expr->as.try_expr.rescue, visit, context);
+            break;
         case EXPR_ATTR_SET: expr_visit_assigns(expr->as.attr_set.value, visit, context); break;
         case EXPR_BLOCK:
             for (size_t i = 0; i < expr->as.block.stmts.count; i++) expr_visit_assigns(expr->as.block.stmts.items[i], visit, context);

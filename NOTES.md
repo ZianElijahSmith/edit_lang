@@ -160,6 +160,12 @@ What a script needs before it's a tool:
 - **A paste doesn't run by itself** any more, not even its first lines.
 - **Ctrl+C together with another key:** the key was read first, though the terminal had thrown away everything typed before Ctrl+C. Now Ctrl+C goes first.
 
+## 2026-12-25: try, lists, maps
+- **`try`** is a `setjmp` in the machine code. `rt_try_begin` puts a frame on a list, and an error (from a builtin, or a CPU fault through the signal handler) jumps to the innermost frame instead of to the base. Leaving a try by `break` or `return` closes its frame first, and nothing in it is a tail call.
+- **Ctrl+C skips every rescue.** The jump to a rescue counts as C code, like a builtin: a Ctrl+C in it takes effect at the first edit instruction after it.
+- **Words stay raw.** Lists and maps are addresses. The table of what `free` accepts now also says what is at each address (text, binary, list, map), and that's all `print_value` and the error messages use.
+- **A map** is an array of pairs in the order they came, with an open-addressing index. It copies text keys, so the program can free or change its own.
+
 ## Benchmarks & Testing (2026-12-23)
 
 - `fib(35)`: 0.15 s.

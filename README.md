@@ -44,13 +44,13 @@ Limits to know about:
 On a Raspberry Pi or an Android phone it runs on the device itself.
 On a microcontroller, it's still the tool on your PC talking to the device.
 - `edit_lang` itself has no sandbox: code it runs can do anything you can. 
-edit_lang let's you run code you don't trust and haven't verified through `edit_sandbox` or `melbox` instead.
+To run code you don't trust or haven't checked, use the separate program `melbox` (also called `edit_sandbox`), which comes with Edit_lang.
 
-Edit_lang's sandbox "melbox" needs more auditing and testing.
+Melbox needs more auditing and testing.
 
 ## Build and run
 
-Needs `gcc` (or `clang`) on Linux x86-64 or ARM64, nothing else. The binary is named `edit_lang` because Debian already ships a system `/usr/bin/edit` command.
+Needs `gcc` (or `clang`) and `make` on Linux x86-64 or ARM64, and no libraries besides the C library. The tests also need `bash`, and `python3` for the ones that type at a terminal (without it they are skipped). The binary is named `edit_lang` because Debian already ships a system `/usr/bin/edit` command.
 
 ```sh
 make                         # build ./edit_lang and sandbox/edit_sandbox
@@ -59,6 +59,14 @@ make test                    # run both test suites
 ./edit_lang tool.edit a b    # run a file with arguments: argument(0) is "a"
 ./edit_lang                  # interactive JIT prompt (:help shows how it works)
 ./edit_lang -e 'print(6 * 7)'
+```
+
+To check Edit's own C code with AddressSanitizer, leave the signals to Edit and turn off the leak report: a program's texts are given back when it ends, so they would all count as leaks.
+
+```sh
+clang -std=c11 -O1 -g -D_GNU_SOURCE -fsanitize=address,undefined -o edit_asan $(ls src/*.c | grep -v arm64.c)   # on ARM64: grep -v codegen.c
+export ASAN_OPTIONS=detect_leaks=0:handle_segv=0:handle_abort=0:handle_sigfpe=0:handle_sigill=0:handle_sigbus=0:allow_user_segv_handler=1:use_sigaltstack=0
+EDIT_BIN=$PWD/edit_asan bash tests/run_tests.sh
 ```
 
 ## Running on ARM64 (Raspberry Pi, Android)
@@ -94,9 +102,10 @@ Every value in a CPU register is one untagged 64-bit word:
   
 - **Atoms:** An atom like `:ok` is an interned address (one unique address per name), so `==` works directly on atoms.
 - **String interpolation:** `"#{x}"` formats the word `x` as a decimal integer.
-- **Lists and tuples:** None are built in, you build them yourself out of raw memory blocks. See [02_lists_by_hand.edit](02_lists_by_hand.edit) and [03_tuples_by_hand.edit](03_tuples_by_hand.edit) for working examples.
+- **Lists and maps:** `[1, "two", 3]` and `%{"a" => 1}` make them, and `list_get`, `map_set` and the others work on them. The value is an address, like a text. They change in place, and `free_all(x)` gives back one with everything in it.
+- **By hand:** you can also build your own out of raw memory blocks. See [02_lists_by_hand.edit](02_lists_by_hand.edit) and [03_tuples_by_hand.edit](03_tuples_by_hand.edit) for working examples.
 
-Nothing behind the scenes tries to guess what a word represents. If a program mixes types, it tags or tracks them explicitly itself (shown in [03_tuples_by_hand.edit](03_tuples_by_hand.edit)).
+The words themselves carry no type. Edit remembers which addresses it handed out as a text, a binary, a list or a map, so the prompt and `print_value` can show them, and `list_get(5, 0)` is an error instead of a crash. Machine code never looks at that: `x + 1` adds 1 to whatever `x` is. If a program mixes types of its own, it tags or tracks them explicitly itself (shown in [03_tuples_by_hand.edit](03_tuples_by_hand.edit)).
 
 ## Syntax overview
 
@@ -118,6 +127,10 @@ cond do
   true -> 1
 end
 while i < 10 do ... end                  # break leaves it; return x leaves the function
+try do ... rescue problem ... end        # an error in the first part runs the second
+raise("no money left")                   # an error of your own
+[1, "two", 3]                            # a list
+%{"a" => 1, :b => 2}                     # a map
 20 |> fact |> print
 x >> 4                                   # shift right, keeping the sign bit (sar)
 x >>> 4                                  # shift right, filling with zeros (shr)
@@ -132,12 +145,16 @@ address.(x, y)                           # call the machine code at an address: 
 
 | Category | Functions |
 |---|---|
-| Program | `argument(index)`, `argument_count()`, `exit(code)`, `load_file(path)` |
+| Program | `argument(index)`, `argument_count()`, `exit(code)`, `load_file(path)`, `raise(text)` |
 | Memory | `allocate(bytes)`, `free(address)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
 | Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `>>>` (shifts in zeros; `>>` keeps the sign) |
 | Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, address, length)`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
-| Output | `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline), `hex_dump(address, length)` |
-| Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
+| Lists | `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_remove(list, n)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
+| Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys` |
+| Time and chance | `time()`, `time_milliseconds()`, `sleep(milliseconds)`, `random(limit)` |
+| Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)` |
+| Input and output | `read_line()`, `print_value(x)` (texts, lists and maps too), `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline), `hex_dump(address, length)` |
+| Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `string_find`, `string_replace`, `string_split`, `string_upper`, `string_lower`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
 | Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)` |
 | Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)` |
 | Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close` |
@@ -281,7 +298,10 @@ if __loaded__ do: main()
 - `__file__` is the path of the file the code is in. In a file that `load_file` loads, it's that file. At the prompt it's `nil`.
 - `__loaded__` is true in a program run with `edit_lang prog.edit`, and false in the interpreter (the prompt, `:load`, `-i`, `-e`). So `edit_lang -i prog.edit` gives you the functions of the file above without running `main()`.
 - `__pwd__` is the folder `edit_lang` is running in.
+- `__line__` is the number of the line it's on, and `__function__` the name of the function it's in (`nil` in top-level code): `raise(__function__ <> " needs a number")`.
+- `__version__` is the version of `edit_lang`, and `__machine__` is `"x86-64"` or `"ARM64"`.
 - `__builtins__` is a text of every builtin name (keywords, functions, variables), space-separated, like Python's `__builtins__`. `string_contains(__builtins__, "while")` asks whether a name is built in.
+- `<<1, x::16, y::32-little, "text", name::binary>>` makes a binary, as in Elixir: new memory with exactly those bytes. It can hold 0 bytes, because edit remembers its length, and `<>` and the `string_...` functions work on it.
 - `__debug__` is the text of the last error: what you typed, then `last error: ...` (up to `__debug__length__` lines); `nil` until one happens. `print_string(__debug__)` shows it. `__debug__length__` is the one special name you can set: `__debug__length__ = 40`.
 
 `__file__` and `__loaded__` are constants in the machine code. `__pwd__`, `__builtins__` and `__debug__` are asked for each time. At the prompt, `:builtins` prints the keywords (with what each does), the functions, and the variables in one list.
@@ -327,6 +347,23 @@ edit: segmentation fault (a word was used as an address ...) in bad/0, line 2
 edit: breakpoint trap (int3 / 0xcc) in f/1, line 1 (raw-patched code) (hint: revert(:f) or :revert f ...)
 ```
 
+`try` catches all of these except Ctrl+C, so a server can get past one bad request:
+
+```elixir
+while true do
+  client = tcp_accept(fd)
+  request = tcp_recv(client, 4096)
+  answer = try do
+    handle(request)
+  rescue problem
+    print_string("a request failed: " <> problem)
+    "error"
+  end
+  tcp_send(client, answer)
+  tcp_close(client)
+end
+```
+
 If a raw hex or bit patch breaks an instruction, the signal handler catches it, prints a revert hint, and drops you right back to the prompt.
 
 `free` takes only what Edit handed out (`allocate`, the string builtins, `read_file`, ...), and only once. Anything else is an error:
@@ -362,6 +399,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/arm64.c`, `src/arm64.h` | The ARM64 emitter (the same functions as `codegen.c`) and its instruction encoders |
 | `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
+| `src/library.c` | Lists, maps, and the builtins for text, time and other programs |
 | `src/main.c` | The command line |
 | `src/prompt.c`, `src/prompt.h` | The interactive prompt: its commands, and what it shows |
 | `src/line_editor.c` | Typing at the prompt: blocks, arrow keys, undo, search, pasted text |

@@ -252,7 +252,7 @@ def tab(s):
     s.typed("\x15:h\t", ["In [3]: :h", "h        help     hex      history"])
     s.typed("\x15:source ga\t", ["In [3]: :source gather"])
     s.typed("\x15:he\t mem\t", ["In [3]: :he mem"])           # :he is several commands
-    s.typed("\x15__l\t\t", ["In [3]: __loaded__", "__loaded__  true in a program run with edit_lang FILE, false in the interpreter"])
+    s.typed("\x15__lo\t\t", ["In [3]: __loaded__", "__loaded__  true in a program run with edit_lang FILE, false in the interpreter"])
     s.typed("\x15:history v\t", ["In [3]: :history variables"])
     s.typed("\x15:help mem\t", ["In [3]: :help memory"])
     s.typed("\x15open(path, :ap\t", ["In [3]: open(path, :append"])
@@ -375,6 +375,25 @@ def ctrl_c_while_it_waits(s):
 
 
 @session
+def ctrl_c_gets_past_a_rescue(s):
+    """An error stops at the rescue, but Ctrl+C is for the person: it stops the program."""
+    for code, wait in (("while true do: try do: load_word(8) rescue: 1", 0.3), ("try do: sleep(60000) rescue: 1", 0.3)):
+        s.press(code + "\r")
+        time.sleep(wait)
+        before = len(s.output)
+        s.press("\x03")
+        s.ready()
+        same("interrupted (Ctrl+C) in top level, line 1" in s.output[before:], True)
+    same(s.line("try do: load_word(8) rescue: 7"), "=> 7")
+
+
+@session
+def a_try_while_typing(s):
+    s.typed("try do\r1\rrescue problem\r2\rend", ["In [1]: try do", "   ...:   1", "   ...: rescue problem", "   ...:   2", "   ...: end"])
+    s.line("\x03", "")
+
+
+@session
 def ctrl_c_right_after_enter(s):
     """It has to stop the program, however early it comes."""
     r = random.Random(SEED)
@@ -474,7 +493,7 @@ def typing(columns, height, seed, count=250):
             elif key == "n":
                 keys = ALT_ENTER
                 before = "".join(text[start:cursor])
-                new = ["\n"] + [" "] * (len(before) - len(before.lstrip(" ")) + 2 * before.rstrip(" \t").endswith("("))
+                new = ["\n"] + [" "] * (len(before) - len(before.lstrip(" ")) + 2 * before.rstrip(" \t").endswith(("(", "[", "{")))
                 text[cursor:cursor] = new; cursor += len(new)
             elif key == "l": keys = LEFT; cursor = max(0, cursor - 1)
             elif key == "r": keys = RIGHT; cursor = min(len(text), cursor + 1)
@@ -519,7 +538,8 @@ def typing(columns, height, seed, count=250):
 
 
 LOOPS = ['string_concat("ab", "cd")', "print(1)", "free(allocate(100))", "x = x + 1", 'rewrite("def g(a) do: a + 1")',
-         'load_file("FILE")', "alter h(a) do a + unquote(x) end", 'free(source(:h))']
+         'load_file("FILE")', "alter h(a) do a + unquote(x) end", 'free(source(:h))',
+         'try do: load_word(8) rescue: 1', 'try do: raise("a" <> "b") rescue: 1', 'free_all([1, "a" <> "b", %{"a" => [2]}])', 'command_output("true")']
 
 
 def ctrl_c_at_random_moments(body, seed, count=60):
@@ -542,7 +562,7 @@ def ctrl_c_at_random_moments(body, seed, count=60):
 
 
 def main():
-    tests = [(f.__name__, f, ()) for f in (arrow_keys, leaving_an_unfinished_block, the_program_gets_a_normal_terminal, ctrl_c_while_it_waits, ctrl_c_right_after_enter,
+    tests = [(f.__name__, f, ()) for f in (arrow_keys, leaving_an_unfinished_block, the_program_gets_a_normal_terminal, ctrl_c_while_it_waits, ctrl_c_gets_past_a_rescue, a_try_while_typing, ctrl_c_right_after_enter,
              output_without_a_new_line, blocks, numbers, undo_and_yank, finding_earlier_ones, tab, tab_and_files, history_is_kept, colors,
              another_window_size, a_paste_of_many_lines, a_long_paste, stopped_from_outside, a_terminal_without_cursor_keys)]
     tests += [(f"typing at random, {columns} columns, {height} rows", typing, (columns, height, SEED + columns + height)) for columns, height in ((11, 24), (20, 24), (80, 24), (20, 4), (11, 2), (60, 5))]

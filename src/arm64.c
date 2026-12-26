@@ -21,6 +21,7 @@
 #include "builtins.h"
 #include "arm64.h"
 
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,9 +47,10 @@ typedef struct {
     char        note[EDIT_MAX_NAME + 32];
 } Literal;
 
-/* The while and once blocks around the code being compiled. break and return jump out of them. */
+/* The while, once and try blocks around the code being compiled. break and return jump out of them. */
 typedef struct Scope {
     bool          is_loop;
+    bool          is_try;
     size_t       *sites;         /* while: the jumps of its breaks. once: every place that marks it as done */
     size_t        site_count;
     size_t        site_capacity;
@@ -75,6 +77,7 @@ typedef struct {
     bool       top_level;
     const char *file;        /* the loaded file this code is from, or NULL */
     const char *path;        /* its __file__, or NULL */
+    const char *function;    /* its __function__, or NULL in top-level code */
 
     Scope     *scope;        /* the innermost while or once block */
 
@@ -550,6 +553,18 @@ static void start_at_zero(void *context, const char *name) {
     snprintf(text + used, sizeof(e->insns[0].nasm) - used, "  ; %s starts as 0", name);
 }
 
+/* name = the value in x0 */
+static void store_variable(Emitter *e, const char *name) {
+    if (e->top_level && find_local(e, name) < 0) {
+        /* a top-level variable: store it at its fixed address, where the next input finds it */
+        TopVariable *variable = rt_get_or_create_variable(e->rt, name);
+        load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)&variable->value, name);
+        emit_word(e, arm64_store(8, ARM64_X0, ARM64_X1), "str x0, [x1]  ; %s", name);
+        return;
+    }
+    store_slot(e, get_or_alloc_local(e, name), ARM64_X0);
+}
+
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
 
 /* Every instruction remembers the source line it came from (for error messages). */
@@ -562,7 +577,8 @@ static void add_site(Scope *scope, size_t site) {
     scope->sites[scope->site_count++] = site;
 }
 
-static bool inside_once(const Emitter *e) {
+/* A once has to be marked as done and a try has to be closed, so there is work left after the last call. */
+static bool inside_once_or_try(const Emitter *e) {
     for (const Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) return true;
     return false;
 }
@@ -580,11 +596,21 @@ static void emit_once_done(Emitter *e, Scope *once) {
     load_slot(e, ARM64_X0, value_slot);
 }
 
+/* The error handler of a try is no longer wanted. Keeps the value in x0. */
+static void emit_try_done(Emitter *e) {
+    call_address(e, (void *)(uintptr_t)rt_try_end, "rt_try_end  ; no error: gives the value back");
+}
+
+static void emit_leave(Emitter *e, Scope *scope) {
+    if (scope->is_try) emit_try_done(e);
+    else emit_once_done(e, scope);
+}
+
 static void emit_break(Emitter *e, const Expr *expr) {
     Scope *loop = e->scope;
     while (loop && !loop->is_loop) loop = loop->outer;
     if (!loop) { emit_error(e, "line %d: break only works inside a while", expr->line); return; }
-    for (Scope *scope = e->scope; scope != loop; scope = scope->outer) emit_once_done(e, scope);
+    for (Scope *scope = e->scope; scope != loop; scope = scope->outer) emit_leave(e, scope);
     add_site(loop, emit_jump(e));
 }
 
@@ -593,10 +619,10 @@ static void emit_return(Emitter *e, const Expr *expr) {
         emit_error(e, "line %d: return only works inside a function (exit(code) ends the program)", expr->line);
         return;
     }
-    if (expr->as.return_expr.value) emit_expr(e, expr->as.return_expr.value, !inside_once(e));
+    if (expr->as.return_expr.value) emit_expr(e, expr->as.return_expr.value, !inside_once_or_try(e));
     else load_zero(e, ARM64_X0);
     if (e->failed) return;
-    for (Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) emit_once_done(e, scope);
+    for (Scope *scope = e->scope; scope; scope = scope->outer) if (!scope->is_loop) emit_leave(e, scope);
     emit_epilogue(e);
 }
 
@@ -629,7 +655,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 else if (strcmp(special, "__debug__length__") == 0) {
                     load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)&e->rt->debug_length, special);
                     emit_word(e, arm64_load(8, ARM64_X0, ARM64_X0), "ldr x0, [x0]  ; __debug__length__");
-                } else load_constant(e, ARM64_X0, (uint64_t)rt_special_value(e->rt, special, e->path), special);
+                } else load_constant(e, ARM64_X0, (uint64_t)rt_special_value(e->rt, special, e->path, e->function, expr->line), special);
                 break;
             }
             int offset = find_local(e, expr->as.var.name);
@@ -682,6 +708,25 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        case EXPR_BYTES: {
+            call_address(e, (void *)(uintptr_t)rt_bytes_start, "rt_bytes_start  ; <<");
+            int builder_slot = alloc_slot(e), value_slot = alloc_slot(e);
+            store_slot(e, builder_slot, ARM64_X0);
+            for (size_t i = 0; i < expr->as.bytes.items.count; i++) {
+                emit_expr(e, expr->as.bytes.items.items[i], false);
+                if (e->failed) return;
+                store_slot(e, value_slot, ARM64_X0);
+                load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                load_slot(e, ARM64_X1, builder_slot);
+                load_slot(e, ARM64_X2, value_slot);
+                load_constant(e, ARM64_X3, expr->as.bytes.formats[i], expr->as.bytes.formats[i] & BYTES_BINARY ? "::binary" : "its size in bits");
+                call_address(e, (void *)(uintptr_t)rt_bytes_add, "rt_bytes_add");
+            }
+            load_slot(e, ARM64_X0, builder_slot);
+            call_address(e, (void *)(uintptr_t)rt_bytes_end, "rt_bytes_end  ; >>");
+            break;
+        }
+
         case EXPR_ATTR: {
             AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.string_value);
             char label[EDIT_MAX_NAME + 4];
@@ -723,6 +768,53 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        case EXPR_LIST:
+        case EXPR_MAP: {
+            bool map = expr->kind == EXPR_MAP;
+            const ExprList none = { 0 };
+            emit_c_call(e, false, map ? (void *)(uintptr_t)rt_map_new : (void *)(uintptr_t)rt_list_new, map ? "rt_map_new" : "rt_list_new", &none);
+            int slots[3] = { alloc_slot(e), alloc_slot(e), alloc_slot(e) };   /* the list or map, and one or two values */
+            store_slot(e, slots[0], ARM64_X0);
+            size_t parts = map ? 2 : 1;
+            for (size_t i = 0; i < expr->as.collection.items.count; i += parts) {
+                for (size_t part = 0; part < parts; part++) {
+                    emit_expr(e, expr->as.collection.items.items[i + part], false);
+                    if (e->failed) return;
+                    store_slot(e, slots[1 + part], ARM64_X0);
+                }
+                load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                for (size_t part = 0; part <= parts; part++) load_slot(e, ARG_REGS[1 + part], slots[part]);
+                if (map) call_address(e, (void *)(uintptr_t)rt_builtin_map_set, "rt_builtin_map_set");
+                else     call_address(e, (void *)(uintptr_t)rt_builtin_list_add, "rt_builtin_list_add");
+            }
+            load_slot(e, ARM64_X0, slots[0]);
+            break;
+        }
+
+        /* setjmp gives 0 the first time. An error in the body jumps back to it, and then it gives 1 or 2. */
+        case EXPR_TRY: {
+            expr_visit_assigns(expr, start_at_zero, e);
+            const ExprList none = { 0 };
+            emit_c_call(e, true, (void *)(uintptr_t)rt_try_begin, "rt_try_begin", &none);
+            call_address(e, (void *)(uintptr_t)_setjmp, "setjmp  ; an error in the try comes back here");
+            emit_word(e, arm64_uxth(ARM64_X0, ARM64_X0), "uxth w0, w0  ; it's an int");
+            size_t to_rescue = emit_cbnz(e, ARM64_X0);
+            Scope scope = { .is_try = true, .outer = e->scope };
+            e->scope = &scope;
+            emit_expr(e, expr->as.try_expr.body, false);
+            e->scope = scope.outer;
+            if (e->failed) return;
+            emit_try_done(e);
+            size_t to_end = emit_jump(e);
+            aim_branch(e, to_rescue, e->length);
+            emit_word(e, arm64_mov(ARM64_X1, ARM64_X0), "mov x1, x0");
+            emit_c_call(e, true, (void *)(uintptr_t)rt_try_caught, "rt_try_caught  ; gives the message", &none);
+            if (expr->as.try_expr.name) store_variable(e, expr->as.try_expr.name);
+            emit_expr(e, expr->as.try_expr.rescue, false);
+            aim_branch(e, to_end, e->length);
+            break;
+        }
+
         case EXPR_ASSIGN: {
             emit_expr(e, expr->as.assign.value, false);
             if (e->failed) return;
@@ -731,15 +823,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_word(e, arm64_store(8, ARM64_X0, ARM64_X1), "str x0, [x1]  ; __debug__length__");
                 break;
             }
-            if (e->top_level && find_local(e, expr->as.assign.name) < 0) {
-                /* a top-level variable: store it at its fixed address, where the next input finds it */
-                TopVariable *variable = rt_get_or_create_variable(e->rt, expr->as.assign.name);
-                load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)&variable->value, expr->as.assign.name);
-                emit_word(e, arm64_store(8, ARM64_X0, ARM64_X1), "str x0, [x1]  ; %s", expr->as.assign.name);
-                break;
-            }
-            int offset = get_or_alloc_local(e, expr->as.assign.name);
-            store_slot(e, offset, ARM64_X0);
+            store_variable(e, expr->as.assign.name);
             break;
         }
 
@@ -1164,6 +1248,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
     const FnDef *function = cell->ast;
     e.file = function->file;
     e.path = function->path;
+    e.function = function->name;
     if (function->clause_count > 0 && function->clauses[0].body) e.current_line = function->clauses[0].body->line;
     size_t frame_index = emit_prologue(&e);
 

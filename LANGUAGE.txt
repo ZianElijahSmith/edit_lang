@@ -8,7 +8,7 @@ Contents
    1. Running a program       7. Changing code while it runs
    2. Values                  8. Machine code
    3. Operators               9. Builtin functions
-   4. Variables              10. Errors
+   4. Variables              10. Errors, and catching them
    5. Choosing and looping   11. The prompt
    6. Functions              12. Limits
 
@@ -27,7 +27,8 @@ bottom. A file with functions and no top-level code runs main(), if it has one.
 
 A comment starts with # and goes to the end of the line. A new line ends a
 statement, and so does a semicolon. To carry a statement over to the next line,
-break it after a ( or a comma in a call, or after |>.
+break it after a ( or a comma in a call, or after |>. The items of a list or map can
+be on lines of their own.
 
 
 2. VALUES
@@ -48,6 +49,49 @@ the code that uses it.
 
 In a string, #{...} puts in a value as a decimal number. The escapes are \n \t
 \r \e \" \\ \# and \xNN (a byte in hex, but not 00, which would end the string).
+
+A binary is new memory with the bytes you write between << and >>:
+
+    x = <<1, 0, 255>>
+    print(string_length(x))             # 3
+    print(string_byte(x, 2))            # 255
+    y = <<258::16, "Hi", 0>>            # the 5 bytes 1, 2, 72, 105, 0
+
+  <<5>>                      one byte: the low 8 bits, so <<300>> is <<44>>
+  <<x::16>>                  16 bits, the highest byte first. 1 to 64 bits
+  <<x::32-little>>           the lowest byte first, as load_32 reads it
+  <<1::1, 0::7>>             parts of a byte; together they must fill whole bytes
+  <<"text", name::binary>>   the bytes of a text or of another binary. A text you
+                             write out needs no ::binary, a variable does
+  <<(x >> 1)>>               a shift to the right needs parentheses in here
+
+It's an address, like a text, but it can hold 0 bytes: edit remembers its length.
+<> and the functions for strings work on it, and so do print_string and tcp_send.
+Give it back with free. (Elixir can also take one apart with =. Edit can't.)
+
+A list and a map:
+
+    x = [1, "two", 3]
+    print(list_get(x, 0))               # 1
+    list_add(x, 4)
+    print(list_length(x))               # 4
+    ages = %{"Ada" => 36, "Mel" => 40}
+    print(map_get(ages, "Mel"))         # 40
+    map_set(ages, "Mel", 41)
+    print_value(ages)                   # %{"Ada" => 36, "Mel" => 41}
+
+- They're addresses too, and they change in place: after y = x, list_add(y, 5)
+  changes the one list that both names lead to.
+- Items, keys and values are words: numbers, texts, other lists, anything.
+- Keys are the same when they're the same word, or the same text (:b and "b" are
+  the same text). A map keeps the order its keys came in.
+- edit only remembers which addresses are lists, maps and texts. That's how
+  print_value(x) can show them, and how list_get(5, 0) can be an error.
+- A text you built byte by byte in memory from allocate is only an address to
+  edit: as a key, <<text::binary>> makes it one.
+- == compares addresses: two lists with the same items aren't ==.
+- free(x) gives back a list or map, but not the things in it. free_all(x) gives
+  back those as well.
 
 0 is false. Every other word is true.
 
@@ -100,12 +144,16 @@ A name is letters, digits and _, and can end in ? or !. It starts with a letter
 or _. An assignment gives its value. These words are taken:
 
   def defmodule do end if unless else cond case when while break return once
-  alter unquote bake and or not true false nil
+  try rescue alter unquote bake and or not true false nil
 
 These have a value that edit gives them, everywhere, also inside functions:
 
   __file__      the path of the file the code is in, from the root folder on.
                 At the prompt it's nil (0)
+  __line__      the number of the line it's on
+  __function__  the name of the function it's in, as a text. nil in top-level code
+  __version__   the version of edit_lang, as a text
+  __machine__   "x86-64" or "ARM64": the machine code edit_lang makes here
   __loaded__    true in a program run with "edit_lang FILE", also in the files it
                 loads. False in the interpreter: the prompt, :load, -i and -e
   __pwd__       the folder edit_lang is running in
@@ -180,7 +228,8 @@ Everything gives a value: a block gives its last one.
     print(i)                            # 3
 
 "do:" and "else:" take one expression and no "end". There's no comma before them.
-They work the same way after def, if, unless, while, alter and once.
+They work the same way after def, if, unless, while, alter and once. "rescue:" does
+too, after try do:.
 
 "if" without an else, and "cond" or "case" where nothing fits, give 0. So does
 "while". "unless" is "if not".
@@ -318,6 +367,8 @@ The program
                               text, or 0 past the last one
   argument_count()            how many there are
   exit(code)                  ends the program; 0 to 255
+  raise(text)                 stops with this error, or goes to the rescue around
+                              it (section 10)
   load_file(path)             runs another file and shares its functions and
                               @attributes; gives its last value. A relative path
                               starts from the folder of the file that's running
@@ -327,12 +378,27 @@ Printing
   print_hex(x)                the same in hex
   print_string(text)          text and a new line; gives its length
   write_string(text)          text without a new line; gives its length
+  print_value(x)              what x is: 5, "text", <<1, 0>>, [1, "a"] or a map,
+                              with everything in it; gives x
   hex_dump(address, length)   bytes in hex and as text
+
+Reading what someone types
+  read_line()                 waits for a line; gives it as new text, without the
+                              new line. 0 when there's no more (Ctrl+D, or the
+                              end of a file in a pipe)
 
 Strings
   string_length(text)         in bytes
   string_equal(a, b)          1 if the text is the same, or else 0
   string_contains(text, part) 1 if part is in it, or else 0
+  string_find(text, part)     the byte where part starts (0 is the first), or -1
+  string_replace(text, old, new)
+                              new text, with new in place of every old
+  string_split(text, separator)
+                              a list of the parts between the separators, as new
+                              texts. With "" it's a list of the letters
+  string_upper(text)          new text with capital letters; string_lower gives
+                              small ones. Only A to Z change, not é
   string_byte(text, n)        byte n (0 is the first), or -1 outside the text
   string_slice(text, start, length)
                               that part, as new text
@@ -342,6 +408,31 @@ Strings
   string_to_integer(text)     reads decimal, 0x hex, and octal after a 0; stops
                               at the first character that doesn't fit ("12ab" is
                               12, "ab" is 0)
+
+Lists
+  list_length(list)           how many items
+  list_get(list, n)           item n (0 is the first). Without an item n, it stops
+                              with an error, and so do the next two
+  list_set(list, n, x)        puts x there; gives the list
+  list_remove(list, n)        takes item n out and gives it
+  list_add(list, x)           puts x at the end; gives the list
+  list_find(list, x)          where the first x is, or -1. Texts are compared as
+                              text
+  list_sort(list)             sorts the list itself: numbers from low to high, then
+                              texts by their bytes; gives the list
+  list_join(list, separator)  one new text; numbers become decimal
+
+Maps
+  map_length(map)             how many keys
+  map_get(map, key)           the value of this key, or 0 without the key
+  map_has(map, key)           1 if the key is there, or else 0
+  map_set(map, key, x)        gives the key this value; gives the map. The map
+                              keeps its own copy of a text key
+  map_remove(map, key)        takes the key out and gives its value, or 0
+  map_keys(map)               a new list of the keys
+
+  free_all(x)                 frees a list or map and everything in it, also lists
+                              in lists
 
 Memory
   allocate(bytes)             new memory, filled with 0
@@ -382,6 +473,22 @@ Files and devices
                               any Linux system call, with 5 arguments (0 for
                               those it doesn't use)
 
+Time, chance, and other programs
+  time()                      seconds since the start of 1970
+  time_milliseconds()         the same in milliseconds
+  sleep(milliseconds)         waits
+  random(limit)               a number from 0 to limit - 1, good enough for
+                              passwords
+  environment(name)           a setting of the shell, such as "HOME", as new text;
+                              0 without one
+  run_command(command)        runs a shell command. Gives its exit code: 0 is fine,
+                              127 is a command that isn't there
+  command_output(command)     runs it, and gives what it printed as new text
+  list_folder(path)           a sorted list of the names in a folder, as new texts.
+                              Stops with an error if it can't
+
+    Never put text from someone else into a command: "; rm -rf ~" in it would run.
+
 Network (TCP over IPv4)
   tcp_connect(host, port)     an fd, or -1
   tcp_listen(address, port)   an fd, or -1; "" is every address
@@ -415,8 +522,8 @@ Machine code
                               sets one bit to 0 or 1; gives the version
 
 
-10. ERRORS
-----------
+10. ERRORS, AND CATCHING THEM
+-----------------------------
 
 An error names the function and the line, and ends the program with exit code 1.
 At the prompt, only that line of input is stopped.
@@ -426,15 +533,45 @@ At the prompt, only that line of input is stopped.
 Using a word as an address where there's no memory is an error too. Writing past
 the end of your own memory isn't checked.
 
+try catches an error, and the program goes on:
+
+    def half(n) do
+      if n % 2 == 1 do: raise("#{n} is odd")
+      n / 2
+    end
+
+    try do
+      print(half(8))                    # 4
+      print(half(7))
+      print(1)
+    rescue problem
+      print_string(problem)             # 7 is odd
+    end
+
+    print(try do: load_word(8) rescue: -1)        # -1
+
+- The first error in the try goes to the rescue, also from a function that the try
+  calls, however deep. The rest of the try is skipped.
+- The name after rescue is the message, as new text. It's the text you gave to
+  raise, or what edit would have printed. You can leave the name out.
+- The try gives the last value of the part that ran to its end.
+- What the try changed before the error stays changed.
+- An error in the rescue goes to the next try around it, or stops the program.
+- break and return work in a try. Ctrl+C isn't an error: it always stops the program.
+- A stack overflow and a word that's a wrong address are caught too. But a program
+  that wrote over the wrong memory may break later in any way: rescue can't undo it.
+
 
 11. THE PROMPT
 --------------
 
 It shows the value of what you type. Variables and functions stay. If the value
-is the address of a text that edit made, it shows the text too:
+is the address of a text or binary that edit made, it shows that too:
 
     In [1]: name = "Ada"
     Out[1]: 94705781874736  "Ada"
+    In [2]: <<72, 105>>
+    Out[2]: 94705781875120  <<72, 105>>  "Hi"
 
   :functions               edit's own functions, and how to call them
   :variables               the special names (__file__, nil, main, ...) and reserved words

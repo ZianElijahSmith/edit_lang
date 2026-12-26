@@ -13,10 +13,12 @@ typedef struct { const char *name, *title; } Topic;
 static const Topic TOPICS[] = {
     { "language", "The language" },
     { "program",  "The program and its files" },
-    { "print",    "Printing" },
+    { "print",    "Printing, and reading what someone types" },
     { "text",     "Text (a text is the address of its bytes, with a 0 at the end)" },
+    { "lists",    "Lists and maps ([1, 2] and %{\"a\" => 1}: like a text, they are addresses. They change in place)" },
     { "memory",   "Memory (a word is an address when you use it as one)" },
     { "files",    "Files and devices (an error is a negative number: error_text says what it means)" },
+    { "system",   "Time, chance, and other programs" },
     { "network",  "Network (TCP over IPv4)" },
     { "change",   "Changing code while it runs (:f names the function f, and :f/2 the one with 2 parameters)" },
     { "machine",  "Machine code" },
@@ -36,14 +38,22 @@ static const HelpEntry ENTRIES[] = {
     { "language", "+ - * / %  << >> >>>  & | ^",   NULL,              "whole numbers and their bits; / rounds toward 0" },
     { "language", "== != < <= > >=  and or not",   "and or not",      "1 or 0; == compares words, string_equal compares texts" },
     { "language", "a <> b",                        "<>",              "two texts joined into a new one" },
+    { "language", "<<1, x::16, \"text\", 0>>",      "<< >> :: binary little big", "a binary: new memory with these bytes. x::16 is 16 bits, x::32-little turns them around, name::binary puts in a text" },
+    { "language", "[1, \"two\", x]",               "[ ]",             "a list: list_get(x, 0) is its first item, list_add(x, 5) adds one" },
+    { "language", "%{\"a\" => 1, :b => 2}",        "%{ } =>",         "a map from keys to values: map_get(x, \"a\"), map_set(x, \"a\", 5)" },
     { "language", "x |> f(y)",                     "|>",              "f(x, y)" },
     { "language", "if x > 5 do ... else ... end",  "if else unless",  "unless is \"if not\"; short: if x > 5 do: 1 else: 2" },
     { "language", "cond do x < 0 -> 1 ... end",    "cond",            "the first line whose condition is true" },
     { "language", "case x do 1 -> 10 ... end",     "case _",          "the first pattern that fits; _ fits everything" },
     { "language", "while x < 10 do ... end",       "while break",     "break leaves it" },
+    { "language", "try do ... rescue problem ... end", "try rescue", "an error in the first part runs the second, and problem is the message; short: try do: f() rescue: 0" },
     { "language", "return x",                      "return",          "leaves the function with x" },
     { "language", "address.(x, y)",                NULL,              "calls the machine code at an address" },
     { "language", "__file__",                      "__file__",        "the path of the file this code is in; nil (0) at the prompt" },
+    { "language", "__line__",                      "__line__",        "the number of the line it's on" },
+    { "language", "__function__",                  "__function__",    "the name of the function it's in, as a text; nil in top-level code" },
+    { "language", "__version__",                   "__version__",     "the version of edit_lang, as a text" },
+    { "language", "__machine__",                   "__machine__",     "\"x86-64\" or \"ARM64\": the machine code edit_lang makes here" },
     { "language", "__loaded__",                    "__loaded__",      "true in a program run with edit_lang FILE, false in the interpreter" },
     { "language", "__pwd__",                       "__pwd__",         "the folder edit_lang is running in" },
     { "language", "__builtins__",                   "__builtins__",    "a text of every builtin name: keywords, functions and variables" },
@@ -51,26 +61,50 @@ static const HelpEntry ENTRIES[] = {
     { "language", "__debug__length__",              "__debug__length__", "how many lines __debug__ keeps (16); you may set it: __debug__length__ = 40" },
     { "language", "# text",                        "comment",         "a comment, up to the end of the line" },
 
-    { "program", "argument(n)",            NULL, "word n after the file name on the command line (0 is the first), or 0" },
-    { "program", "argument_count()",       NULL, "how many words there are after the file name" },
-    { "program", "exit(code)",             NULL, "ends the program with this code, 0 to 255" },
-    { "program", "load_file(path)",        NULL, "runs another file here: its functions and @attributes stay" },
+    { "program", "argument(n)",          NULL, "word n after the file name on the command line (0 is the first), or 0" },
+    { "program", "argument_count()",     NULL, "how many words there are after the file name" },
+    { "program", "exit(code)",           NULL, "ends the program with this code, 0 to 255" },
+    { "program", "load_file(path)",      NULL, "runs another file here: its functions and @attributes stay" },
+    { "program", "raise(text)",          NULL, "stops with this error, or goes to the rescue of the try around it" },
 
-    { "print", "print(x)",                 NULL, "a number; for a text use print_string" },
-    { "print", "print_hex(x)",             NULL, "a number in hex" },
-    { "print", "print_string(text)",       NULL, "a text and a new line" },
-    { "print", "write_string(text)",       NULL, "a text without the new line" },
+    { "print", "print(x)",               NULL, "a number; for a text use print_string" },
+    { "print", "print_hex(x)",           NULL, "a number in hex" },
+    { "print", "print_string(text)",     NULL, "a text and a new line" },
+    { "print", "write_string(text)",     NULL, "a text without the new line" },
+    { "print", "print_value(x)",         NULL, "what x is: a number, a text in quotes, a list or a map with everything in it" },
+    { "print", "read_line()",            NULL, "waits for a line and gives it as a new text; nil (0) at the end (Ctrl+D)" },
     { "print", "hex_dump(address, length)", NULL, "memory, in hex and as text" },
 
-    { "text", "string_length(text)",       NULL, "its length in bytes" },
-    { "text", "string_equal(a, b)",        NULL, "1 if both are the same text, or else 0 (== compares their addresses)" },
+    { "text", "string_length(text)",     NULL, "its length in bytes" },
+    { "text", "string_equal(a, b)",      NULL, "1 if both are the same text, or else 0 (== compares their addresses)" },
     { "text", "string_contains(text, part)", NULL, "1 if part is in it, or else 0" },
-    { "text", "string_byte(text, n)",      NULL, "byte n (0 is the first), or -1 outside the text" },
+    { "text", "string_find(text, part)", NULL, "where part starts (0 is the first byte), or -1" },
+    { "text", "string_replace(text, old, new)", NULL, "a new text with every old changed into new" },
+    { "text", "string_split(text, separator)", NULL, "a list of the parts between the separators; with \"\" every letter" },
+    { "text", "string_upper(text)",      NULL, "a new text with A to Z for a to z" },
+    { "text", "string_lower(text)",      NULL, "a new text with a to z for A to Z" },
+    { "text", "string_byte(text, n)",    NULL, "byte n (0 is the first), or -1 outside the text" },
     { "text", "string_slice(text, start, length)", NULL, "that part, as a new text" },
-    { "text", "string_concat(a, b)",       NULL, "a <> b" },
-    { "text", "integer_to_string(x)",      NULL, "a number as a text" },
-    { "text", "hex_to_string(x)",          NULL, "a number as a text in hex, with 0x" },
-    { "text", "string_to_integer(text)",   NULL, "the number at the start of a text (0x is hex)" },
+    { "text", "string_concat(a, b)",     NULL, "a <> b" },
+    { "text", "integer_to_string(x)",    NULL, "a number as a text" },
+    { "text", "hex_to_string(x)",        NULL, "a number as a text in hex, with 0x" },
+    { "text", "string_to_integer(text)", NULL, "the number at the start of a text (0x is hex)" },
+
+    { "lists", "list_length(list)",      NULL, "how many items it has" },
+    { "lists", "list_get(list, n)",      NULL, "item n; 0 is the first" },
+    { "lists", "list_set(list, n, x)",   NULL, "puts x there instead" },
+    { "lists", "list_add(list, x)",      NULL, "adds x at the end; gives the list, so x |> list_add(1) |> list_add(2) works" },
+    { "lists", "list_remove(list, n)",   NULL, "takes item n out, and gives it" },
+    { "lists", "list_find(list, x)",     NULL, "where x is, or -1; texts are compared as text" },
+    { "lists", "list_sort(list)",        NULL, "sorts it in place: numbers, then texts" },
+    { "lists", "list_join(list, separator)", NULL, "one new text: list_join([\"a\", 5], \", \") is \"a, 5\"" },
+    { "lists", "map_length(map)",        NULL, "how many keys it has" },
+    { "lists", "map_get(map, key)",      NULL, "the key's value, or nil (0) without one" },
+    { "lists", "map_set(map, key, x)",   NULL, "gives the key this value; gives the map" },
+    { "lists", "map_has(map, key)",      NULL, "1 if the key is in it, or else 0" },
+    { "lists", "map_remove(map, key)",   NULL, "takes the key out, and gives its value" },
+    { "lists", "map_keys(map)",          NULL, "a new list of the keys, in the order they were added" },
+    { "lists", "free_all(x)",            NULL, "gives back a list or map and everything in it; free(x) leaves the items" },
 
     { "memory", "allocate(bytes)",         NULL, "new memory, filled with 0: gives its address" },
     { "memory", "free(address)",           NULL, "gives it back" },
@@ -100,6 +134,15 @@ static const HelpEntry ENTRIES[] = {
     { "files", "unmap(address, length)",   NULL, "lets go of it" },
     { "files", "error_text(code)",         NULL, "what an error code means" },
     { "files", "system_call(number, a, b, c, d, e)", NULL, "any Linux system call; 0 for what it doesn't use" },
+
+    { "system", "time()",                NULL, "seconds since the start of 1970" },
+    { "system", "time_milliseconds()",   NULL, "the same in milliseconds: to measure how long something takes" },
+    { "system", "sleep(milliseconds)",   NULL, "waits: sleep(1000) is a second" },
+    { "system", "random(limit)",         NULL, "a number from 0 to limit - 1: random(6) + 1 is a die" },
+    { "system", "environment(name)",     NULL, "a setting of the shell, like environment(\"HOME\"), or nil" },
+    { "system", "run_command(command)",  NULL, "runs a shell command; gives its exit code (0 is fine)" },
+    { "system", "command_output(command)", NULL, "runs it and gives what it printed, as a new text" },
+    { "system", "list_folder(path)",     NULL, "a sorted list of the names in a folder" },
 
     { "network", "tcp_connect(host, port)", NULL, "gives an fd, or -1" },
     { "network", "tcp_listen(address, port)", NULL, "gives an fd, or -1; \"\" is every address" },
@@ -274,6 +317,8 @@ static const char *keyword_description(const char *word) {
         { "while",     "repeat a block while a test holds" },
         { "break",     "leave the nearest while" },
         { "return",    "leave a function with a value" },
+        { "try",       "run a block, and catch an error in it" },
+        { "rescue",    "what to do after an error in a try" },
         { "do",        "start a block" },
         { "end",       "finish a block" },
         { "else",      "the other branch of if, unless or cond" },
@@ -290,6 +335,10 @@ static const char *keyword_description(const char *word) {
 /* The one-line meaning of a name that edit gives a value, for :builtins and :variables. */
 static const char *variable_description(const char *name) {
     if (strcmp(name, "__file__") == 0)           return "the path of the file the code is in; nil at the prompt";
+    if (strcmp(name, "__line__") == 0)           return "the number of the line it's on";
+    if (strcmp(name, "__function__") == 0)       return "the name of the function it's in; nil in top-level code";
+    if (strcmp(name, "__version__") == 0)        return "the version of edit_lang";
+    if (strcmp(name, "__machine__") == 0)        return "the machine it makes code for";
     if (strcmp(name, "__loaded__") == 0)         return "true in a program run with edit_lang FILE; false in the interpreter";
     if (strcmp(name, "__pwd__") == 0)            return "the folder edit_lang is running in";
     if (strcmp(name, "__builtins__") == 0)       return "a text of every builtin name (keywords, functions, variables)";
@@ -346,20 +395,23 @@ void help_show_special_names(Runtime *rt) {
         { ":read :write :append :read_write", "for open" },
         { ":start :current :end",             "for seek" },
     };
-    const char *now = (const char *)(uintptr_t)rt_current_folder(rt);
     show_heading("Special names");
-    printf("  %s__file__%s    the path of the file the code is in; nil at the prompt\n", color(COLOR_CONSTANT), color_end());
-    printf("  %s__loaded__%s  true in a program run with edit_lang FILE; false here, in the interpreter\n", color(COLOR_CONSTANT), color_end());
-    printf("  %s__pwd__%s     the folder edit_lang is running in", color(COLOR_CONSTANT), color_end());
-    if (now) printf(": %s\"%s\"%s", color(COLOR_STRING), now, color_end());
-    putchar('\n');
-    printf("  %s__builtins__%s        a text of every builtin name (keywords, functions, variables)\n", color(COLOR_CONSTANT), color_end());
-    printf("  %s__debug__%s           the last error and what you typed; nil if none yet\n", color(COLOR_CONSTANT), color_end());
-    printf("  %s__debug__length__%s   how many lines __debug__ keeps (%lld)\n", color(COLOR_CONSTANT), color_end(), (long long)rt->debug_length);
+    for (size_t i = 0; special_name(i); i++) {
+        const char *name = special_name(i), *now = NULL;
+        fputs("  ", stdout);
+        show_code(stdout, name);
+        printf("%*s  %s", 18 - (int)strlen(name), "", variable_description(name));
+        if (strcmp(name, "__pwd__") == 0) now = (const char *)(uintptr_t)rt_current_folder(rt);
+        else if (strcmp(name, "__version__") == 0) now = EDIT_VERSION;
+        else if (strcmp(name, "__machine__") == 0) now = EDIT_MACHINE_NAME;
+        else if (strcmp(name, "__debug__length__") == 0 && rt->debug_length != 16) printf(": %lld", (long long)rt->debug_length);
+        if (now) printf(": %s\"%s\"%s", color(COLOR_STRING), now, color_end());
+        putchar('\n');
+    }
     for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
         fputs("  ", stdout);
         show_code(stdout, NAMES[i].name);
-        printf("%*s  %s\n", 10 - (int)strlen(NAMES[i].name), "", NAMES[i].text);
+        printf("%*s  %s\n", 18 - (int)strlen(NAMES[i].name), "", NAMES[i].text);
     }
     show_heading("Names with a meaning for one function");
     for (size_t i = 0; i < sizeof(ATOMS) / sizeof(ATOMS[0]); i++) {

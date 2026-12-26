@@ -51,6 +51,26 @@ static uintptr_t               g_entry_rsp = 0;
 static char                    g_runtime_error[1024];
 static Runtime                *g_runtime = NULL;   /* where complain keeps its message for __debug__ */
 static bool                    g_signals_installed = false;
+
+/* The try blocks that are running, the innermost first. An error goes to the first one, or to g_edit_jump if there's none. */
+typedef struct TryFrame {
+    jmp_buf          jump;
+    TopCode         *top;        /* what was running, to go back to: an error may jump out of load_file */
+    SourceFile      *source;
+    struct TryFrame *outer;
+} TryFrame;
+static TryFrame *g_try = NULL;
+static char     *g_raised = NULL;   /* the text given to raise, while that error is on its way */
+
+static void forget_tries(void) {
+    while (g_try) {
+        TryFrame *frame = g_try;
+        g_try = frame->outer;
+        free(frame);
+    }
+    free(g_raised);
+    g_raised = NULL;
+}
 static uint8_t                 g_altstack_buffer[65536];
 
 /* A copy of the crashed stack, taken inside the signal handler. After siglongjmp the
@@ -200,6 +220,7 @@ static void edit_signal_handler(int signal_number, siginfo_t *info, void *contex
         memcpy(g_crash_stack, (const void *)g_crash_stack_base, length);
         g_crash_stack_length = length;
     }
+    if (g_try && signal_number != SIGINT) _longjmp(g_try->jump, 1);   /* the program goes on: g_in_native stays 1 */
     g_in_native = 0;
     siglongjmp(g_edit_jump, 1);
 }
@@ -227,6 +248,7 @@ static void install_signal_handlers(void) {
 /* Stops machine code and reports g_runtime_error (set by the caller). */
 static void raise_runtime_error(void) {
     if (g_in_native) {
+        if (g_try) _longjmp(g_try->jump, 2);
         g_in_native = 0;
         siglongjmp(g_edit_jump, 2);
     }
@@ -351,6 +373,8 @@ static void describe_builtin(char *buffer, size_t size) {
 
 static int count_defined(Runtime *rt, const char *name);
 
+static void builtin_error(Runtime *rt, void *return_address, const char *format, ...) __attribute__((format(printf, 3, 4)));
+
 static CodeCell *cell_at_address(Runtime *rt, uintptr_t address) {
     for (int i = 0; i < rt->cell_count; i++) {
         CodeCell *cell = rt->cells[i];
@@ -381,41 +405,9 @@ static void pop_top_code(Runtime *rt, TopCode *until) {
     }
 }
 
-static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t *result_out, char *error, size_t error_size) {
-    g_runtime_error[0] = '\0';
-    g_crash_signal = 0;
-    /* an error jumps straight out of any load_file in progress: forget those files */
-    TopCode *const top = rt->top;
-    SourceFile *const source = rt->source;
-
-    int jumped = sigsetjmp(g_edit_jump, 1);
-    if (jumped == 0) {
-        /* The real stack, not a local's address: with -fsanitize=address a local
-         * can live on a separate "fake stack" in the heap. */
-        g_entry_rsp = (uintptr_t)__builtin_frame_address(0);
-        g_in_native = 1;
-        if (g_prompt_interrupted) {   /* Ctrl+C came while this was being compiled: don't start it */
-            g_in_native = 0;
-            g_prompt_interrupted = 0;
-            snprintf(error, error_size, "interrupted (Ctrl+C) before it started");
-            return false;
-        }
-        int64_t value = function();
-        g_in_native = 0;
-        finish_stop();
-        if (result_out) *result_out = value;
-        return true;
-    }
-
-    g_in_native = 0;
-    finish_stop();
-    rt->source = source;
-    if (jumped == 2 && g_runtime_error[0] != '\0') {
-        pop_top_code(rt, top);
-        snprintf(error, error_size, "%s", g_runtime_error);
-        return false;
-    }
-
+/* What went wrong, in words. jumped is what setjmp gave: 2 for an error of a builtin, 1 for a signal. */
+static void describe_error(Runtime *rt, int jumped, char *error, size_t error_size) {
+    if (jumped == 2 && g_runtime_error[0] != '\0') { snprintf(error, error_size, "%s", g_runtime_error); return; }
     char where[256];
     CodeCell *fault_cell = cell_at_address(rt, g_crash_rip);
     g_last_place = NULL;
@@ -461,7 +453,40 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
     } else {
         snprintf(error, error_size, "%s in %s%s", reason, where, hint);
     }
+}
+
+static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t *result_out, char *error, size_t error_size) {
+    g_runtime_error[0] = '\0';
+    g_crash_signal = 0;
+    /* an error jumps straight out of any load_file in progress: forget those files */
+    TopCode *const top = rt->top;
+    SourceFile *const source = rt->source;
+
+    int jumped = sigsetjmp(g_edit_jump, 1);
+    if (jumped == 0) {
+        /* The real stack, not a local's address: with -fsanitize=address a local
+         * can live on a separate "fake stack" in the heap. */
+        g_entry_rsp = (uintptr_t)__builtin_frame_address(0);
+        g_in_native = 1;
+        if (g_prompt_interrupted) {   /* Ctrl+C came while this was being compiled: don't start it */
+            g_in_native = 0;
+            g_prompt_interrupted = 0;
+            snprintf(error, error_size, "interrupted (Ctrl+C) before it started");
+            return false;
+        }
+        int64_t value = function();
+        g_in_native = 0;
+        finish_stop();
+        if (result_out) *result_out = value;
+        return true;
+    }
+
+    g_in_native = 0;
+    finish_stop();
+    rt->source = source;
+    describe_error(rt, jumped, error, error_size);
     pop_top_code(rt, top);
+    forget_tries();
     return false;
 }
 
@@ -470,71 +495,115 @@ static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t 
 /* Every address handed to the program (allocate, string builtins, read_file, ...) is written down here
  * until it's freed. So freeing something twice, or something that was never handed out, is an error
  * with a line number, where the C library would stop the whole program, prompt and all.
- * A hash set: open addressing, linear probing, at most half full. 0 marks an empty place.
- * Addresses from malloc are even, so the lowest bit is free: 1 says that a builtin wrote a text there. */
-static uintptr_t *g_handed_out = NULL;
+ * A hash table: open addressing, linear probing, at most half full. 0 marks an empty place.
+ * The texts in the program itself are in it too, so that edit knows them; free refuses those. */
+typedef struct { uintptr_t address; size_t length; uint8_t kind; bool owned; } HandedOut;   /* length: of a <<...>>; owned: the key of a map */
+static HandedOut *g_handed_out = NULL;
 static size_t     g_handed_out_capacity = 0;   /* a power of two */
 static size_t     g_handed_out_count = 0;
+static size_t     g_collection_count = 0;      /* and how many a list or map */
+static size_t     g_bytes_count = 0;           /* how many of them are a <<...>>: with none, texts need no look-up */
 
 static size_t handed_out_place(uintptr_t address) {
     size_t place = (size_t)(((uint64_t)address * 0x9e3779b97f4a7c15u) >> 20) & (g_handed_out_capacity - 1);
-    while (g_handed_out[place] != 0 && (g_handed_out[place] & ~(uintptr_t)1) != address) place = (place + 1) & (g_handed_out_capacity - 1);
+    while (g_handed_out[place].address != 0 && g_handed_out[place].address != address) place = (place + 1) & (g_handed_out_capacity - 1);
     return place;
 }
 
+static const HandedOut *find_handed_out(int64_t word) {
+    if (word == 0 || g_handed_out_count == 0) return NULL;
+    const HandedOut *entry = &g_handed_out[handed_out_place((uintptr_t)word)];
+    return entry->address ? entry : NULL;
+}
+
 /* Writes an address down and gives it back as the word the program gets. */
-static int64_t hand_out(void *memory) {
+int64_t rt_hand_out(void *memory, HandedKind kind, size_t length) {
     if (!memory) return 0;
     if ((g_handed_out_count + 1) * 2 > g_handed_out_capacity) {
-        uintptr_t *old = g_handed_out;
+        HandedOut *old = g_handed_out;
         size_t old_capacity = g_handed_out_capacity;
         size_t capacity = old_capacity ? old_capacity * 2 : 1024;
-        uintptr_t *next = calloc(capacity, sizeof(uintptr_t));
+        HandedOut *next = calloc(capacity, sizeof(HandedOut));
         if (!next) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
         g_handed_out = next;
         g_handed_out_capacity = capacity;
-        for (size_t i = 0; i < old_capacity; i++) {
-            if (old[i]) g_handed_out[handed_out_place(old[i] & ~(uintptr_t)1)] = old[i];
-        }
+        for (size_t i = 0; i < old_capacity; i++) if (old[i].address) g_handed_out[handed_out_place(old[i].address)] = old[i];
         free(old);
     }
-    size_t place = handed_out_place((uintptr_t)memory);
-    if (g_handed_out[place] == 0) { g_handed_out[place] = (uintptr_t)memory; g_handed_out_count++; }
+    HandedOut *entry = &g_handed_out[handed_out_place((uintptr_t)memory)];
+    if (entry->address == 0) g_handed_out_count++;
+    else if (entry->kind == HANDED_BYTES) g_bytes_count--;
+    *entry = (HandedOut){ .address = (uintptr_t)memory, .kind = (uint8_t)kind, .length = length };
+    if (kind == HANDED_BYTES) g_bytes_count++;
+    if (kind == HANDED_LIST || kind == HANDED_MAP) g_collection_count++;
     return (int64_t)(uintptr_t)memory;
 }
 
-static int64_t hand_out_text(char *text) {
-    int64_t address = hand_out(text);
-    if (text) g_handed_out[handed_out_place((uintptr_t)text)] |= 1;
+int64_t rt_hand_out_key(char *text, HandedKind kind, size_t length) {
+    int64_t address = rt_hand_out(text, kind, length);
+    g_handed_out[handed_out_place((uintptr_t)text)].owned = true;
     return address;
 }
 
-/* The text at this address, or NULL if edit doesn't know of one there. It never guesses from the bytes: only
- * the texts in the program itself, its arguments, and what the string builtins made count. */
-const char *rt_known_text(Runtime *rt, int64_t word) {
-    const char *text = (const char *)(uintptr_t)word;
-    if (!text) return NULL;
-    for (size_t i = 0; i < rt->literal_count; i++) if (rt->literals[i] == text) return text;
-    for (int i = 0; i < rt->argument_count; i++) if (rt->arguments[i] == text) return text;
-    if (g_handed_out_count == 0) return NULL;
-    if (g_handed_out[handed_out_place((uintptr_t)text & ~(uintptr_t)1)] != ((uintptr_t)text | 1)) return NULL;
-    /* the program may have stored over its end */
-    return memchr(text, 0, malloc_usable_size((void *)(uintptr_t)text)) ? text : NULL;
+static int64_t hand_out(void *memory) { return rt_hand_out(memory, HANDED_MEMORY, 0); }
+static int64_t hand_out_text(char *text) { return rt_hand_out(text, HANDED_TEXT, 0); }
+static int64_t hand_out_bytes(char *bytes, size_t length) { return rt_hand_out(bytes, HANDED_BYTES, length); }   /* may have a 0 inside */
+
+HandedKind rt_kind_of(int64_t word) {
+    const HandedOut *entry = find_handed_out(word);
+    return entry ? (HandedKind)entry->kind : HANDED_NONE;
 }
 
-/* Crosses an address off; false if it isn't there. */
-static bool take_back(uintptr_t address) {
+bool rt_is_text(int64_t word) {
+    HandedKind kind = rt_kind_of(word);
+    return kind == HANDED_TEXT || kind == HANDED_LITERAL || kind == HANDED_BYTES;
+}
+
+bool rt_known_bytes(int64_t word, size_t *length) {
+    if (g_bytes_count == 0) return false;
+    const HandedOut *entry = find_handed_out(word);
+    if (!entry || entry->kind != HANDED_BYTES) return false;
+    if (length) *length = entry->length;
+    return true;
+}
+
+/* How long a text is: up to its 0 byte. A <<...>> can have 0 bytes inside, so edit knows its length. */
+static size_t text_or_bytes_length(const char *text) {
+    size_t length;
+    return rt_known_bytes((int64_t)(uintptr_t)text, &length) ? length : strlen(text);
+}
+
+/* Most programs have no <<...>>, and then a text costs no more than strlen. */
+__attribute__((always_inline))
+static inline size_t text_length(const char *text) { return g_bytes_count == 0 ? strlen(text) : text_or_bytes_length(text); }
+size_t rt_text_length(const char *text) { return text_length(text); }
+
+/* The text at this address, or NULL if edit doesn't know of one there. It never guesses from the bytes: only
+ * the texts in the program itself, its arguments, and what the string builtins made count. */
+const char *rt_known_text(int64_t word) {
+    const char *text = (const char *)(uintptr_t)word;
+    HandedKind kind = rt_kind_of(word);
+    if (kind == HANDED_LITERAL) return text;
+    /* the program may have stored over its end */
+    if (kind == HANDED_TEXT) return memchr(text, 0, malloc_usable_size((void *)(uintptr_t)text)) ? text : NULL;
+    return NULL;
+}
+
+/* Crosses an address off; false if it isn't there, or isn't the program's to free. */
+bool rt_take_back(int64_t address) {
     if (address == 0 || g_handed_out_count == 0) return false;
-    size_t place = handed_out_place(address);
-    if (g_handed_out[place] == 0) return false;
-    g_handed_out[place] = 0;
+    size_t place = handed_out_place((uintptr_t)address);
+    if (g_handed_out[place].address == 0) return false;
+    if (g_handed_out[place].kind == HANDED_BYTES) g_bytes_count--;
+    if (g_handed_out[place].kind == HANDED_LIST || g_handed_out[place].kind == HANDED_MAP) g_collection_count--;
+    g_handed_out[place] = (HandedOut){ 0 };
     g_handed_out_count--;
     /* put back what came after it, so nothing is hidden behind the new empty place */
     size_t next = (place + 1) & (g_handed_out_capacity - 1);
-    while (g_handed_out[next] != 0) {
-        uintptr_t moved = g_handed_out[next];
-        g_handed_out[next] = 0;
-        g_handed_out[handed_out_place(moved & ~(uintptr_t)1)] = moved;
+    while (g_handed_out[next].address != 0) {
+        HandedOut moved = g_handed_out[next];
+        g_handed_out[next] = (HandedOut){ 0 };
+        g_handed_out[handed_out_place(moved.address)] = moved;
         next = (next + 1) & (g_handed_out_capacity - 1);
     }
     return true;
@@ -910,7 +979,7 @@ int64_t rt_intern_string(Runtime *rt, const char *source) {
     }
     char *copy = copy_string(source);
     rt->literals[rt->literal_count++] = copy;
-    return (int64_t)(uintptr_t)copy;
+    return rt_hand_out(copy, HANDED_LITERAL, 0);
 }
 
 int64_t rt_register_template(Runtime *rt, FnDef *tmpl) {
@@ -1102,7 +1171,11 @@ static const char *full_path(Runtime *rt, const char *path) {
     return kept;
 }
 
-int64_t rt_special_value(Runtime *rt, const char *name, const char *path) {
+int64_t rt_special_value(Runtime *rt, const char *name, const char *path, const char *function, int line) {
+    if (strcmp(name, "__line__") == 0) return line;
+    if (strcmp(name, "__function__") == 0) return function ? rt_intern_string(rt, function) : 0;
+    if (strcmp(name, "__version__") == 0) return rt_intern_string(rt, EDIT_VERSION);
+    if (strcmp(name, "__machine__") == 0) return rt_intern_string(rt, EDIT_MACHINE_NAME);
     if (strcmp(name, "__loaded__") == 0) return rt->loaded;
     return path ? rt_intern_string(rt, path) : 0;
 }
@@ -1241,53 +1314,80 @@ int64_t rt_builtin_print_hex(int64_t value) {
 }
 
 /* The word is an address of bytes ending in 0. Address 0 (nil) prints an empty line. */
-int64_t rt_builtin_print_string(const char *text) {
+static bool is_collection(const char *text) {
+    HandedKind kind = rt_kind_of((int64_t)(uintptr_t)text);
+    return kind == HANDED_LIST || kind == HANDED_MAP;
+}
+static int64_t not_a_text(Runtime *rt, void *return_address, const char *who, const char *text) {
+    bool list = rt_kind_of((int64_t)(uintptr_t)text) == HANDED_LIST;
+    builtin_error(rt, return_address, "%s: this is a %s, not a text (%s)", who, list ? "list" : "map",
+                  strcmp(who, "string_length") != 0 ? "print_value shows it" : list ? "list_length counts its items" : "map_length counts its keys");
+    return 0;
+}
+
+int64_t rt_builtin_print_string(Runtime *rt, const char *text) {
     if (!text) text = "";
-    fputs(text, stdout);
+    if (g_collection_count > 0 && is_collection(text)) return not_a_text(rt, __builtin_return_address(0), "print_string", text);
+    size_t length = text_length(text);
+    fwrite(text, 1, length, stdout);
     fputc('\n', stdout);
     g_line_open = false;
     fflush(stdout);
-    return (int64_t)strlen(text);
+    return (int64_t)length;
 }
 
-int64_t rt_builtin_write_string(const char *text) {
+int64_t rt_builtin_write_string(Runtime *rt, const char *text) {
     if (!text) text = "";
-    fputs(text, stdout);
+    if (g_collection_count > 0 && is_collection(text)) return not_a_text(rt, __builtin_return_address(0), "write_string", text);
+    size_t length = text_length(text);
+    fwrite(text, 1, length, stdout);
     fflush(stdout);
-    size_t length = strlen(text);
     if (length > 0) g_line_open = text[length - 1] != '\n';
     return (int64_t)length;
 }
 
-int64_t rt_builtin_string_length(const char *source) { return source ? (int64_t)strlen(source) : 0; }
+int64_t rt_builtin_string_length(Runtime *rt, const char *source) {
+    if (g_collection_count > 0 && is_collection(source)) return not_a_text(rt, __builtin_return_address(0), "string_length", source);
+    return source ? (int64_t)text_length(source) : 0;
+}
+
+
+/* What's made from a <<...>> is one too. */
+static int64_t hand_out_like(const char *a, const char *b, char *made, size_t length) {
+    bool bytes = g_bytes_count > 0 && (rt_known_bytes((int64_t)(uintptr_t)a, NULL) || rt_known_bytes((int64_t)(uintptr_t)b, NULL));
+    return bytes ? hand_out_bytes(made, length) : hand_out_text(made);
+}
 
 /* Results of string builtins are new memory, owned by the program (free(s) when done). */
 int64_t rt_builtin_string_concat(const char *left, const char *right) {
     if (!left) left = "";
     if (!right) right = "";
-    size_t left_length = strlen(left), right_length = strlen(right);
+    size_t left_length = text_length(left), right_length = text_length(right);
     char *buffer = take_memory(left_length + right_length + 1);
     memcpy(buffer, left, left_length);
-    memcpy(buffer + left_length, right, right_length + 1);
-    return hand_out_text(buffer);
+    memcpy(buffer + left_length, right, right_length);
+    buffer[left_length + right_length] = '\0';
+    return hand_out_like(left, right, buffer, left_length + right_length);
 }
 
 int64_t rt_builtin_string_equal(const char *left, const char *right) {
     if (!left) left = "";
     if (!right) right = "";
-    return strcmp(left, right) == 0 ? 1 : 0;
+    if (g_bytes_count == 0) return strcmp(left, right) == 0;
+    size_t length = text_length(left);
+    return length == text_length(right) && memcmp(left, right, length) == 0;
 }
 
 int64_t rt_builtin_string_byte(const char *source, int64_t index) {
     if (!source || index < 0) return -1;
-    size_t length = strlen(source);
+    size_t length = text_length(source);
     if ((size_t)index >= length) return -1;
     return (int64_t)(unsigned char)source[index];
 }
 
 int64_t rt_builtin_string_slice(const char *source, int64_t start, int64_t length) {
     if (!source) source = "";
-    size_t total = strlen(source);
+    size_t total = text_length(source);
     if (start < 0) start = 0;
     size_t take = 0;
     if ((size_t)start < total && length > 0) {
@@ -1297,12 +1397,13 @@ int64_t rt_builtin_string_slice(const char *source, int64_t start, int64_t lengt
     char *buffer = take_memory(take + 1);
     if (take) memcpy(buffer, source + start, take);
     buffer[take] = '\0';
-    return hand_out_text(buffer);
+    return hand_out_like(source, source, buffer, take);
 }
 
 int64_t rt_builtin_string_contains(const char *haystack, const char *needle) {
     if (!haystack || !needle) return 0;
-    return strstr(haystack, needle) != NULL ? 1 : 0;
+    if (g_bytes_count == 0) return strstr(haystack, needle) != NULL;
+    return memmem(haystack, text_length(haystack), needle, text_length(needle)) != NULL;
 }
 
 int64_t rt_builtin_integer_to_string(int64_t number) {
@@ -1315,6 +1416,64 @@ int64_t rt_builtin_hex_to_string(int64_t number) {
     char text[32];
     snprintf(text, sizeof(text), "0x%llx", (unsigned long long)number);
     return hand_out_text(copy_string(text));
+}
+
+/* ---------- <<...>> ---------- */
+
+typedef struct { char *bytes; size_t capacity; size_t bits; } BytesBuilder;
+
+int64_t rt_bytes_start(void) {
+    BytesBuilder *builder = calloc(1, sizeof(BytesBuilder));
+    if (!builder) out_of_memory(sizeof(BytesBuilder));
+    return (int64_t)(uintptr_t)builder;
+}
+
+/* Room for this many more bytes, filled with 0, and for a 0 byte at the end. */
+static void bytes_reserve(BytesBuilder *builder, size_t more) {
+    size_t used = (builder->bits + 7) / 8, need = used + more + 1;
+    if (need <= builder->capacity) return;
+    size_t capacity = builder->capacity ? builder->capacity : 16;
+    while (capacity < need) capacity *= 2;
+    char *next = realloc(builder->bytes, capacity);
+    if (!next) { free(builder->bytes); free(builder); out_of_memory(capacity); }
+    memset(next + builder->capacity, 0, capacity - builder->capacity);
+    builder->bytes = next;
+    builder->capacity = capacity;
+}
+
+void rt_bytes_add(Runtime *rt, int64_t address, int64_t value, int64_t format) {
+    BytesBuilder *builder = (BytesBuilder *)(uintptr_t)address;
+    if (format & BYTES_BINARY) {
+        const char *text = value ? (const char *)(uintptr_t)value : "";
+        size_t length = text_length(text);
+        bytes_reserve(builder, length);
+        memcpy(builder->bytes + builder->bits / 8, text, length);
+        builder->bits += length * 8;
+        return;
+    }
+    int bits = (int)(format & BYTES_BITS);
+    /* <<name>> would quietly keep the lowest byte of an address */
+    if (bits <= 32 && value >> 32 != 0 && (rt_is_text(value) || rt_known_text(value))) {
+        free(builder->bytes);
+        free(builder);
+        builtin_error(rt, __builtin_return_address(0), "there's a text in << >>, and %d bits can't hold its address: write ::binary after it, like <<name::binary>>", bits);
+        return;
+    }
+    bytes_reserve(builder, 8);
+    for (int i = 0; i < bits; i++) {   /* the highest bit first */
+        int from = format & BYTES_LITTLE ? (i / 8) * 8 + 7 - i % 8 : bits - 1 - i;
+        if (((uint64_t)value >> from) & 1) builder->bytes[builder->bits / 8] |= (char)(0x80 >> (builder->bits % 8));
+        builder->bits++;
+    }
+}
+
+int64_t rt_bytes_end(int64_t address) {
+    BytesBuilder *builder = (BytesBuilder *)(uintptr_t)address;
+    bytes_reserve(builder, 0);
+    char *bytes = builder->bytes;
+    size_t length = builder->bits / 8;
+    free(builder);
+    return hand_out_bytes(bytes, length);
 }
 
 int64_t rt_builtin_string_to_integer(const char *source) {
@@ -1330,7 +1489,6 @@ int64_t rt_builtin_allocate(int64_t bytes) {
 }
 
 /* Stops edit code with "message, called from ..., line N". return_address: from inside the builtin. */
-static void builtin_error(Runtime *rt, void *return_address, const char *format, ...) __attribute__((format(printf, 3, 4)));
 static void builtin_error(Runtime *rt, void *return_address, const char *format, ...) {
     char message[400];
     va_list arguments;
@@ -1343,10 +1501,78 @@ static void builtin_error(Runtime *rt, void *return_address, const char *format,
     raise_runtime_error();
 }
 
+void rt_error(Runtime *rt, void *return_address, const char *format, ...) {
+    char message[400];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(message, sizeof(message), format, arguments);
+    va_end(arguments);
+    builtin_error(rt, return_address, "%s", message);
+}
+void *rt_take_memory(size_t size) { return take_memory(size); }
+int64_t rt_hand_out_like(const char *like, char *text, size_t length) { return hand_out_like(like, like, text, length); }
+bool rt_stop_wanted(void) { return g_stop_wanted != 0; }
+void rt_line_ended(void) { g_line_open = false; }
+
+/* raise("text"): an error of the program's own */
+int64_t rt_builtin_raise(Runtime *rt, int64_t reason) {
+    char number[24];
+    bool text = rt_kind_of(reason) != HANDED_NONE || rt_known_text(reason);
+    snprintf(number, sizeof(number), "%lld", (long long)reason);
+    free(g_raised);
+    g_raised = copy_string(text ? (const char *)(uintptr_t)reason : number);
+    builtin_error(rt, __builtin_return_address(0), "%.390s", g_raised);
+    return 0;
+}
+
+/* ---------- try do ... rescue ... end ---------- */
+
+void *rt_try_begin(Runtime *rt) {
+    TryFrame *frame = malloc(sizeof(TryFrame));
+    if (!frame) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    frame->top = rt->top;
+    frame->source = rt->source;
+    frame->outer = g_try;
+    g_try = frame;
+    return frame->jump;
+}
+
+int64_t rt_try_end(int64_t value) {
+    TryFrame *frame = g_try;
+    g_try = frame->outer;
+    free(frame);
+    return value;
+}
+
+/* An error came back to the setjmp of the innermost try. Gives the message as new text. For Ctrl+C, this and the
+ * jump are C code like a builtin: the program stops at the first edit instruction after it. */
+int64_t rt_try_caught(Runtime *rt, int jumped) {
+    TryFrame *frame = g_try;
+    g_try = frame->outer;
+    char error[1200];
+    describe_error(rt, jumped, error, sizeof(error));
+    pop_top_code(rt, frame->top);
+    rt->source = frame->source;
+    free(frame);
+    rt_set_debug(rt, error);
+    char *message = g_raised ? g_raised : copy_string(error);   /* raise("x"): "x" itself, without the place */
+    g_raised = NULL;
+    g_runtime_error[0] = '\0';
+    g_crash_signal = 0;
+    return hand_out_text(message);
+}
+
 /* free(address): gives back memory from allocate, a string builtin, read_file, ... (0 is fine, and does nothing). */
 int64_t rt_builtin_free(Runtime *rt, int64_t address) {
     if (address == 0) return 0;
-    if (!take_back((uintptr_t)address)) {
+    const HandedOut *entry = find_handed_out(address);
+    if (entry && entry->owned) {
+        builtin_error(rt, __builtin_return_address(0), "free: this text is a key of a map (map_remove takes it out)");
+        return 0;
+    }
+    HandedKind kind = entry ? (HandedKind)entry->kind : HANDED_NONE;
+    if (kind == HANDED_LIST || kind == HANDED_MAP) rt_collection_release(kind, (void *)(uintptr_t)address);
+    if (kind == HANDED_LITERAL || !rt_take_back(address)) {
         builtin_error(rt, __builtin_return_address(0), "free(0x%llx): that memory is already free, or edit never handed it out",
                       (unsigned long long)address);
         return 0;
@@ -1360,7 +1586,7 @@ int64_t rt_builtin_free(Runtime *rt, int64_t address) {
 /* argument(0) is the first word after the file name on the command line, as text; 0 (nil) past the last one. */
 int64_t rt_builtin_argument(Runtime *rt, int64_t index) {
     if (index < 0 || index >= rt->argument_count) return 0;
-    return (int64_t)(uintptr_t)rt->arguments[index];
+    return rt_hand_out(rt->arguments[index], HANDED_LITERAL, 0);   /* a text of the program's own, that free refuses */
 }
 
 int64_t rt_builtin_argument_count(Runtime *rt) { return rt->argument_count; }
@@ -1640,7 +1866,7 @@ int64_t rt_builtin_hex_dump(int64_t address, int64_t length) {
 
 int64_t rt_builtin_tcp_listen(const char *host, int64_t port) {
     if (port < 0 || port > 65535) return -1;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     int option = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &option, sizeof(option));
@@ -1660,7 +1886,7 @@ int64_t rt_builtin_tcp_listen(const char *host, int64_t port) {
 
 int64_t rt_builtin_tcp_accept(int64_t server_fd) {
     if (server_fd < 0) return -1;
-    int client_fd = accept((int)server_fd, NULL, NULL);
+    int client_fd = accept4((int)server_fd, NULL, NULL, SOCK_CLOEXEC);
     return client_fd < 0 ? -1 : (int64_t)client_fd;
 }
 
@@ -1673,7 +1899,7 @@ int64_t rt_builtin_tcp_connect(const char *host, int64_t port) {
     numeric.sin_family = AF_INET;
     numeric.sin_port = htons((uint16_t)port);
     if (inet_pton(AF_INET, host, &numeric.sin_addr) == 1) {
-        int direct = socket(AF_INET, SOCK_STREAM, 0);
+        int direct = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (direct < 0) return -1;
         if (connect(direct, (struct sockaddr *)&numeric, sizeof(numeric)) == 0) return (int64_t)direct;
         close(direct);
@@ -1690,7 +1916,7 @@ int64_t rt_builtin_tcp_connect(const char *host, int64_t port) {
 
     int fd = -1;
     for (struct addrinfo *entry = found; entry != NULL; entry = entry->ai_next) {
-        fd = socket(entry->ai_family, entry->ai_socktype, entry->ai_protocol);
+        fd = socket(entry->ai_family, entry->ai_socktype | SOCK_CLOEXEC, entry->ai_protocol);
         if (fd < 0) continue;
         if (connect(fd, entry->ai_addr, entry->ai_addrlen) == 0) break;
         close(fd); fd = -1;
@@ -1701,7 +1927,7 @@ int64_t rt_builtin_tcp_connect(const char *host, int64_t port) {
 
 int64_t rt_builtin_tcp_send(int64_t fd, const char *data) {
     if (fd < 0 || !data) return -1;
-    size_t length = strlen(data), sent = 0;
+    size_t length = text_length(data), sent = 0;
     while (sent < length) {
         ssize_t count = send((int)fd, data + sent, length - sent, MSG_NOSIGNAL);
         if (count < 0) { if (errno == EINTR) continue; return -1; }

@@ -32,6 +32,9 @@ typedef enum {
     ETOKEN_WHILE,
     ETOKEN_ONCE,
     ETOKEN_BREAK,
+    ETOKEN_TRY,
+    ETOKEN_RESCUE,
+    ETOKEN_RESCUE_KW,
     ETOKEN_RETURN,
     ETOKEN_ALTER,
     ETOKEN_UNQUOTE,
@@ -44,6 +47,11 @@ typedef enum {
 
     ETOKEN_LPAREN,
     ETOKEN_RPAREN,
+    ETOKEN_LIST_OPEN,     /* [ */
+    ETOKEN_LIST_CLOSE,
+    ETOKEN_MAP_OPEN,      /* %{ */
+    ETOKEN_MAP_CLOSE,
+    ETOKEN_PAIR,          /* the => of a map */
     ETOKEN_COMMA,
     ETOKEN_AT,
     ETOKEN_DOT,       /* the . of address.(arguments) */
@@ -62,6 +70,9 @@ typedef enum {
     ETOKEN_SHL,
     ETOKEN_SHR,
     ETOKEN_USHR,
+    ETOKEN_BYTES_OPEN,    /* the << of <<1, 2>>: it's where a value starts, so it can't be a shift */
+    ETOKEN_BYTES_CLOSE,
+    ETOKEN_FORMAT,        /* the :: of x::16 */
     ETOKEN_EQ,
     ETOKEN_NEQ,
     ETOKEN_LT,
@@ -117,6 +128,8 @@ static ExTokenKind ex_keyword(const char *word, size_t length) {
     if (length == 5 && memcmp(word, "while", 5) == 0)     return ETOKEN_WHILE;
     if (length == 4 && memcmp(word, "once", 4) == 0)      return ETOKEN_ONCE;
     if (length == 5 && memcmp(word, "break", 5) == 0)     return ETOKEN_BREAK;
+    if (length == 3 && memcmp(word, "try", 3) == 0)       return ETOKEN_TRY;
+    if (length == 6 && memcmp(word, "rescue", 6) == 0)    return ETOKEN_RESCUE;
     if (length == 6 && memcmp(word, "return", 6) == 0)    return ETOKEN_RETURN;
     if (length == 5 && memcmp(word, "alter", 5) == 0)     return ETOKEN_ALTER;
     if (length == 7 && memcmp(word, "unquote", 7) == 0)   return ETOKEN_UNQUOTE;
@@ -160,7 +173,7 @@ static bool read_escape(const char *source, size_t *index, char *out, const char
             *out = escape;   /* \" \\ \# and other punctuation: the character itself */
             return true;
     }
-    *why = "a string ends at its first 0 byte, so it can't hold one (store_byte can put one in memory)";
+    *why = "a string ends at its first 0 byte, so it can't hold one (a binary can: <<\"a\", 0, \"b\">>)";
     return false;
 }
 
@@ -176,10 +189,36 @@ static void unexpected_character(const char *source, size_t index, int line, int
         shown[size] = '\0';
         if (strcmp(shown, "\u201c") == 0 || strcmp(shown, "\u201d") == 0 || strcmp(shown, "\u201e") == 0) hint = " (a text goes in straight double quotes)";
     }
-    else if (strchr("[]{}", first)) hint = " (there are no lists or tuples built in: 02_lists_by_hand.edit makes them from memory)";
+    else if (first == '{') hint = " (a list is [1, 2] and a map is %{\"a\" => 1}; 03_tuples_by_hand.edit makes tuples from memory)";
     else if (first == '\'') hint = " (a text goes in double quotes)";
     else if (first == '.' && index > 0 && isdigit((unsigned char)source[index - 1]) && isdigit((unsigned char)source[index + 1])) hint = " (every number is a whole number)";
     snprintf(error, error_size, "line %d:%d: unexpected character '%s'%s", line, column, shown, hint);
+}
+
+/* Does a value end here? Then a << after it is a shift. */
+static bool eends_value(const ExTokenList *tokens) {
+    if (tokens->count == 0) return false;
+    switch (tokens->items[tokens->count - 1].kind) {
+        case ETOKEN_INT: case ETOKEN_ATOM: case ETOKEN_STRING: case ETOKEN_INTERP: case ETOKEN_IDENT: case ETOKEN_TRUE:
+        case ETOKEN_FALSE: case ETOKEN_NIL: case ETOKEN_RPAREN: case ETOKEN_BYTES_CLOSE: case ETOKEN_END:
+        case ETOKEN_LIST_CLOSE: case ETOKEN_MAP_CLOSE: return true;
+        default: return false;
+    }
+}
+
+/* Is a << open here, with no ( after it? Then >> closes it. Looks back from the end, so (x >> 1) inside is a shift. */
+static bool ein_bytes(const ExTokenList *tokens) {
+    int parentheses = 0, closed = 0;
+    for (size_t i = tokens->count; i-- > 0;) {
+        switch (tokens->items[i].kind) {
+            case ETOKEN_RPAREN: case ETOKEN_LIST_CLOSE: case ETOKEN_MAP_CLOSE: parentheses++; break;
+            case ETOKEN_LPAREN: case ETOKEN_LIST_OPEN: case ETOKEN_MAP_OPEN: if (parentheses-- == 0) return false; break;
+            case ETOKEN_BYTES_CLOSE: if (parentheses == 0) closed++; break;
+            case ETOKEN_BYTES_OPEN: if (parentheses == 0 && closed-- == 0) return true; break;
+            default: break;
+        }
+    }
+    return false;
 }
 
 static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, size_t error_size) {
@@ -231,11 +270,16 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
             etoken_push(out, (ExToken){ .kind = ETOKEN_INT, .int_value = (int64_t)value, .line = line, .column = start_column });
             continue;
         }
+        if (ch == ':' && source[index + 1] == ':') {
+            etoken_push(out, (ExToken){ .kind = ETOKEN_FORMAT, .line = line, .column = column });
+            index += 2; column += 2;
+            continue;
+        }
         if (ch == ':') {
             int start_column = column;
             index++; column++;
             if (!ex_id_start(source[index])) {
-                snprintf(error, error_size, "line %d:%d: expected identifier after ':'", line, start_column);
+                snprintf(error, error_size, "line %d:%d: expected identifier after ':' (in a map, write :name => 5)", line, start_column);
                 etoken_free(out); return false;
             }
             size_t start = index;
@@ -322,6 +366,11 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
                     etoken_push(out, (ExToken){ .kind = ETOKEN_DO_KW, .line = line, .column = start_column });
                     continue;
                 }
+                if (length == 6 && memcmp(source + start, "rescue", 6) == 0) {
+                    index++; column++;
+                    etoken_push(out, (ExToken){ .kind = ETOKEN_RESCUE_KW, .line = line, .column = start_column });
+                    continue;
+                }
                 if (length == 4 && memcmp(source + start, "else", 4) == 0) {
                     index++; column++;
                     etoken_push(out, (ExToken){ .kind = ETOKEN_ELSE_KW, .line = line, .column = start_column });
@@ -335,6 +384,8 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
         int start_column = column;
         char next = source[index + 1];
         if (ch == '.' && next == '(') { etoken_push(out, (ExToken){ .kind = ETOKEN_DOT,    .line = line, .column = start_column }); index += 1; column += 1; continue; }
+        if (ch == '=' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_PAIR,   .line = line, .column = start_column }); index += 2; column += 2; continue; }
+        if (ch == '%' && next == '{') { etoken_push(out, (ExToken){ .kind = ETOKEN_MAP_OPEN, .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '|' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_PIPE,   .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '<' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_CONCAT, .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '-' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_ARROW,  .line = line, .column = start_column }); index += 2; column += 2; continue; }
@@ -344,6 +395,8 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
         if (ch == '!' && next == '=') { etoken_push(out, (ExToken){ .kind = ETOKEN_NEQ,    .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '<' && next == '=') { etoken_push(out, (ExToken){ .kind = ETOKEN_LE,     .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '>' && next == '=') { etoken_push(out, (ExToken){ .kind = ETOKEN_GE,     .line = line, .column = start_column }); index += 2; column += 2; continue; }
+        if (ch == '<' && next == '<' && !eends_value(out)) { etoken_push(out, (ExToken){ .kind = ETOKEN_BYTES_OPEN, .line = line, .column = start_column }); index += 2; column += 2; continue; }
+        if (ch == '>' && next == '>' && ein_bytes(out)) { etoken_push(out, (ExToken){ .kind = ETOKEN_BYTES_CLOSE, .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '<' && next == '<') { etoken_push(out, (ExToken){ .kind = ETOKEN_SHL,    .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '>' && next == '>' && source[index + 2] == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_USHR, .line = line, .column = start_column }); index += 3; column += 3; continue; }
         if (ch == '>' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_SHR,    .line = line, .column = start_column }); index += 2; column += 2; continue; }
@@ -352,6 +405,9 @@ static bool elixir_tokenize(const char *source, ExTokenList *out, char *error, s
         switch (ch) {
             case '(': single = ETOKEN_LPAREN;  break;
             case ')': single = ETOKEN_RPAREN;  break;
+            case '[': single = ETOKEN_LIST_OPEN;  break;
+            case ']': single = ETOKEN_LIST_CLOSE; break;
+            case '}': single = ETOKEN_MAP_CLOSE;  break;
             case ',': single = ETOKEN_COMMA;   break;
             case '@': single = ETOKEN_AT;      break;
             case '=': single = ETOKEN_ASSIGN;  break;
@@ -424,6 +480,8 @@ static void efail_expression(ExParser *p) {
         [ETOKEN_RPAREN] = ")", [ETOKEN_COMMA] = ",", [ETOKEN_DOT] = ".", [ETOKEN_ARROW] = "->", [ETOKEN_PIPE] = "|>", [ETOKEN_CONCAT] = "<>",
         [ETOKEN_ASSIGN] = "=", [ETOKEN_PLUS] = "+", [ETOKEN_STAR] = "*", [ETOKEN_SLASH] = "/", [ETOKEN_PERCENT] = "%",
         [ETOKEN_AMP] = "&", [ETOKEN_BAR] = "|", [ETOKEN_CARET] = "^", [ETOKEN_SHL] = "<<", [ETOKEN_SHR] = ">>", [ETOKEN_USHR] = ">>>",
+        [ETOKEN_BYTES_CLOSE] = ">>", [ETOKEN_FORMAT] = "::", [ETOKEN_LIST_CLOSE] = "]", [ETOKEN_MAP_CLOSE] = "}", [ETOKEN_PAIR] = "=>",
+        [ETOKEN_RESCUE] = "rescue", [ETOKEN_RESCUE_KW] = "rescue:",
         [ETOKEN_EQ] = "==", [ETOKEN_NEQ] = "!=", [ETOKEN_LT] = "<", [ETOKEN_LE] = "<=", [ETOKEN_GT] = ">", [ETOKEN_GE] = ">=",
     };
     ExTokenKind kind = epeek(p)->kind;
@@ -439,6 +497,27 @@ static void efail_expression(ExParser *p) {
 static void efail_newline(ExParser *p, const char *expected) {
     ExTokenKind kind = epeek(p)->kind;
     const ExToken *before = p->pos > 0 ? &p->tokens->items[p->pos - 1] : NULL;
+    if (before && before->kind == ETOKEN_BYTES_CLOSE && kind == ETOKEN_ASSIGN) {
+        efail(p, "a binary can't be taken apart with = (string_byte(x, 0) reads its first byte)");
+        return;
+    }
+    if (before && before->kind == ETOKEN_BYTES_CLOSE) {
+        efail(p, "the >> before this ends the binary (a shift inside << >> needs parentheses: <<(x >> 1)>>)");
+        return;
+    }
+    if (before && kind == ETOKEN_LIST_OPEN) {
+        efail(p, "there's no x[0]: list_get(x, 0) reads an item of a list, and map_get(x, key) one of a map");
+        return;
+    }
+    if (before && kind == ETOKEN_ASSIGN && (before->kind == ETOKEN_LIST_CLOSE || before->kind == ETOKEN_MAP_CLOSE)) {
+        efail(p, before->kind == ETOKEN_LIST_CLOSE ? "a list can't be taken apart with = (list_get(x, 0) reads its first item)"
+                                                   : "a map can't be taken apart with = (map_get(x, key) reads a value)");
+        return;
+    }
+    if (kind == ETOKEN_FORMAT) {
+        efail(p, ":: gives a value its size inside a binary, like <<x::16>>");
+        return;
+    }
     bool value = kind == ETOKEN_INT || kind == ETOKEN_IDENT || kind == ETOKEN_ATOM || kind == ETOKEN_STRING || kind == ETOKEN_INTERP || kind == ETOKEN_AT;
     char message[160 + EDIT_MAX_NAME];
     if (value && before && before->kind == ETOKEN_IDENT) snprintf(message, sizeof(message), "%s (a call needs parentheses: %s(...))", expected, before->text);
@@ -500,7 +579,8 @@ static Expr *eparse_block_until(ExParser *p, ExTokenKind stop1, ExTokenKind stop
 /* "def f(x), do: x" is how Elixir writes it. Edit has no comma there: say so. */
 static bool ecomma_before(ExParser *p, ExTokenKind kind) {
     if (epeek(p)->kind != ETOKEN_COMMA || epeek_at(p, 1)->kind != kind) return false;
-    efail(p, kind == ETOKEN_DO_KW ? "leave out the comma before 'do:'" : "leave out the comma before 'else:'");
+    efail(p, kind == ETOKEN_DO_KW ? "leave out the comma before 'do:'" :
+             kind == ETOKEN_ELSE_KW ? "leave out the comma before 'else:'" : "leave out the comma before 'rescue:'");
     return true;
 }
 
@@ -561,7 +641,8 @@ static Expr *eparse_pattern(ExParser *p) {
         e->as.var.is_alterable = false;
         return e;
     }
-    efail(p, "expected pattern");
+    efail(p, t->kind == ETOKEN_BYTES_OPEN ? "a binary can't be a pattern" :
+             t->kind == ETOKEN_LIST_OPEN ? "a list can't be a pattern" : t->kind == ETOKEN_MAP_OPEN ? "a map can't be a pattern" : "expected pattern");
     return NULL;
 }
 
@@ -662,6 +743,124 @@ static bool eparse_arguments(ExParser *p, ExprList *arguments) {
     return eexpect(p, ETOKEN_RPAREN, "expected ')'");
 }
 
+/* What comes after the :: of x::16, x::32-little, x::little and x::binary. 0 if it failed. */
+static uint16_t eparse_format(ExParser *p) {
+    int bits = 0;
+    bool little = false, big = false, binary = false;
+    for (;;) {
+        const ExToken *t = epeek(p);
+        if (t->kind == ETOKEN_INT && bits == 0 && t->int_value >= 1 && t->int_value <= 64) bits = (int)t->int_value;
+        else if (t->kind == ETOKEN_IDENT && strcmp(t->text, "little") == 0) little = true;
+        else if (t->kind == ETOKEN_IDENT && strcmp(t->text, "big") == 0) big = true;
+        else if (t->kind == ETOKEN_IDENT && strcmp(t->text, "binary") == 0) binary = true;
+        else { efail(p, "after :: comes a number of bits from 1 to 64, little, big or binary, like x::16 or x::32-little"); return 0; }
+        eadvance(p);
+        if (epeek(p)->kind != ETOKEN_MINUS) break;
+        eadvance(p);
+    }
+    if (binary) {
+        if (bits || little || big) { efail(p, "::binary puts in all the bytes, so it takes no size"); return 0; }
+        return BYTES_BINARY;
+    }
+    if (little && big) { efail(p, "little and big are opposites: use one of them"); return 0; }
+    if (bits == 0) bits = 8;
+    if (little && bits % 8 != 0) { efail(p, "little turns whole bytes around, so the bits have to be 8, 16, 24, ... 64"); return 0; }
+    return (uint16_t)(bits | (little ? BYTES_LITTLE : 0));
+}
+
+/* <<1, x::16, "text", more::binary>> */
+static Expr *eparse_bytes(ExParser *p) {
+    Expr *bytes = expr_new(EXPR_BYTES, eadvance(p)->line);
+    int bits = 0;   /* past the last whole byte */
+    char message[160];
+    eskip_nl(p);
+    while (!p->failed && epeek(p)->kind != ETOKEN_BYTES_CLOSE) {
+        const ExToken *start = epeek(p);
+        Expr *item = eparse_expr(p);
+        if (p->failed) break;
+        bool text = expr_is_text(item) || (start->kind == ETOKEN_INTERP && &p->tokens->items[p->pos - 1] == start);
+        uint16_t format = text ? BYTES_BINARY : 8;
+        if (epeek(p)->kind == ETOKEN_FORMAT) { eadvance(p); format = eparse_format(p); }
+        expr_bytes_push(bytes, item, format);
+        if (p->failed) break;
+        if ((format & BYTES_BINARY) && bits != 0) {
+            snprintf(message, sizeof(message), "this text would start in the middle of a byte: the sizes before it leave %d bits over", bits);
+            efail(p, message);
+            break;
+        }
+        bits = (bits + (format & BYTES_BITS)) % 8;
+        eskip_nl(p);
+        if (epeek(p)->kind == ETOKEN_COMMA) { eadvance(p); eskip_nl(p); continue; }
+        if (epeek(p)->kind != ETOKEN_BYTES_CLOSE) efail(p, "expected ',' or '>>'");
+    }
+    if (!p->failed && bits != 0) {
+        snprintf(message, sizeof(message), "a binary holds whole bytes, and these sizes leave %d bits over (add 0::%d to fill the last byte)", bits, 8 - bits);
+        efail(p, message);
+    }
+    if (p->failed) { expr_free(bytes); return NULL; }
+    eadvance(p);
+    return bytes;
+}
+
+/* [1, 2, 3] and %{"a" => 1, "b" => 2} */
+static Expr *eparse_collection(ExParser *p) {
+    bool map = epeek(p)->kind == ETOKEN_MAP_OPEN;
+    ExTokenKind close = map ? ETOKEN_MAP_CLOSE : ETOKEN_LIST_CLOSE;
+    Expr *collection = expr_new(map ? EXPR_MAP : EXPR_LIST, eadvance(p)->line);
+    eskip_nl(p);
+    while (!p->failed && epeek(p)->kind != close) {
+        for (int part = 0; part < (map ? 2 : 1) && !p->failed; part++) {
+            if (part == 1) {
+                eskip_nl(p);
+                if (!eexpect(p, ETOKEN_PAIR, "expected '=>' and the value for this key, like %{\"a\" => 1}")) break;
+                eskip_nl(p);
+            }
+            Expr *item = eparse_expr(p);
+            if (!p->failed) expr_list_push(&collection->as.collection.items, item);
+        }
+        if (p->failed) break;
+        eskip_nl(p);
+        if (epeek(p)->kind == ETOKEN_COMMA) { eadvance(p); eskip_nl(p); continue; }
+        if (epeek(p)->kind != close) efail(p, map ? "expected ',' or '}'" : "expected ',' or ']'");
+    }
+    if (p->failed) { expr_free(collection); return NULL; }
+    eadvance(p);
+    return collection;
+}
+
+/* try do ... rescue problem ... end, and try do: x rescue: y */
+static Expr *eparse_try(ExParser *p) {
+    Expr *e = expr_new(EXPR_TRY, eadvance(p)->line);
+    if (ecomma_before(p, ETOKEN_DO_KW)) { expr_free(e); return NULL; }
+    if (epeek(p)->kind == ETOKEN_DO_KW) {
+        for (int part = 0; part < 2; part++) {
+            if (part == 1 && (ecomma_before(p, ETOKEN_RESCUE_KW) || epeek(p)->kind != ETOKEN_RESCUE_KW)) {
+                efail(p, "a try needs a rescue: try do: x rescue: y");
+                break;
+            }
+            Expr *block = expr_new(EXPR_BLOCK, eadvance(p)->line);
+            if (part == 0) e->as.try_expr.body = block; else e->as.try_expr.rescue = block;
+            Expr *value = eparse_expr(p);
+            if (p->failed) break;
+            expr_list_push(&block->as.block.stmts, value);
+        }
+        if (p->failed) { expr_free(e); return NULL; }
+        return e;
+    }
+    if (!eexpect(p, ETOKEN_DO, "expected 'do' or 'do:'")) { expr_free(e); return NULL; }
+    e->as.try_expr.body = eparse_block_until(p, ETOKEN_RESCUE, ETOKEN_END, false);
+    if (!p->failed && epeek(p)->kind == ETOKEN_END) efail(p, "a try needs a rescue before its end: the code that runs after an error");
+    if (p->failed || !eexpect(p, ETOKEN_RESCUE, "expected 'rescue'")) { expr_free(e); return NULL; }
+    if (epeek(p)->kind == ETOKEN_IDENT && ename_is_free(p)) {
+        const ExToken *name = eadvance(p);
+        if (strcmp(name->text, "_") != 0) e->as.try_expr.name = copy_string(name->text);
+    }
+    if (!p->failed && epeek(p)->kind != ETOKEN_NEWLINE) efail(p, "after rescue comes a name for the message, or nothing. The code starts on the next line");
+    if (!p->failed) e->as.try_expr.rescue = eparse_block_until(p, ETOKEN_END, ETOKEN_END, false);
+    if (p->failed || !eexpect(p, ETOKEN_END, "expected 'end'")) { expr_free(e); return NULL; }
+    return e;
+}
+
 static Expr *eparse_primary_inner(ExParser *p) {
     const ExToken *t = epeek(p);
     if (t->kind == ETOKEN_INT) {
@@ -692,6 +891,9 @@ static Expr *eparse_primary_inner(ExParser *p) {
         eadvance(p);
         return eparse_interp_string(p, t->text, t->line);
     }
+    if (t->kind == ETOKEN_BYTES_OPEN) return eparse_bytes(p);
+    if (t->kind == ETOKEN_LIST_OPEN || t->kind == ETOKEN_MAP_OPEN) return eparse_collection(p);
+    if (t->kind == ETOKEN_TRY) return eparse_try(p);
     if (t->kind == ETOKEN_AT) {
         eadvance(p);
         if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected attribute name after '@'"); return NULL; }
@@ -832,7 +1034,8 @@ static Expr *eparse_primary_inner(ExParser *p) {
         eadvance(p);
         ExTokenKind next = epeek(p)->kind;
         bool alone = next == ETOKEN_NEWLINE || next == ETOKEN_EOF || next == ETOKEN_END || next == ETOKEN_ELSE ||
-                     next == ETOKEN_ELSE_KW || next == ETOKEN_RPAREN || next == ETOKEN_COMMA;
+                     next == ETOKEN_ELSE_KW || next == ETOKEN_RPAREN || next == ETOKEN_COMMA || next == ETOKEN_BYTES_CLOSE ||
+                     next == ETOKEN_LIST_CLOSE || next == ETOKEN_MAP_CLOSE || next == ETOKEN_RESCUE || next == ETOKEN_RESCUE_KW;
         Expr *value = alone ? NULL : eparse_expr(p);
         if (p->failed) return NULL;
         Expr *e = expr_new(EXPR_RETURN, t->line);
@@ -1209,6 +1412,18 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             eprint_arguments(out, &e->as.call_address.args, indent);
             break;
         }
+        case EXPR_BYTES:
+            fputs("<<", out);
+            for (size_t i = 0; i < e->as.bytes.items.count; i++) {
+                const Expr *item = e->as.bytes.items.items[i];
+                uint16_t format = e->as.bytes.formats[i];
+                if (i > 0) fputs(", ", out);
+                eprint_operand(out, item, indent);
+                if (format & BYTES_BINARY) { if (!expr_is_text(item)) fputs("::binary", out); }
+                else if (format != 8 || expr_is_text(item)) fprintf(out, "::%d%s", format & BYTES_BITS, format & BYTES_LITTLE ? "-little" : "");
+            }
+            fputs(">>", out);
+            break;
         case EXPR_ASSIGN: fprintf(out, "%s = ", e->as.assign.name); eprint_expr(out, e->as.assign.value, indent); break;
         case EXPR_IF:
             fputs("if ", out); eprint_expr(out, e->as.if_expr.cond, indent); fputs(" do\n", out);
@@ -1236,6 +1451,24 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
         case EXPR_WHILE:
             fputs("while ", out); eprint_expr(out, e->as.while_expr.cond, indent); fputs(" do\n", out);
             eprint_expr(out, e->as.while_expr.body, indent + 1);
+            eprint_indent(out, indent); fputs("end", out);
+            break;
+        case EXPR_LIST:
+        case EXPR_MAP: {
+            bool map = e->kind == EXPR_MAP;
+            fputs(map ? "%{" : "[", out);
+            for (size_t i = 0; i < e->as.collection.items.count; i++) {
+                if (i > 0) fputs(map && i % 2 == 1 ? " => " : ", ", out);
+                eprint_operand(out, e->as.collection.items.items[i], indent);
+            }
+            fputs(map ? "}" : "]", out);
+            break;
+        }
+        case EXPR_TRY:
+            fputs("try do\n", out); eprint_expr(out, e->as.try_expr.body, indent + 1);
+            eprint_indent(out, indent); fputs("rescue", out);
+            if (e->as.try_expr.name) fprintf(out, " %s", e->as.try_expr.name);
+            fputc('\n', out); eprint_expr(out, e->as.try_expr.rescue, indent + 1);
             eprint_indent(out, indent); fputs("end", out);
             break;
         case EXPR_ONCE:
@@ -1284,17 +1517,21 @@ static int elixir_incomplete_depth(const char *source) {
     ExTokenList tokens;
     char dummy[64];
     if (!elixir_tokenize(source, &tokens, dummy, sizeof(dummy))) return 0;
-    int blocks = 0, parentheses = 0;
+    int blocks = 0, parentheses = 0, binaries = 0, brackets = 0;
     for (size_t i = 0; i < tokens.count; i++) {
         ExTokenKind kind = tokens.items[i].kind;
         if (kind == ETOKEN_DO) blocks++;
         else if (kind == ETOKEN_END) blocks--;
+        else if (kind == ETOKEN_BYTES_OPEN) binaries++;
+        else if (kind == ETOKEN_BYTES_CLOSE) binaries--;
+        else if (kind == ETOKEN_LIST_OPEN || kind == ETOKEN_MAP_OPEN) brackets++;
+        else if (kind == ETOKEN_LIST_CLOSE || kind == ETOKEN_MAP_CLOSE) brackets--;
         else if (kind == ETOKEN_LPAREN) parentheses++;
         else if (kind == ETOKEN_RPAREN && --parentheses < 0) break;   /* a stray ')': let the parser say so */
     }
     etoken_free(&tokens);
     if (parentheses < 0) return 0;
-    return blocks > 0 || parentheses > 0 ? 1 : 0;
+    return blocks > 0 || parentheses > 0 || binaries > 0 || brackets > 0 ? 1 : 0;
 }
 
 const SyntaxFrontend SYNTAX_ELIXIR = {
