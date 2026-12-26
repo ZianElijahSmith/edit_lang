@@ -148,6 +148,41 @@ int64_t rt_builtin_list_sort(Runtime *rt, int64_t word) {
     return word;
 }
 
+/* The next item of a for. The list may have changed since the last one, so everything is checked again. */
+int64_t rt_for_item(Runtime *rt, int64_t word, int64_t n) {
+    HandedKind kind = rt_kind_of(word);
+    if (kind == HANDED_LIST) {
+        const List *list = (const List *)(uintptr_t)word;
+        return (size_t)n < list->count ? (int64_t)(uintptr_t)&list->items[n] : 0;
+    }
+    char number[24];
+    const char *what = describe_word(word, number, sizeof(number));
+    if (n > 0) rt_error(rt, CALLER, "for: the list was freed while for went through it");
+    else if (kind == HANDED_MAP) rt_error(rt, CALLER, "for goes through a list, and this is a map (map_keys(x) is a list of its keys)");
+    else if (rt_is_text(word)) rt_error(rt, CALLER, "for goes through a list, and this is %s (string_split(x, \"\") is a list of its letters)", what);
+    else rt_error(rt, CALLER, "for goes through a list, and this is %s (for x in range(0, 5) counts from 0 to 4)", what);
+    return 0;
+}
+
+#define RANGE_MOST 100000000   /* 800 MB: more is surely a mistake, and could fill the computer's memory */
+
+/* The numbers from min up to, but not with, max. A for with range(...) in it never comes here: it counts by itself. */
+int64_t rt_builtin_range(Runtime *rt, int64_t min, int64_t max) {
+    uint64_t count = max > min ? (uint64_t)max - (uint64_t)min : 0;
+    if (count > RANGE_MOST) {
+        rt_error(rt, CALLER, "range: a list of %llu numbers is too long (for x in range(...) can count that far, because it makes no list)",
+                 (unsigned long long)count);
+        return 0;
+    }
+    int64_t word = rt_list_new();
+    if (count == 0) return word;
+    List *list = (List *)(uintptr_t)word;
+    list->items = grow(NULL, count * sizeof(int64_t));
+    list->count = list->capacity = count;
+    for (uint64_t i = 0; i < count; i++) list->items[i] = min + (int64_t)i;
+    return word;
+}
+
 /* ---------- Text that grows ---------- */
 
 typedef struct { char *text; size_t length, capacity; bool bytes; } Text;

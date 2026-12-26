@@ -539,7 +539,8 @@ def typing(columns, height, seed, count=250):
 
 LOOPS = ['string_concat("ab", "cd")', "print(1)", "free(allocate(100))", "x = x + 1", 'rewrite("def g(a) do: a + 1")',
          'load_file("FILE")', "alter h(a) do a + unquote(x) end", 'free(source(:h))',
-         'try do: load_word(8) rescue: 1', 'try do: raise("a" <> "b") rescue: 1', 'free_all([1, "a" <> "b", %{"a" => [2]}])', 'command_output("true")']
+         'try do: load_word(8) rescue: 1', 'try do: raise("a" <> "b") rescue: 1', 'free_all([1, "a" <> "b", %{"a" => [2]}])', 'command_output("true")',
+         'for i in range(0, 9) do: string_concat("a", "b")', 'for i in [1, 2] do: i']
 
 
 def ctrl_c_at_random_moments(body, seed, count=60):

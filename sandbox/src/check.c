@@ -155,6 +155,7 @@ static void walk(Checker *checker, const Expr *expr, Visit visit) {
                 walk(checker, expr->as.case_expr.clauses[i].body, visit);
             }
             break;
+        case EXPR_FOR:      walk(checker, expr->as.for_expr.list, visit); walk(checker, expr->as.for_expr.body, visit); break;
         case EXPR_WHILE:    walk(checker, expr->as.while_expr.cond, visit); walk(checker, expr->as.while_expr.body, visit); break;
         case EXPR_ONCE:     walk(checker, expr->as.once_expr.body, visit); break;
         case EXPR_ATTR_SET: walk(checker, expr->as.attr_set.value, visit); break;

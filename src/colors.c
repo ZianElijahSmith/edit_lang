@@ -53,6 +53,7 @@ static const struct { const char *word; Color color; } WORDS[] = {
     { "def", COLOR_MACRO },     { "defmodule", COLOR_MACRO }, { "alter", COLOR_MACRO },  { "unquote", COLOR_MACRO },
     { "bake", COLOR_MACRO },    { "once", COLOR_MACRO },      { "if", COLOR_MACRO },     { "unless", COLOR_MACRO },
     { "cond", COLOR_MACRO },    { "case", COLOR_MACRO },      { "while", COLOR_MACRO },  { "break", COLOR_MACRO },
+    { "for", COLOR_MACRO },     { "in", COLOR_KEYWORD },
     { "try", COLOR_MACRO },     { "rescue", COLOR_KEYWORD },
     { "return", COLOR_MACRO },  { "do", COLOR_KEYWORD },      { "end", COLOR_KEYWORD },  { "else", COLOR_KEYWORD },
     { "when", COLOR_KEYWORD },  { "and", COLOR_KEYWORD },     { "or", COLOR_KEYWORD },   { "not", COLOR_KEYWORD },

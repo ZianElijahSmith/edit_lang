@@ -1008,6 +1008,56 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* Two slots: the count, and the list. For range(a, b) no list is made: they are the number and its end. */
+        case EXPR_FOR: {
+            const Expr *list = expr->as.for_expr.list;
+            bool counts = expr_is_range(list);
+            int at = alloc_slot(e), end = alloc_slot(e);
+            if (counts) {
+                emit_expr(e, list->as.call.args.items[0], false);
+                store_slot(e, at, ARM64_X0);
+                emit_expr(e, list->as.call.args.items[1], false);
+                store_slot(e, end, ARM64_X0);
+            } else {
+                emit_expr(e, list, false);
+                store_slot(e, end, ARM64_X0);
+                load_zero(e, ARM64_X0);
+                store_slot(e, at, ARM64_X0);
+            }
+            if (e->failed) return;
+            expr_visit_assigns(expr, start_at_zero, e);
+            size_t loop_start = e->length, to_done;
+            if (counts) {
+                load_slot(e, ARM64_X0, at);
+                load_slot(e, ARM64_X1, end);
+                emit_word(e, arm64_cmp(ARM64_X0, ARM64_X1), "cmp x0, x1");
+                emit_word(e, arm64_cset(ARM64_X1, ARM64_LT), "cset x1, lt");
+                to_done = emit_cbz(e, ARM64_X1);
+            } else {
+                load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                load_slot(e, ARM64_X1, end);
+                load_slot(e, ARM64_X2, at);
+                call_address(e, (void *)(uintptr_t)rt_for_item, "rt_for_item  ; where the item is, or 0");
+                to_done = emit_cbz(e, ARM64_X0);
+                emit_word(e, arm64_load(8, ARM64_X0, ARM64_X0), "ldr x0, [x0]");
+            }
+            if (strcmp(expr->as.for_expr.name, "_") != 0) store_variable(e, expr->as.for_expr.name);
+            Scope scope = { .is_loop = true, .outer = e->scope };
+            e->scope = &scope;
+            emit_expr(e, expr->as.for_expr.body, false);
+            e->scope = scope.outer;
+            if (e->failed) { free(scope.sites); return; }
+            load_slot(e, ARM64_X0, at);
+            emit_word(e, arm64_add_immediate(ARM64_X0, ARM64_X0, 1, 0), "add x0, x0, #1");
+            store_slot(e, at, ARM64_X0);
+            size_t back = emit_jump(e);
+            aim_branch(e, back, loop_start);
+            aim_branch(e, to_done, e->length);
+            for (size_t i = 0; i < scope.site_count; i++) aim_branch(e, scope.sites[i], e->length);
+            free(scope.sites);
+            load_zero(e, ARM64_X0);
+            break;
+        }
         case EXPR_WHILE: {
             expr_visit_assigns(expr->as.while_expr.body, start_at_zero, e);
             size_t loop_start = e->length;

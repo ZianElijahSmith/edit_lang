@@ -585,8 +585,8 @@ tests now
   the phone yet.
 
 
-2026-12-26: make install  [not committed yet]
----------------------------------------------
+2026-12-26: make install  [c79af0a]
+-----------------------------------
 
 new
 - make install builds edit_lang and melbox, runs both test suites, and copies the programs to
@@ -599,3 +599,23 @@ fixed
 
 tests now
 - edit: 193 (2 new). melbox: 100. Not run on the phone yet.
+
+
+2026-12-26: for and range  [not committed yet]
+----------------------------------------------
+
+new
+- for x in list do ... end goes through a list. break, return and try work in it.
+- range(min, max) is a list of the numbers from min to max - 1, as in Python. In a for it
+  only counts, so for i in range(0, 1000000000) needs no memory.
+
+changed
+- for and in are words of the language now, so they can't be names, and range is a
+  function of edit's own.
+
+not there
+- range(max) and range(min, max, step), and leaving out the rest of one round (continue).
+
+tests now
+- edit: 200 (7 new); 197 on ARM64 under qemu, where three tests don't run. melbox: 100.
+  prompt at a terminal: 41. AddressSanitizer finds nothing. Not run on the phone yet.

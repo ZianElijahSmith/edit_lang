@@ -30,6 +30,8 @@ typedef enum {
     ETOKEN_CASE,
     ETOKEN_WHEN,
     ETOKEN_WHILE,
+    ETOKEN_FOR,
+    ETOKEN_IN,
     ETOKEN_ONCE,
     ETOKEN_BREAK,
     ETOKEN_TRY,
@@ -126,6 +128,8 @@ static ExTokenKind ex_keyword(const char *word, size_t length) {
     if (length == 4 && memcmp(word, "case", 4) == 0)      return ETOKEN_CASE;
     if (length == 4 && memcmp(word, "when", 4) == 0)      return ETOKEN_WHEN;
     if (length == 5 && memcmp(word, "while", 5) == 0)     return ETOKEN_WHILE;
+    if (length == 3 && memcmp(word, "for", 3) == 0)       return ETOKEN_FOR;
+    if (length == 2 && memcmp(word, "in", 2) == 0)        return ETOKEN_IN;
     if (length == 4 && memcmp(word, "once", 4) == 0)      return ETOKEN_ONCE;
     if (length == 5 && memcmp(word, "break", 5) == 0)     return ETOKEN_BREAK;
     if (length == 3 && memcmp(word, "try", 3) == 0)       return ETOKEN_TRY;
@@ -476,7 +480,7 @@ static bool ename_is_free(ExParser *p) {
 static void efail_expression(ExParser *p) {
     static const char *const NAMES[] = {
         [ETOKEN_DEF] = "def", [ETOKEN_DEFMODULE] = "defmodule", [ETOKEN_DO] = "do", [ETOKEN_DO_KW] = "do:", [ETOKEN_ELSE_KW] = "else:",
-        [ETOKEN_END] = "end", [ETOKEN_ELSE] = "else", [ETOKEN_WHEN] = "when", [ETOKEN_AND] = "and", [ETOKEN_OR] = "or",
+        [ETOKEN_END] = "end", [ETOKEN_ELSE] = "else", [ETOKEN_WHEN] = "when", [ETOKEN_IN] = "in", [ETOKEN_AND] = "and", [ETOKEN_OR] = "or",
         [ETOKEN_RPAREN] = ")", [ETOKEN_COMMA] = ",", [ETOKEN_DOT] = ".", [ETOKEN_ARROW] = "->", [ETOKEN_PIPE] = "|>", [ETOKEN_CONCAT] = "<>",
         [ETOKEN_ASSIGN] = "=", [ETOKEN_PLUS] = "+", [ETOKEN_STAR] = "*", [ETOKEN_SLASH] = "/", [ETOKEN_PERCENT] = "%",
         [ETOKEN_AMP] = "&", [ETOKEN_BAR] = "|", [ETOKEN_CARET] = "^", [ETOKEN_SHL] = "<<", [ETOKEN_SHR] = ">>", [ETOKEN_USHR] = ">>>",
@@ -1007,6 +1011,22 @@ static Expr *eparse_primary_inner(ExParser *p) {
         if (!eexpect(p, ETOKEN_END, "expected 'end'")) { expr_free(e); return NULL; }
         return e;
     }
+    if (t->kind == ETOKEN_FOR) {
+        eadvance(p);
+        if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "after for comes a name for the item: for x in list do"); return NULL; }
+        if (!ename_is_free(p)) return NULL;
+        const char *name = eadvance(p)->text;
+        if (!eexpect(p, ETOKEN_IN, "expected 'in' after the name: for x in list do")) return NULL;
+        Expr *list = eparse_expr(p);
+        if (p->failed) return NULL;
+        Expr *body = eparse_do_body(p);
+        if (p->failed) { expr_free(list); return NULL; }
+        Expr *e = expr_new(EXPR_FOR, t->line);
+        e->as.for_expr.name = copy_string(name);
+        e->as.for_expr.list = list;
+        e->as.for_expr.body = body;
+        return e;
+    }
     if (t->kind == ETOKEN_WHILE) {
         eadvance(p);
         Expr *cond = eparse_expr(p);
@@ -1446,6 +1466,11 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
                 if (e->as.case_expr.clauses[i].guard) { fputs(" when ", out); eprint_expr(out, e->as.case_expr.clauses[i].guard, indent + 1); }
                 fputs(" ->\n", out); eprint_expr(out, e->as.case_expr.clauses[i].body, indent + 2);
             }
+            eprint_indent(out, indent); fputs("end", out);
+            break;
+        case EXPR_FOR:
+            fprintf(out, "for %s in ", e->as.for_expr.name); eprint_expr(out, e->as.for_expr.list, indent); fputs(" do\n", out);
+            eprint_expr(out, e->as.for_expr.body, indent + 1);
             eprint_indent(out, indent); fputs("end", out);
             break;
         case EXPR_WHILE:

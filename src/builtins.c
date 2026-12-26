@@ -26,6 +26,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("print_value",       1, false, rt_builtin_print_value),
     BUILTIN("raise",             1, true,  rt_builtin_raise),
     BUILTIN("free_all",          1, false, rt_builtin_free_all),
+    BUILTIN("range",             2, true,  rt_builtin_range),
     BUILTIN("list_length",       1, true,  rt_builtin_list_length),
     BUILTIN("list_get",          2, true,  rt_builtin_list_get),
     BUILTIN("list_set",          3, true,  rt_builtin_list_set),

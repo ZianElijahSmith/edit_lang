@@ -130,6 +130,8 @@ cond do
   true -> 1
 end
 while i < 10 do ... end                  # break leaves it; return x leaves the function
+for x in list do ... end                 # once for each item
+for i in range(0, 10) do: print(i)       # 0 to 9, like Python's range; makes no list
 try do ... rescue problem ... end        # an error in the first part runs the second
 raise("no money left")                   # an error of your own
 [1, "two", 3]                            # a list
@@ -152,7 +154,7 @@ address.(x, y)                           # call the machine code at an address: 
 | Memory | `allocate(bytes)`, `free(address)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
 | Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `>>>` (shifts in zeros; `>>` keeps the sign) |
 | Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, address, length)`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
-| Lists | `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_remove(list, n)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
+| Lists | `range(min, max)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_remove(list, n)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
 | Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys` |
 | Time and chance | `time()`, `time_milliseconds()`, `sleep(milliseconds)`, `random(limit)` |
 | Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)` |

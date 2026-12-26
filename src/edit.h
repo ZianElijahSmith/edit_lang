@@ -100,6 +100,7 @@ typedef enum {
     EXPR_COND,
     EXPR_CASE,
     EXPR_WHILE,
+    EXPR_FOR,            /* for x in list do ... end */
     EXPR_ONCE,           /* once do ... end: runs one time, then patches itself away */
     EXPR_ATTR,           /* @name (value lives inside a mov rax, imm64) */
     EXPR_ATTR_SET,       /* @name = expr (patches every site in the machine code) */
@@ -195,6 +196,11 @@ struct Expr {
             Expr *body;
         } while_expr;
         struct {
+            char *name;         /* gets each item; "_" keeps none */
+            Expr *list;
+            Expr *body;
+        } for_expr;
+        struct {
             Expr *body;
         } once_expr;
         struct {
@@ -288,6 +294,7 @@ int     fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, 
  * (not inside case and cond arms: those keep their variables to themselves). */
 typedef void (*AssignVisitor)(void *context, const char *name);
 void    expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context);
+bool     expr_is_range(const Expr *expr);
 
 const char *op_symbol(OpKind op);
 char   *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn);
@@ -533,6 +540,8 @@ void       rt_error(Runtime *rt, void *return_address, const char *format, ...) 
 /* ---------- Lists, maps, text, time and the system (library.c) ---------- */
 
 int64_t rt_list_new(void);
+int64_t rt_for_item(Runtime *rt, int64_t list, int64_t n);          /* where item n is, or 0 past the end */
+int64_t rt_builtin_range(Runtime *rt, int64_t min, int64_t max);
 int64_t rt_map_new(void);
 void    rt_collection_release(HandedKind kind, void *collection);   /* what a list or map holds itself, not its items */
 void    rt_visit_collection(int64_t word, void (*visit)(void *context, int64_t key, int64_t value), void *context);

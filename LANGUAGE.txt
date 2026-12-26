@@ -144,7 +144,7 @@ A name is letters, digits and _, and can end in ? or !. It starts with a letter
 or _. An assignment gives its value. These words are taken:
 
   def defmodule do end if unless else cond case when while break return once
-  try rescue alter unquote bake and or not true false nil
+  for in try rescue alter unquote bake and or not true false nil
 
 These have a value that edit gives them, everywhere, also inside functions:
 
@@ -227,14 +227,36 @@ Everything gives a value: a block gives its last one.
     end
     print(i)                            # 3
 
+"for" goes through a list, and "range" makes it count:
+
+    sum = 0
+    for x in [5, 6, 7] do
+      sum = sum + x
+    end
+    print(sum)                          # 18
+
+    for i in range(0, 3) do
+      print(i * 10)                     # 0, 10, 20 on three lines
+    end
+
+- range(min, max) goes up to max but not with it, as in Python: range(0, 3) is 0, 1
+  and 2. When max isn't above min, it's empty.
+- In a for, range(min, max) only counts, and makes no list. Anywhere else it's a new
+  list: print_value(range(0, 3)) shows [0, 1, 2].
+- for x in list_folder(".") leaves you no name to free that list with. When that
+  matters: names = list_folder("."), then the for, then free_all(names).
+- What the list gets while the for runs, the for goes through too.
+- After the for, the name still has the last item.
+- "for _ in range(0, 3) do" when you don't need the number.
+
 "do:" and "else:" take one expression and no "end". There's no comma before them.
-They work the same way after def, if, unless, while, alter and once. "rescue:" does
+They work the same way after def, if, unless, while, for, alter and once. "rescue:" does
 too, after try do:.
 
 "if" without an else, and "cond" or "case" where nothing fits, give 0. So does
-"while". "unless" is "if not".
+"while" and "for". "unless" is "if not".
 
-"break" leaves the innermost while:
+"break" leaves the innermost while or for:
 
     n = 0
     while true do
@@ -410,6 +432,7 @@ Strings
                               12, "ab" is 0)
 
 Lists
+  range(min, max)             a list of the numbers from min to max - 1
   list_length(list)           how many items
   list_get(list, n)           item n (0 is the first). Without an item n, it stops
                               with an error, and so do the next two

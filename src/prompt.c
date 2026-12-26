@@ -457,7 +457,7 @@ static bool only_shows(const char *name) {
 }
 
 static void show_result(Runtime *rt, const Expr *last, int64_t value) {
-    if (last->kind == EXPR_WHILE) return;   /* always 0 */
+    if (last->kind == EXPR_WHILE || last->kind == EXPR_FOR) return;   /* always 0 */
     if (last->kind == EXPR_ALTER) {
         show_replaced(rt, last->as.alter_expr.target_name, last->as.alter_expr.param_count, value > 1);
         return;

@@ -1051,6 +1051,60 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* Two slots: the count, and the list. For range(a, b) no list is made: they are the number and its end. */
+        case EXPR_FOR: {
+            const Expr *list = expr->as.for_expr.list;
+            bool counts = expr_is_range(list);
+            int at = alloc_slot(e), end = alloc_slot(e);
+            if (counts) {
+                emit_expr(e, list->as.call.args.items[0], false);
+                x64_mov_rbp_from_reg(e, at, REG_RAX);
+                emit_expr(e, list->as.call.args.items[1], false);
+                x64_mov_rbp_from_reg(e, end, REG_RAX);
+            } else {
+                emit_expr(e, list, false);
+                x64_mov_rbp_from_reg(e, end, REG_RAX);
+                x64_mov_rax_imm(e, 0);
+                x64_mov_rbp_from_reg(e, at, REG_RAX);
+            }
+            if (e->failed) return;
+            expr_visit_assigns(expr, start_at_zero, e);
+            size_t loop_start = e->length, to_done;
+            if (counts) {
+                x64_mov_reg_from_rbp(e, REG_RAX, at);
+                x64_mov_reg_from_rbp(e, REG_RCX, end);
+                uint8_t compare[3] = { 0x48, 0x39, 0xc8 };
+                emit_insn(e, compare, 3, "cmp rax, rcx");
+                to_done = x64_emit_jcc_placeholder(e, 0x8d, "jge");
+            } else {
+                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_mov_reg_from_rbp(e, REG_RSI, end);
+                x64_mov_reg_from_rbp(e, REG_RDX, at);
+                x64_call_abs(e, (void *)(uintptr_t)rt_for_item, "rt_for_item  ; where the item is, or 0");
+                uint8_t test[3] = { 0x48, 0x85, 0xc0 }, load[3] = { 0x48, 0x8b, 0x00 };
+                emit_insn(e, test, 3, "test rax, rax");
+                to_done = x64_emit_jz_placeholder(e);
+                emit_insn(e, load, 3, "mov rax, [rax]");
+            }
+            if (strcmp(expr->as.for_expr.name, "_") != 0) store_variable(e, expr->as.for_expr.name);
+
+            Scope scope = { .is_loop = true, .outer = e->scope };
+            e->scope = &scope;
+            emit_expr(e, expr->as.for_expr.body, false);
+            e->scope = scope.outer;
+            if (e->failed) { free(scope.sites); return; }
+            x64_mov_reg_from_rbp(e, REG_RAX, at);
+            uint8_t next[3] = { 0x48, 0xff, 0xc0 };
+            emit_insn(e, next, 3, "inc rax");
+            x64_mov_rbp_from_reg(e, at, REG_RAX);
+            size_t jump_back = x64_emit_jump_placeholder(e);
+            x64_patch_rel32(e, jump_back, loop_start, "jmp");
+            x64_patch_rel32(e, to_done, e->length, counts ? "jge" : "jz");
+            for (size_t i = 0; i < scope.site_count; i++) x64_patch_rel32(e, scope.sites[i], e->length, "jmp");
+            free(scope.sites);
+            x64_mov_rax_imm(e, 0);
+            break;
+        }
         case EXPR_WHILE: {
             expr_visit_assigns(expr->as.while_expr.body, start_at_zero, e);
             size_t loop_start = e->length;

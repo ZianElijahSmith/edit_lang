@@ -141,6 +141,11 @@ void expr_free(Expr *expr) {
             }
             free(expr->as.case_expr.clauses);
             break;
+        case EXPR_FOR:
+            free(expr->as.for_expr.name);
+            expr_free(expr->as.for_expr.list);
+            expr_free(expr->as.for_expr.body);
+            break;
         case EXPR_WHILE:
             expr_free(expr->as.while_expr.cond);
             expr_free(expr->as.while_expr.body);
@@ -258,6 +263,11 @@ Expr *expr_clone(const Expr *expr) {
                 copy->as.case_expr.clauses[index].body = expr_clone(expr->as.case_expr.clauses[index].body);
             }
             break;
+        case EXPR_FOR:
+            copy->as.for_expr.name = copy_string(expr->as.for_expr.name);
+            copy->as.for_expr.list = expr_clone(expr->as.for_expr.list);
+            copy->as.for_expr.body = expr_clone(expr->as.for_expr.body);
+            break;
         case EXPR_WHILE:
             copy->as.while_expr.cond = expr_clone(expr->as.while_expr.cond);
             copy->as.while_expr.body = expr_clone(expr->as.while_expr.body);
@@ -362,6 +372,10 @@ void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
                 expr_collect_bakes(tmpl->as.case_expr.clauses[index].guard, out, count, max_out);
                 expr_collect_bakes(tmpl->as.case_expr.clauses[index].body, out, count, max_out);
             }
+            break;
+        case EXPR_FOR:
+            expr_collect_bakes(tmpl->as.for_expr.list, out, count, max_out);
+            expr_collect_bakes(tmpl->as.for_expr.body, out, count, max_out);
             break;
         case EXPR_WHILE:
             expr_collect_bakes(tmpl->as.while_expr.cond, out, count, max_out);
@@ -469,6 +483,11 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
                 copy->as.case_expr.clauses[i].guard = expr_instantiate_bakes(tmpl->as.case_expr.clauses[i].guard, values, count, index);
                 copy->as.case_expr.clauses[i].body = expr_instantiate_bakes(tmpl->as.case_expr.clauses[i].body, values, count, index);
             }
+            break;
+        case EXPR_FOR:
+            copy->as.for_expr.name = copy_string(tmpl->as.for_expr.name);
+            copy->as.for_expr.list = expr_instantiate_bakes(tmpl->as.for_expr.list, values, count, index);
+            copy->as.for_expr.body = expr_instantiate_bakes(tmpl->as.for_expr.body, values, count, index);
             break;
         case EXPR_WHILE:
             copy->as.while_expr.cond = expr_instantiate_bakes(tmpl->as.while_expr.cond, values, count, index);
@@ -583,6 +602,15 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
                 changes += expr_rename_var(expr->as.case_expr.clauses[index].body, old_name, new_name);
             }
             break;
+        case EXPR_FOR:
+            if (strcmp(expr->as.for_expr.name, old_name) == 0) {
+                free(expr->as.for_expr.name);
+                expr->as.for_expr.name = copy_string(new_name);
+                changes++;
+            }
+            changes += expr_rename_var(expr->as.for_expr.list, old_name, new_name);
+            changes += expr_rename_var(expr->as.for_expr.body, old_name, new_name);
+            break;
         case EXPR_WHILE:
             changes += expr_rename_var(expr->as.while_expr.cond, old_name, new_name);
             changes += expr_rename_var(expr->as.while_expr.body, old_name, new_name);
@@ -620,6 +648,11 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
     return changes;
 }
 
+/* range(a, b), which a for counts through without making the list */
+bool expr_is_range(const Expr *expr) {
+    return expr->kind == EXPR_CALL && strcmp(expr->as.call.callee, "range") == 0 && expr->as.call.args.count == 2;
+}
+
 void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
     if (!expr) return;
     switch (expr->kind) {
@@ -652,6 +685,11 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             for (size_t i = 0; i < expr->as.cond_expr.count; i++) expr_visit_assigns(expr->as.cond_expr.clauses[i].test, visit, context);
             break;
         case EXPR_CASE:     expr_visit_assigns(expr->as.case_expr.subject, visit, context); break;
+        case EXPR_FOR:
+            expr_visit_assigns(expr->as.for_expr.list, visit, context);
+            if (strcmp(expr->as.for_expr.name, "_") != 0) visit(context, expr->as.for_expr.name);
+            expr_visit_assigns(expr->as.for_expr.body, visit, context);
+            break;
         case EXPR_WHILE:
             expr_visit_assigns(expr->as.while_expr.cond, visit, context);
             expr_visit_assigns(expr->as.while_expr.body, visit, context);

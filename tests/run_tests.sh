@@ -905,6 +905,30 @@ line 1:10: leave out the comma before 'rescue:'" \
 assert_eq "the prompt shows lists and maps, cut off when they're long" $'[1, "b"]\n%{"a" => [1]}\n1\n[1, 2]' \
   "$(prompt '[1, "b"]' '%{"a" => [1]}' 'string_split("1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21", ",")' '[1,' '2]' | sed 's/^=> [0-9]*  //;s/.*, \.\.\.\]  (21 items)$/1/')"
 
+# ---------- for and range ----------
+assert_eq "for goes through a list, and through numbers without making a list" '1 "two" [3] 0 1 2 2 5050' \
+  "$(code $'for x in [1, "two", [3]] do\n  print_value(x)\nend\nfor i in range(0, 3) do: print(i)\nprint(i)\ndef total(list) do\n  sum = 0\n  for x in list do: sum = sum + x\n  sum\nend\nprint(total(range(1, 101)))' | paste -sd' ')"
+assert_eq "break, return and try in a for" "0 10 11 20 two 4" \
+  "$(code $'def grid(n) do\n  for a in range(0, n) do\n    for b in range(0, n) do\n      if b > a do: break\n      if a == 2 do: return a * 10 + b\n      print(a * 10 + b)\n    end\n  end\nend\nprint(grid(5))\nfor x in range(1, 9) do\n  try do\n    if x == 2 do: raise("two")\n    if x == 4 do: break\n  rescue e\n    print_string(e)\n  end\nend\nprint(x)' | paste -sd' ')"
+assert_eq "range: up to but not with the end, empty ones, and the largest numbers" "[2, 3] [] [] [-2, -1, 0] 9223372036854775805 9223372036854775806" \
+  "$(code $'print_value(range(2, 4)); print_value(range(4, 4)); print_value(range(5, 2)); print_value(range(-2, 1))\nfor i in range(9223372036854775805, 9223372036854775807) do: print(i)\nfor i in range(5, 2) do: print(i)' | paste -sd' ')"
+assert_eq "a for can count further than any list (range alone refuses that many)" "1000" \
+  "$(code $'def far() do\n  for i in range(0, 3000000000) do: if i == 1000 do: return i\nend\nprint(far())')"
+assert_eq "a for doesn't mind a change of its list, or of its own name" "[1, 2, 3, 4, 5, 6] 0 10 20 hi hi 0" \
+  "$(code $'l = [1, 2, 3]\nfor x in l do: if x < 4 do: list_add(l, x + 3)\nprint_value(l)\nfor i in range(0, 3) do\n  i = i * 10\n  print(i)\nend\nfor _ in range(0, 2) do: print_string("hi")\ndef none() do\n  for y in [] do: z = 5\n  y + z\nend\nprint(none())' | paste -sd' ')"
+assert_eq "source, rename and alter know for" $'def f(x) do\n  for y in x do\n    print(y)\n  end\nend\n1\n2\n7\n8' \
+  "$(code $'def f(x) do: for y in x do: print(y)\nwrite_string(source(:f))\nrewrite(source(:f))\nrename(:f, :y, :item)\nf([1, 2])\nn = 7\nalter f(x) do for y in range(unquote(n), x) do: print(y) end\nf(9)')"
+assert_eq "mistakes with for and range say what edit has" \
+"for goes through a list, and this is 5 (for x in range(0, 5) counts from 0 to 4)
+for goes through a list, and this is a text (string_split(x, \"\") is a list of its letters)
+for goes through a list, and this is a map (map_keys(x) is a list of its keys)
+for: the list was freed while for went through it
+range: a list of 999999999999 numbers is too long (for x in range(...) can count that far, because it makes no list)
+line 1:7: expected 'in' after the name: for x in list do
+line 1:5: after for comes a name for the item: for x in list do
+line 1: range(min, max) takes 2 arguments, but got 1" \
+  "$(for c in 'for x in 5 do: x' 'for x in "abc" do: x' 'for x in %{1 => 2} do: x' 'q = [1, 2]; for x in q do: free(q)' 'range(0, 999999999999)' 'for x <- [1] do: x' 'for 5 in x do: 1' 'for i in range(5) do: i'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
+
 # ---------- text, input, time, the system ----------
 assert_eq "find, replace, split, upper, lower" '2 -1 0 "a+b+" "abc" ["a", "b", "", "c"] ["h", "é"] ["abc"] "HÉ!"|"abc1"' \
   "$(code $'print(string_find("hello", "llo")); print(string_find("hello", "z")); print(string_find("a", ""))\nprint_value(string_replace("a-b-", "-", "+")); print_value(string_replace("abc", "", "x"))\nprint_value(string_split("a,b,,c", ",")); print_value(string_split("h\xc3\xa9", "")); print_value(string_split("abc", ";"))\nwrite_string("\\"" <> string_upper("h\xc3\x89!") <> "\\"|"); print_value(string_lower("ABC1"))' | paste -sd' ')"
