@@ -12,10 +12,12 @@
 #include <unistd.h>
 
 static size_t g_number = 0;   /* of the input that's running, at a terminal; 0: a pipe, or a terminal without cursor keys */
+static Runtime *g_debug_rt = NULL;   /* so show_error can keep the message for __debug__ */
 
 static void show_error(const char *message) {
     fflush(stdout);
     fprintf(stderr, "%serror: %s%s\n", error_color(), message, error_color_end());
+    if (g_debug_rt) rt_set_debug(g_debug_rt, message);
 }
 
 /* What edit_lang says itself, next to what the program shows. */
@@ -36,7 +38,7 @@ static void start_new_line(void) {
 
 /* ---------- Commands ---------- */
 
-typedef enum { COMMAND_FUNCTIONS, COMMAND_VARIABLES, COMMAND_HELP, COMMAND_QUIT, COMMAND_LOAD,
+typedef enum { COMMAND_FUNCTIONS, COMMAND_VARIABLES, COMMAND_BUILTINS, COMMAND_HELP, COMMAND_QUIT, COMMAND_LOAD,
                COMMAND_SOURCE, COMMAND_ASM, COMMAND_HEX, COMMAND_BINARY, COMMAND_ALL, COMMAND_HISTORY, COMMAND_REVERT,
                COMMAND_COLORS } Command;
 
@@ -44,6 +46,7 @@ typedef enum { COMMAND_FUNCTIONS, COMMAND_VARIABLES, COMMAND_HELP, COMMAND_QUIT,
 static const struct { const char *name; Command command; } COMMANDS[] = {
     { "functions", COMMAND_FUNCTIONS }, { "function", COMMAND_FUNCTIONS },
     { "variables", COMMAND_VARIABLES }, { "variable", COMMAND_VARIABLES },
+    { "builtins", COMMAND_BUILTINS }, { "builtin", COMMAND_BUILTINS },
     { "help", COMMAND_HELP }, { "h", COMMAND_HELP },
     { "quit", COMMAND_QUIT }, { "exit", COMMAND_QUIT }, { "q", COMMAND_QUIT },
     { "load", COMMAND_LOAD },
@@ -348,6 +351,7 @@ static CommandResult run_command(Runtime *rt, const char *input) {
         else switch (line.command) {
             case COMMAND_FUNCTIONS: help_show_functions(); break;
             case COMMAND_VARIABLES: help_show_special_names(rt); break;
+            case COMMAND_BUILTINS:  help_show_builtins(rt); break;
             case COMMAND_HELP:      show_help(rt, line.argument); break;
             case COMMAND_LOAD:      load(rt, line.argument); break;
             case COMMAND_COLORS:    choose_colors(line.argument); break;
@@ -532,6 +536,7 @@ static LineResult read_block(Runtime *rt, bool interactive, char **text) {
 }
 
 int run_prompt(Runtime *rt) {
+    g_debug_rt = rt;
     bool interactive = isatty(STDIN_FILENO) != 0;
     bool editor = line_editor_works();
     rt_open_prompt(dying);

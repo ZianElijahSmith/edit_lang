@@ -58,6 +58,7 @@ const char *history_at(size_t index);                           /* 0 is the olde
 void help_show(void);                                           /* :help */
 void help_show_all(void);                                       /* every topic */
 void help_show_functions(void);                                 /* :functions, edit's own */
+void help_show_builtins(Runtime *rt);                           /* :builtins */
 void help_show_special_names(Runtime *rt);                      /* :variables */
 bool help_show_topic(Runtime *rt, const char *name);            /* :help NAME; false if there's no such thing */
 bool help_describe(const char *name, char *buffer, size_t size);   /* "print(x)  a number; ..." for a builtin */

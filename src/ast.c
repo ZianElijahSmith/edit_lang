@@ -5,13 +5,19 @@
 #include <string.h>
 
 const char *special_name(size_t index) {
-    static const char *const NAMES[] = { "__file__", "__loaded__", "__pwd__" };
+    static const char *const NAMES[] = { "__file__", "__loaded__", "__pwd__",
+                                         "__builtins__", "__debug__", "__debug__length__" };
     return index < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[index] : NULL;
 }
 
 bool is_special_name(const char *name) {
     for (size_t i = 0; special_name(i); i++) if (strcmp(special_name(i), name) == 0) return true;
     return false;
+}
+
+/* The one special name you may assign to: it sets how many lines __debug__ keeps. */
+bool is_settable_special_name(const char *name) {
+    return strcmp(name, "__debug__length__") == 0;
 }
 
 char *copy_string(const char *source) {

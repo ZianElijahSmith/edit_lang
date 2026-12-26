@@ -281,8 +281,10 @@ if __loaded__ do: main()
 - `__file__` is the path of the file the code is in. In a file that `load_file` loads, it's that file. At the prompt it's `nil`.
 - `__loaded__` is true in a program run with `edit_lang prog.edit`, and false in the interpreter (the prompt, `:load`, `-i`, `-e`). So `edit_lang -i prog.edit` gives you the functions of the file above without running `main()`.
 - `__pwd__` is the folder `edit_lang` is running in.
+- `__builtins__` is a text of every builtin name (keywords, functions, variables), space-separated, like Python's `__builtins__`. `string_contains(__builtins__, "while")` asks whether a name is built in.
+- `__debug__` is the text of the last error (up to `__debug__length__` lines); `nil` until one happens. `__debug__length__` is the one special name you can set: `__debug__length__ = 40`.
 
-`__file__` and `__loaded__` are constants in the machine code. `__pwd__` asks the system each time, because a program can change its folder.
+`__file__` and `__loaded__` are constants in the machine code. `__pwd__`, `__builtins__` and `__debug__` are asked for each time. At the prompt, `:builtins` prints the keywords (with what each does), the functions, and the variables in one list.
 
 ## The prompt
 

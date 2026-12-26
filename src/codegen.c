@@ -566,8 +566,15 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         case EXPR_VAR: {
             if (is_special_name(expr->as.var.name)) {
                 const ExprList none = { 0 };
-                if (strcmp(expr->as.var.name, "__pwd__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_current_folder, "__pwd__", &none);
-                else x64_mov_reg_imm64(e, REG_RAX, (uint64_t)rt_special_value(e->rt, expr->as.var.name, e->path), expr->as.var.name);
+                const char *special = expr->as.var.name;
+                if (strcmp(special, "__pwd__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_current_folder, "__pwd__", &none);
+                else if (strcmp(special, "__builtins__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_builtins_text, "__builtins__", &none);
+                else if (strcmp(special, "__debug__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_debug_text, "__debug__", &none);
+                else if (strcmp(special, "__debug__length__") == 0) {
+                    x64_mov_reg_imm64(e, REG_RAX, (uint64_t)(uintptr_t)&e->rt->debug_length, special);
+                    uint8_t load[3] = { 0x48, 0x8b, 0x00 };
+                    emit_insn(e, load, 3, "mov rax, [rax]  ; __debug__length__");
+                } else x64_mov_reg_imm64(e, REG_RAX, (uint64_t)rt_special_value(e->rt, special, e->path), special);
                 break;
             }
             int offset = find_local(e, expr->as.var.name);
@@ -699,6 +706,12 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         case EXPR_ASSIGN: {
             emit_expr(e, expr->as.assign.value, false);
             if (e->failed) return;
+            if (is_settable_special_name(expr->as.assign.name)) {
+                x64_mov_reg_imm64(e, REG_RCX, (uint64_t)(uintptr_t)&e->rt->debug_length, expr->as.assign.name);
+                uint8_t store[3] = { 0x48, 0x89, 0x01 };
+                emit_insn(e, store, 3, "mov [rcx], rax  ; __debug__length__");
+                break;
+            }
             if (e->top_level && find_local(e, expr->as.assign.name) < 0) {
                 /* a top-level variable: store it at its fixed address, where the next input finds it */
                 TopVariable *variable = rt_get_or_create_variable(e->rt, expr->as.assign.name);

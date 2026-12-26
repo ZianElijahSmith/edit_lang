@@ -242,6 +242,7 @@ extern const SyntaxFrontend SYNTAX_ELIXIR;
 char   *copy_string(const char *source);
 const char *special_name(size_t index);      /* __file__, ...: names whose value edit gives; NULL after the last one */
 bool    is_special_name(const char *name);
+bool    is_settable_special_name(const char *name);   /* __debug__length__ */
 char   *copy_string_part(const char *source, size_t length);
 Expr   *expr_new(ExprKind kind, int line);
 void    expr_list_push(ExprList *list, Expr *item);
@@ -412,6 +413,9 @@ typedef struct {
     char      **arguments;     /* what follows the file name on the command line */
     int         argument_count;
     bool        loaded;        /* __loaded__: started as "edit_lang FILE", not as an interpreter */
+    int64_t     debug_length;  /* __debug__length__: how many lines __debug__ keeps (default 16) */
+    char       *debug_text;    /* __debug__: the last error, as an interned text, or NULL */
+    char       *builtins_text; /* __builtins__: every builtin name, built once, interned */
 } Runtime;
 
 /* For the prompt (prompt.c) */
@@ -442,6 +446,9 @@ void      rt_forget_attr_sites(Runtime *rt, const uint8_t *writable_start, size_
 int64_t   rt_intern_string(Runtime *rt, const char *source);
 int64_t   rt_special_value(Runtime *rt, const char *name, const char *path);   /* __file__ or __loaded__, in code from this path */
 int64_t   rt_current_folder(Runtime *rt);                                      /* __pwd__ */
+int64_t   rt_builtins_text(Runtime *rt);                                       /* __builtins__ */
+int64_t   rt_debug_text(Runtime *rt);                                          /* __debug__ */
+void      rt_set_debug(Runtime *rt, const char *text);   /* remember an error for __debug__ */
 int64_t   rt_register_template(Runtime *rt, FnDef *tmpl);
 void      rt_push_history(CodeCell *cell, CodeVersion version);
 void      rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size_t size);

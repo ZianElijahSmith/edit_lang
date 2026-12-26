@@ -1004,7 +1004,7 @@ static Expr *eparse_pipe(ExParser *p) {
 
 static Expr *eparse_expr_inner(ExParser *p) {
     if (epeek(p)->kind == ETOKEN_IDENT && epeek_at(p, 1)->kind == ETOKEN_ASSIGN) {
-        if (!ename_is_free(p)) return NULL;
+        if (!is_settable_special_name(epeek(p)->text) && !ename_is_free(p)) return NULL;
         const ExToken *id = eadvance(p); eadvance(p);
         Expr *value = eparse_expr(p);
         if (p->failed) return NULL;

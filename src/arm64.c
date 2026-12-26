@@ -622,8 +622,14 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         case EXPR_VAR: {
             if (is_special_name(expr->as.var.name)) {
                 const ExprList none = { 0 };
-                if (strcmp(expr->as.var.name, "__pwd__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_current_folder, "__pwd__", &none);
-                else load_constant(e, ARM64_X0, (uint64_t)rt_special_value(e->rt, expr->as.var.name, e->path), expr->as.var.name);
+                const char *special = expr->as.var.name;
+                if (strcmp(special, "__pwd__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_current_folder, "__pwd__", &none);
+                else if (strcmp(special, "__builtins__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_builtins_text, "__builtins__", &none);
+                else if (strcmp(special, "__debug__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_debug_text, "__debug__", &none);
+                else if (strcmp(special, "__debug__length__") == 0) {
+                    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)&e->rt->debug_length, special);
+                    emit_word(e, arm64_load(8, ARM64_X0, ARM64_X0), "ldr x0, [x0]  ; __debug__length__");
+                } else load_constant(e, ARM64_X0, (uint64_t)rt_special_value(e->rt, special, e->path), special);
                 break;
             }
             int offset = find_local(e, expr->as.var.name);
@@ -720,6 +726,11 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         case EXPR_ASSIGN: {
             emit_expr(e, expr->as.assign.value, false);
             if (e->failed) return;
+            if (is_settable_special_name(expr->as.assign.name)) {
+                load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)&e->rt->debug_length, expr->as.assign.name);
+                emit_word(e, arm64_store(8, ARM64_X0, ARM64_X1), "str x0, [x1]  ; __debug__length__");
+                break;
+            }
             if (e->top_level && find_local(e, expr->as.assign.name) < 0) {
                 /* a top-level variable: store it at its fixed address, where the next input finds it */
                 TopVariable *variable = rt_get_or_create_variable(e->rt, expr->as.assign.name);

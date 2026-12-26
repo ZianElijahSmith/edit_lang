@@ -46,6 +46,9 @@ static const HelpEntry ENTRIES[] = {
     { "language", "__file__",                      "__file__",        "the path of the file this code is in; nil (0) at the prompt" },
     { "language", "__loaded__",                    "__loaded__",      "true in a program run with edit_lang FILE, false in the interpreter" },
     { "language", "__pwd__",                       "__pwd__",         "the folder edit_lang is running in" },
+    { "language", "__builtins__",                   "__builtins__",    "a text of every builtin name: keywords, functions and variables" },
+    { "language", "__debug__",                      "__debug__",       "the last error, up to __debug__length__ lines; nil until one happens" },
+    { "language", "__debug__length__",              "__debug__length__", "how many lines __debug__ keeps (16); you may set it: __debug__length__ = 40" },
     { "language", "# text",                        "comment",         "a comment, up to the end of the line" },
 
     { "program", "argument(n)",            NULL, "word n after the file name on the command line (0 is the first), or 0" },
@@ -148,6 +151,34 @@ static const HelpEntry *find_entry(const char *name) {
 
 const char *help_topic(size_t index) { return index < TOPIC_COUNT ? TOPICS[index].name : NULL; }
 
+/* Collects names into a growing space-separated text, for __builtins__. */
+typedef struct { char *text; size_t length, capacity; } NameList;
+static void name_list_add(void *context, const char *name) {
+    NameList *list = context;
+    size_t need = list->length + strlen(name) + 2;
+    if (need > list->capacity) {
+        list->capacity = need > list->capacity * 2 ? need : list->capacity * 2;
+        list->text = realloc(list->text, list->capacity);
+        if (!list->text) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    }
+    if (list->length) list->text[list->length++] = ' ';
+    memcpy(list->text + list->length, name, strlen(name));
+    list->length += strlen(name);
+    list->text[list->length] = '\0';
+}
+
+int64_t rt_builtins_text(Runtime *rt) {
+    if (rt->builtins_text) return (int64_t)(uintptr_t)rt->builtins_text;
+    NameList list = { 0 };
+    name_list_add(&list, "");   /* so an empty start still has a 0 byte */
+    list.length = 0; if (list.text) list.text[0] = '\0';
+    for (size_t i = 0; language_word(i); i++) name_list_add(&list, language_word(i));
+    help_each_name(name_list_add, &list);
+    rt->builtins_text = (char *)(uintptr_t)rt_intern_string(rt, list.text ? list.text : "");
+    free(list.text);
+    return (int64_t)(uintptr_t)rt->builtins_text;
+}
+
 void help_each_name(void (*visit)(void *context, const char *name), void *context) {
     for (size_t i = 0; i < ENTRY_COUNT; i++) {
         if (strcmp(ENTRIES[i].topic, "language") == 0) continue;
@@ -192,7 +223,9 @@ void help_show_all(void) {
 }
 
 /* How to call each of edit's own functions, by topic, as many on a line as fit. */
-void help_show_functions(void) {
+static void show_heading(const char *title);
+
+static void print_functions_catalog(void) {
     size_t columns = screen_columns() < 100 ? screen_columns() : 100;
     for (size_t i = 0; i < TOPIC_COUNT; i++) {
         size_t used = 0;
@@ -218,7 +251,85 @@ void help_show_functions(void) {
         }
         if (used > 0) putchar('\n');
     }
+}
+
+void help_show_functions(void) {
+    print_functions_catalog();
     printf("%s(:help NAME explains one. :history functions lists yours)%s\n", color(COLOR_INFO), color_end());
+}
+
+/* What each reserved word does, for :builtins. true, false and nil are shown among the variables. */
+static const char *keyword_description(const char *word) {
+    static const struct { const char *word, *text; } MEANINGS[] = {
+        { "def",       "define a function (def f(x) do: x, or do ... end)" },
+        { "defmodule", "group functions under a module name" },
+        { "alter",     "replace a function with new machine code while it runs" },
+        { "unquote",   "drop a value into the code that alter builds" },
+        { "bake",      "another name for unquote, inside alter" },
+        { "once",      "run a block only the first time it is reached" },
+        { "if",        "run a branch when a test is true" },
+        { "unless",    "run a branch when a test is false" },
+        { "cond",      "take the first branch whose test is true" },
+        { "case",      "match a value against patterns" },
+        { "while",     "repeat a block while a test holds" },
+        { "break",     "leave the nearest while" },
+        { "return",    "leave a function with a value" },
+        { "do",        "start a block" },
+        { "end",       "finish a block" },
+        { "else",      "the other branch of if, unless or cond" },
+        { "when",      "a guard on a function clause (def f(n) when n > 0 do: ...)" },
+        { "and",       "1 only if both sides are true" },
+        { "or",        "1 if either side is true" },
+        { "not",       "turns 1 into 0 and 0 into 1" },
+    };
+    for (size_t i = 0; i < sizeof(MEANINGS) / sizeof(MEANINGS[0]); i++)
+        if (strcmp(MEANINGS[i].word, word) == 0) return MEANINGS[i].text;
+    return NULL;
+}
+
+/* The one-line meaning of a name that edit gives a value, for :builtins and :variables. */
+static const char *variable_description(const char *name) {
+    if (strcmp(name, "__file__") == 0)           return "the path of the file the code is in; nil at the prompt";
+    if (strcmp(name, "__loaded__") == 0)         return "true in a program run with edit_lang FILE; false in the interpreter";
+    if (strcmp(name, "__pwd__") == 0)            return "the folder edit_lang is running in";
+    if (strcmp(name, "__builtins__") == 0)       return "a text of every builtin name (keywords, functions, variables)";
+    if (strcmp(name, "__debug__") == 0)          return "the last error, up to __debug__length__ lines; nil if none yet";
+    if (strcmp(name, "__debug__length__") == 0)  return "how many lines __debug__ keeps (16; you may set it)";
+    if (strcmp(name, "true") == 0)               return "1";
+    if (strcmp(name, "false") == 0)              return "0";
+    if (strcmp(name, "nil") == 0)                return "0, for \"nothing\"";
+    if (strcmp(name, "_") == 0)                  return "a parameter or pattern that fits everything and isn't kept";
+    if (strcmp(name, "main()") == 0)             return "yours to define: runs by itself in a file that has only functions";
+    return NULL;
+}
+
+/* :builtins -- everything edit gives you, laid out: keywords, then functions, then variables. */
+void help_show_builtins(Runtime *rt) {
+    (void)rt;
+    show_heading("Keywords");
+    for (size_t i = 0; language_word(i); i++) {
+        const char *word = language_word(i), *meaning = keyword_description(word);
+        if (!meaning) continue;   /* true/false/nil and the __names__ are variables, shown below */
+        fputs("  ", stdout);
+        show_code(stdout, word);
+        printf("%*s  %s\n", 11 - (int)strlen(word), "", meaning);
+    }
+    show_heading("Functions");
+    print_functions_catalog();
+    show_heading("Variables (__vars__)");
+    static const char *const EXTRA[] = { "true", "false", "nil", "_", "main()" };
+    for (size_t i = 0; special_name(i); i++) {
+        const char *name = special_name(i);
+        fputs("  ", stdout);
+        show_code(stdout, name);
+        printf("%*s  %s\n", 18 - (int)strlen(name), "", variable_description(name));
+    }
+    for (size_t i = 0; i < sizeof(EXTRA) / sizeof(EXTRA[0]); i++) {
+        fputs("  ", stdout);
+        show_code(stdout, EXTRA[i]);
+        printf("%*s  %s\n", 18 - (int)strlen(EXTRA[i]), "", variable_description(EXTRA[i]));
+    }
+    printf("%s(:help NAME explains one)%s\n", color(COLOR_INFO), color_end());
 }
 
 static void show_heading(const char *text) { printf("%s%s%s\n", color(COLOR_INFO), text, color_end()); }
@@ -242,6 +353,9 @@ void help_show_special_names(Runtime *rt) {
     printf("  %s__pwd__%s     the folder edit_lang is running in", color(COLOR_CONSTANT), color_end());
     if (now) printf(": %s\"%s\"%s", color(COLOR_STRING), now, color_end());
     putchar('\n');
+    printf("  %s__builtins__%s        a text of every builtin name (keywords, functions, variables)\n", color(COLOR_CONSTANT), color_end());
+    printf("  %s__debug__%s           the last error, up to __debug__length__ lines; nil if none yet\n", color(COLOR_CONSTANT), color_end());
+    printf("  %s__debug__length__%s   how many lines __debug__ keeps (%lld)\n", color(COLOR_CONSTANT), color_end(), (long long)rt->debug_length);
     for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++) {
         fputs("  ", stdout);
         show_code(stdout, NAMES[i].name);
@@ -288,6 +402,7 @@ void help_show(void) {
         "  :revert add                    goes back",
     };
     static const char *const COMMAND_LINES[] = {
+        "  :builtins        keywords, functions and variables, all in one list",
         "  :functions       edit's own functions, and how to call them",
         "  :variables       the names that are special: true, nil, main, ... and the reserved words",
         "  :history         what you made: :history functions, or :history variables",

@@ -465,3 +465,26 @@ new in the language: names whose value edit gives
 
 tests now
 - edit: 134 (6 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
+
+
+2026-12-25: __builtins__, __debug__, __debug__length__ and :builtins  [not committed yet]
+----------------------------------------------------------------------------------------
+
+new special names (the first two edit gives you; the third you may set)
+- __builtins__: a text of every builtin name -- keywords, functions and variables,
+  space-separated, like Python's __builtins__. Built once, then cached.
+- __debug__: the text of the last error, up to __debug__length__ lines; nil until one
+  happens. The prompt remembers it whenever it shows an error.
+- __debug__length__: how many lines __debug__ keeps (16). The one special name you can
+  assign to, at the prompt or in a program, even inside a function.
+
+new command
+- :builtins prints everything in one organized, colored list: keywords with what each
+  does on the right, then the functions, then the variables (__vars__).
+
+also
+- :variables, :help NAME and Tab know the three new names; the colors do too.
+- both backends (x86-64 and ARM64).
+
+tests now
+- edit: 141 (8 new). melbox: 100. prompt at a terminal: 33. Not run on the phone yet.

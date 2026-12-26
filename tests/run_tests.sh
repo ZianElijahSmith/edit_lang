@@ -740,7 +740,32 @@ for name in $(cut -d' ' -f1 <<< "$builtins") $(grep -oE '"(load|store|byte_swap|
 done
 assert_eq ":functions lists every builtin, and nothing of yours" "0" "$(prompt "$ADD" functions | grep -c ' add(')$missing"
 assert_eq ":variables shows the special names, not yours" $'  true        1\n  false       0\n  nil         0, for "nothing"\n1' \
-  "$(prompt 'mine = 5' ':variables' > "$TMP/special.txt"; sed -n '6,8p' "$TMP/special.txt"; grep -c 'def defmodule alter' "$TMP/special.txt"; grep -w mine "$TMP/special.txt")"
+  "$(prompt 'mine = 5' ':variables' > "$TMP/special.txt"; sed -n '9,11p' "$TMP/special.txt"; grep -c 'def defmodule alter' "$TMP/special.txt"; grep -w mine "$TMP/special.txt")"
+
+# ---- __builtins__, __debug__, __debug__length__ ----
+assert_eq "__debug__length__ reads 16 and can be set, at top level and in a function" $'16\n42\n7' \
+  "$(code 'print(__debug__length__)'
+     code $'__debug__length__ = 42\nprint(__debug__length__)'
+     code $'def bump() do: __debug__length__ = 7\nbump()\nprint(__debug__length__)')"
+assert_eq "__builtins__ is a text of builtin names" $'1\n1\n1\n0' \
+  "$(code 'print(string_contains(__builtins__, "print_string"))'
+     code 'print(string_contains(__builtins__, "while"))'
+     code 'print(string_contains(__builtins__, "__debug__"))'
+     code 'print(string_contains(__builtins__, "notabuiltin"))')"
+assert_eq "__debug__ is nil until an error, then holds the last one" $'0\nline 1: undefined variable \'nope\'' \
+  "$(code 'print(__debug__)'
+     prompt 'nope' 'print_string(__debug__)' | sed -n 's/^error: //;2p')"
+assert_eq "__debug__length__ trims __debug__ to its last lines" "1" \
+  "$(prompt '__debug__length__ = 1' 'oops' 'print(string_contains(__debug__, "oops"))' | grep -c '^1$')"
+assert_eq "the special values can't be assigned, except __debug__length__" $'3\n1' \
+  "$(for c in '__builtins__ = 1' '__debug__ = 1' '__file__ = 1'; do code "$c"; done | grep -c 'gets its value from edit'
+     code $'__debug__length__ = 5\nprint(1)' | grep -c '^1$')"
+assert_eq ":builtins has keywords, functions and variables" $'1\n1\n1' \
+  "$(prompt ':builtins' | grep -c '^Keywords$'
+     prompt ':builtins' | grep -c '^Functions$'
+     prompt ':builtins' | grep -c 'Variables (__vars__)')"
+assert_eq ":help knows the new names" "0 0 0" \
+  "$(for n in __builtins__ __debug__ __debug__length__; do prompt ":help $n" | grep -c '^error'; done | paste -sd' ')"
 assert_eq ":history lets you choose" $'(1)|(2)\nx = 5|@limit = 7\n2|functions/1' \
   "$(prompt "$ADD" 'x = 5' '@limit = 7' ':history' | grep -oE '\([0-9]+\)$' | paste -sd'|'
      prompt 'x = 5' '@limit = 7' 'history variables' | sed -n 's/^  //p' | paste -sd'|'

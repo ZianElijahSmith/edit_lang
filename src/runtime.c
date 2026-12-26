@@ -647,6 +647,7 @@ static void print_byte_bits(FILE *out, uint8_t byte) {
 bool rt_init(Runtime *rt, char *error, size_t error_size) {
     memset(rt, 0, sizeof(*rt));
     rt->syntax = &SYNTAX_ELIXIR;
+    rt->debug_length = 16;
     rt->code.name = "edit-code";
     rt->code.chunk_size = EDIT_CODE_CHUNK_SIZE;
     rt->trampolines.name = "edit-trampolines";
@@ -1106,6 +1107,24 @@ int64_t rt_special_value(Runtime *rt, const char *name, const char *path) {
 int64_t rt_current_folder(Runtime *rt) {
     char folder[4096];
     return getcwd(folder, sizeof(folder)) ? rt_intern_string(rt, folder) : 0;
+}
+
+int64_t rt_debug_text(Runtime *rt) {
+    return rt->debug_text ? (int64_t)(uintptr_t)rt->debug_text : 0;
+}
+
+/* Keep the last __debug__length__ lines of an error, for __debug__. */
+void rt_set_debug(Runtime *rt, const char *text) {
+    if (!text) return;
+    long cap = (long)rt->debug_length;
+    if (cap < 1) cap = 1;
+    if (cap > 1000) cap = 1000;
+    size_t newlines = 0;
+    for (const char *c = text; *c; c++) if (*c == '\n') newlines++;
+    const char *start = text;
+    long keep = (long)newlines + 1;   /* lines = newlines + 1 */
+    for (const char *c = text; *c && keep > cap; c++) if (*c == '\n') { start = c + 1; keep--; }
+    rt->debug_text = (char *)(uintptr_t)rt_intern_string(rt, start);
 }
 
 /* Reads and parses a file, and fills in "source" (which file it is). The caller puts it on rt->source. */

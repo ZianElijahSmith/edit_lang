@@ -109,12 +109,21 @@ These have a value that edit gives them, everywhere, also inside functions:
   __loaded__    true in a program run with "edit_lang FILE", also in the files it
                 loads. False in the interpreter: the prompt, :load, -i and -e
   __pwd__       the folder edit_lang is running in
+  __builtins__  a text of every builtin name: keywords, functions and variables,
+                separated by spaces (like Python's __builtins__)
+  __debug__     the last error, up to __debug__length__ lines; nil until one happens
+  __debug__length__   how many lines __debug__ keeps (16). This one you may set:
+                __debug__length__ = 40
 
     if __loaded__ do: main()            # main() runs in a program, and not when you
                                         # open the file with "edit_lang -i FILE"
     print_string(__pwd__ <> "/notes")   # join texts with <>: #{} makes a number
 
 A function keeps its __file__ when it's changed with alter, rewrite or revert.
+Only __debug__length__ can be assigned; the others get their value from edit.
+
+At the prompt, :builtins prints all of these in one list: keywords with what they
+do, then the functions, then the variables.
 
 A variable belongs to the function it's in. Functions don't see the variables of
 the top-level code. Use a parameter or an @attribute.
@@ -427,6 +436,7 @@ is the address of a text that edit made, it shows the text too:
 
   :functions               edit's own functions, and how to call them
   :variables               the special names (__file__, nil, main, ...) and reserved words
+  :builtins                keywords, functions and variables, all in one list
   :history functions       the functions you made, with their version and size
   :history variables       your variables and @attributes
   :source f  :asm f        a function's source or instructions
