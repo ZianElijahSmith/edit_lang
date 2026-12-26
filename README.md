@@ -55,11 +55,14 @@ Needs `gcc` (or `clang`) and `make` on Linux x86-64 or ARM64, and no libraries b
 ```sh
 make                         # build ./edit_lang and sandbox/edit_sandbox
 make test                    # run both test suites
+make install                 # build, run both test suites, and install if everything passed
 ./edit_lang 01_words.edit    # run a file
 ./edit_lang tool.edit a b    # run a file with arguments: argument(0) is "a"
 ./edit_lang                  # interactive JIT prompt (:help shows how it works)
 ./edit_lang -e 'print(6 * 7)'
 ```
+
+`make install` puts `edit_lang`, `edit_sandbox` and `melbox` in `~/.local/bin`, and says so if that folder isn't on your `PATH` yet. If a test fails, nothing is installed. `make install PREFIX=/usr/local SUDO=sudo` installs for every user (only the copying is done with `sudo`), and `make uninstall`, with the same `PREFIX` and `SUDO`, removes the three programs.
 
 To check Edit's own C code with AddressSanitizer, leave the signals to Edit and turn off the leak report: a program's texts are given back when it ends, so they would all count as leaks.
 

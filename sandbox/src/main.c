@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 const char *program_name = "edit_sandbox";
@@ -55,7 +56,13 @@ static bool parse_number(const char *text, long *out) {
     return true;
 }
 
-/* The edit_lang next to this program's folder (edit/sandbox/edit_sandbox -> edit/edit_lang). */
+static bool is_program(const char *path) {   /* a folder can be "executable" too */
+    struct stat info;
+    return stat(path, &info) == 0 && S_ISREG(info.st_mode) && access(path, X_OK) == 0;
+}
+
+/* The edit_lang this program ships with: beside it when they're installed, or in the folder above it
+ * where they're built (edit/sandbox/edit_sandbox -> edit/edit_lang). Then the one on the PATH. */
 static bool find_edit_lang(char *out, size_t size) {
     char self[PATH_MAX];
     ssize_t length = readlink("/proc/self/exe", self, sizeof(self) - 1);
@@ -64,7 +71,8 @@ static bool find_edit_lang(char *out, size_t size) {
         char *slash = strrchr(self, '/');
         if (slash) {
             *slash = '\0';
-            if ((size_t)snprintf(out, size, "%.*s/../edit_lang", (int)(size - 16), self) < size && access(out, X_OK) == 0) return true;
+            if ((size_t)snprintf(out, size, "%.*s/edit_lang", (int)(size - 16), self) < size && is_program(out)) return true;
+            if ((size_t)snprintf(out, size, "%.*s/../edit_lang", (int)(size - 16), self) < size && is_program(out)) return true;
         }
     }
     const char *path = getenv("PATH");
@@ -73,7 +81,7 @@ static bool find_edit_lang(char *out, size_t size) {
     char *place = NULL;
     for (char *folder = strtok_r(copy, ":", &place); folder; folder = strtok_r(NULL, ":", &place)) {
         snprintf(out, size, "%s/edit_lang", folder);
-        if (access(out, X_OK) == 0) { free(copy); return true; }
+        if (is_program(out)) { free(copy); return true; }
     }
     free(copy);
     return false;

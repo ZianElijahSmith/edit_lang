@@ -525,8 +525,8 @@ tests now
 - edit: 147 (1 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
 
 
-2026-12-25: binaries  [not committed yet]
------------------------------------------
+2026-12-25: binaries  [7aec503]
+-------------------------------
 
 new
 - <<1, x::16, y::32-little, "text", name::binary>> makes a binary, as in Elixir: new
@@ -549,8 +549,8 @@ tests now
 - edit: 161 (14 new), also on ARM64 under qemu. melbox: 100. Not run on the phone yet.
 
 
-2026-12-25: try and rescue, lists, maps, and 31 functions  [not committed yet]
-------------------------------------------------------------------------------
+2026-12-25: try and rescue, lists, maps, and 31 functions  [7aec503]
+--------------------------------------------------------------------
 
 new
 - try do ... rescue problem ... end catches an error, and so does try do: x rescue: y.
@@ -583,3 +583,19 @@ tests now
 - edit: 191 (30 new), also on ARM64 under qemu. New: a real server and client over TCP,
   and example 08 reading real memory. melbox: 100. prompt at a terminal: 39. Not run on
   the phone yet.
+
+
+2026-12-26: make install  [not committed yet]
+---------------------------------------------
+
+new
+- make install builds edit_lang and melbox, runs both test suites, and copies the programs to
+  ~/.local/bin only if every test passed. PREFIX=/usr/local SUDO=sudo installs for every
+  user; make uninstall takes them away again.
+
+fixed
+- melbox looked for edit_lang in the folder above its own, and would have taken a folder
+  with that name for the program. It looks beside itself first now, and only takes a file.
+
+tests now
+- edit: 193 (2 new). melbox: 100. Not run on the phone yet.

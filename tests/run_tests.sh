@@ -971,6 +971,19 @@ assert_eq "a command doesn't get the program's files and connections" "same" \
   "$("$BIN" -e 'a = command_output("ls /proc/self/fd | wc -l"); fd = open("/dev/null", :read); s = tcp_listen("127.0.0.1", 0)
 print_string(if string_equal(a, command_output("ls /proc/self/fd | wc -l")) do: "same" else: "more")')"
 
+# the copying part of "make install", into an empty folder. (MAKEFLAGS: these tests may run inside "make install PREFIX=...")
+if [ "$BIN" = ./edit_lang ] && [ -x sandbox/edit_sandbox ]; then
+  put() { env -u MAKEFLAGS -u MFLAGS -u MAKELEVEL "${MAKE:-make}" -s "$1" DESTDIR= SUDO= PREFIX="$TMP/a place" 2>&1; }
+  mkdir -p "$TMP/a place/bin" "$TMP/a place/edit_lang"      # a folder named edit_lang above melbox isn't the program
+  echo precious > "$TMP/precious"; ln -s "$TMP/precious" "$TMP/a place/bin/edit_lang"
+  put install-files > "$TMP/install.txt"
+  assert_eq "make install: the programs work from there, and an old link isn't written through" "42 precious 42 1" \
+    "$("$TMP/a place/bin/edit_lang" -e 'print(6 * 7)') $(cat "$TMP/precious") $(echo 'print(6 * 7)' > "$TMP/six.edit"
+       PATH=/usr/bin:/bin "$TMP/a place/bin/melbox" run "$TMP/six.edit" 2>/dev/null | grep -x 42) $(grep -c '^Installed edit_lang' "$TMP/install.txt")"
+  put uninstall
+  assert_eq "make uninstall takes only its own files" "0 precious" "$(ls "$TMP/a place/bin" | wc -l) $(cat "$TMP/precious")"
+fi
+
 # every word of the language has a color and can be finished with Tab
 missing=
 for word in $(sed -n '/^const char \*special_name/,/^}/p' src/ast.c | grep -oE '"[a-z_]+"' | tr -d '"') $(sed -n '/^static ExTokenKind ex_keyword/,/^}/p' src/syntax_elixir.c | grep -oE '"[a-z]+"' | tr -d '"'); do
