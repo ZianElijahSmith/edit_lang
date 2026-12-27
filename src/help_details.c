@@ -581,13 +581,26 @@ const HelpDetail HELP_DETAILS[] = {
       "FILE runs main(). In a file with other code, call it yourself. \"if __loaded__ do: main()\" at the "
       "end runs it in a program, but not when you open the file with edit_lang -i FILE to try its "
       "functions.\n"
-      "In your shell, edit_lang --build FILE.edit compiles a file to a program that runs by itself. With "
-      "--target=ARM64 or --target=x86-64 it's for that processor.",
+      "In your shell, edit_lang --build FILE.edit makes a program of a file: see :help build.",
       "def main() do\n"
       "  print_string(\"the program starts here\")\n"
       "end\n"
       "if __loaded__ do: main()\n",
-      "__loaded__ argument exit" },
+      "build __loaded__ argument exit" },
+    { "build --build --target",
+      "Not a function: you type it in your shell. It compiles a file to machine code and makes a program that runs by "
+      "itself, without edit_lang and without the .edit file.\n"
+      "  edit_lang --build hello.edit                 makes ./hello\n"
+      "  edit_lang --build hello.edit -o tools/hi     with another name\n"
+      "  edit_lang --build hello.edit --target=ARM64  for ARM64, or x86-64\n"
+      "Files go in too if load_file or import has their path written out. A mistake stops it. A call of a function that "
+      "isn't there is only a warning, because the program could still make that function with rewrite.\n"
+      "alter and rewrite work in the program as ever. Its source only goes in if it uses source, inspect_ast, inspect_all, "
+      "rename, revert or snapshot. Texts and names of functions can always be read in it.\n"
+      "For another processor there has to be an edit_lang for it: README.md, \"Programs for another processor\".",
+      "# save this as hello.edit, then in your shell: edit_lang --build hello.edit\n"
+      "print_string(\"hello from a program\")  # hello from a program\n",
+      "main load_file import __loaded__ __machine__ argument" },
     { "__file__",
       "The path of the file that this code is in, from the root folder on. In a file that load_file runs, "
       "it's that file. At the prompt and with -e it's nil, because there's no file. Use it to find "
@@ -1789,7 +1802,7 @@ const HelpDetail HELP_DETAILS[] = {
     { "value_to_json",
       "Writes a list, a map, a text or a number as JSON, in one line. The keys of a map have to be texts. "
       "Decimals are written with their point, and edit tells them from whole numbers by their size, as "
-      "print_value does.\n"
+      "the prompt does.\n"
       "1 is written as 1. Where the other side wants true, false or null, use json_true(), json_false() and "
       "json_null().",
       "print_string(value_to_json([1, \"two\", 2.5]))   # [1,\"two\",2.5]\n"

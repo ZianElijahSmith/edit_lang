@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -106,6 +108,26 @@ print(sum)</code></pre>
 
 <p class="like"><strong>C, Python</strong><code>while line = read_line() do</code> uses the value of <code>=</code>, as C does. Python spells that <code>:=</code>. It's safe with empty lines: an empty text is an address, so it's true.</p>
 
+<p>A program like that fits between others in the shell. This one gives each line a number, and says at the end how much there was:</p>
+
+<p class="file">number.edit</p>
+<pre><code class="edit">lines = 0
+words = 0
+while line = read_line() do
+  lines += 1
+  for word in string_split(line, " ") do
+    if string_length(word) &gt; 0 do: words += 1
+  end
+  print_string("#{string_pad_left("#{lines}", 3)}  #{line}")
+end
+print_string("#{lines} lines, #{words} words")</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">printf 'to be\nor not  to be\n\n' | edit_lang number.edit</code>
+<samp>  1  to be
+  2  or not  to be
+  3  
+3 lines, 6 words</samp></pre>
+
 <h2 id="files"><span class="number">9.4</span> Files</h2>
 
 <p>For most files, these are enough:</p>
@@ -135,6 +157,87 @@ cheese
 
 <p class="like"><strong>Elixir, Python</strong><code>File.read!</code> and <code>File.write!</code> in Elixir work like this: the whole file at once. There's nothing to close, so nothing like Python's <code>with open(...)</code> is needed.</p>
 
+<h3>A log reader</h3>
+
+<p>Programs write down what they do, one line for each thing. This makes a short report of such a file:</p>
+
+<p class="file">server.log</p>
+<pre><code class="other">2026-12-27 09:14:02 INFO started
+2026-12-27 09:14:40 WARNING the disk is 91% full
+2026-12-27 09:15:07 ERROR can't open /srv/photos
+2026-12-27 09:15:09 INFO retrying
+2026-12-27 09:15:11 ERROR can't open /srv/photos</code></pre>
+
+<p class="file">report.edit</p>
+<pre><code class="edit">levels = %{}
+first_error = 0
+
+for line in string_split(string_trim(read_file("server.log")), "\n") do
+  [_, time, level | message] = string_split(line, " ")
+  map_set(levels, level, map_get(levels, level) + 1)
+  if string_equal(level, "ERROR") and not first_error do
+    first_error = "#{time}: #{list_join(message, " ")}"
+  end
+end
+
+for level, count in levels do: print_string("#{string_pad(level, 8)}#{count}")
+if first_error do: print_string("the first error was at #{first_error}")</code></pre>
+<pre class="output"><samp>INFO    2
+WARNING 1
+ERROR   2
+the first error was at 09:15:07: can't open /srv/photos</samp></pre>
+
+<h3>A to-do list</h3>
+
+<p>This program remembers things from one start to the next, because it keeps them in a file. Each line of the file is one thing to do:</p>
+
+<p class="file">todo.edit</p>
+<pre><code class="edit"># todo.edit                shows the list
+# todo.edit add WORDS...   adds something
+# todo.edit done NUMBER    takes it off
+path = "todo.txt"
+
+def load(path) do
+  if not file_exists(path) do: return []
+  text = string_trim(read_file(path))
+  if string_length(text) == 0 do [] else string_split(text, "\n") end
+end
+
+def save(path, things) do
+  write_file(path, list_join(things, "\n"))
+end
+
+things = load(path)
+words = list_map(range(argument_count()), func i -&gt; argument(i) end)
+
+case words do
+  [] -&gt;
+    for i, thing in things do: print_string("#{i + 1}. #{thing}")
+    if list_length(things) == 0 do: print_string("nothing to do")
+  ["add" | rest] -&gt;
+    save(path, list_add(things, list_join(rest, " ")))
+  ["done", number] -&gt;
+    n = string_to_integer(number)
+    if n &lt; 1 or n &gt; list_length(things) do: raise("there's no number #{number}")
+    print_string("done: #{list_remove(things, n - 1)}")
+    save(path, things)
+  _ -&gt;
+    print_string("usage: todo.edit [add WORDS... | done NUMBER]")
+    exit(2)
+end</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang todo.edit add water the plants</code>
+<b>$ </b><code class="sh">edit_lang todo.edit add call Mel</code>
+<b>$ </b><code class="sh">edit_lang todo.edit</code>
+<samp>1. water the plants
+2. call Mel</samp>
+<b>$ </b><code class="sh">edit_lang todo.edit done 1</code>
+<samp>done: water the plants</samp>
+<b>$ </b><code class="sh">edit_lang todo.edit</code>
+<samp>1. call Mel</samp>
+<b>$ </b><code class="sh">edit_lang todo.edit done 7</code>
+<samp>edit: todo.edit: there's no number 7, called from top level, line 27</samp></pre>
+
 <h2 id="files-step-by-step"><span class="number">9.5</span> Files, step by step</h2>
 
 <p>To read a part of a file, open it, and move bytes between the file and memory yourself:</p>
@@ -151,9 +254,40 @@ free(buffer)</code></pre>
 <pre class="output"><samp>5
 klmno</samp></pre>
 
-<p><code>allocate(6)</code> makes 6 bytes of memory that are all 0. The 5 letters go in, and the last 0 ends the text. <a href="memory.html">Chapter 10</a> explains memory.</p>
+<p><code>allocate(6)</code> makes 6 bytes of memory that are all 0. The 5 letters go in, and the last 0 ends the text. <a href="memory.html">Chapter 11</a> explains memory.</p>
 
 <p class="like"><strong>C</strong>These are C's <code>open</code>, <code>lseek</code>, <code>read</code> and <code>close</code>, with names instead of flags. They work on devices too: a serial port is a file named <code>/dev/ttyUSB0</code>.</p>
+
+<p>With these few you can write a hex viewer. It reads only the part that you ask for, so it works for a file of any size, and for a disk:</p>
+
+<p class="file">hex.edit</p>
+<pre><code class="edit"># hex.edit FILE [START [LENGTH]]    shows bytes of a file; numbers can be hex, like 0x40
+if argument_count() == 0 do
+  print_string("usage: hex.edit FILE [START [LENGTH]]")
+  exit(2)
+end
+start = string_to_integer(argument(1) or "0")
+length = string_to_integer(argument(2) or "64")
+
+fd = open(argument(0), :read)
+if fd &lt; 0 do: raise("#{argument(0)}: #{error_text(fd)}")
+buffer = allocate(length)
+seek(fd, start, :start)
+got = read(fd, buffer, length)
+hex_dump(buffer, got, start)
+close(fd)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">printf 'The quick brown fox jumps over the lazy dog.' &gt; fox.txt</code>
+<b>$ </b><code class="sh">edit_lang hex.edit fox.txt</code>
+<samp>00000000: 5468 6520 7175 6963 6b20 6272 6f77 6e20  The quick brown 
+00000010: 666f 7820 6a75 6d70 7320 6f76 6572 2074  fox jumps over t
+00000020: 6865 206c 617a 7920 646f 672e            he lazy dog.</samp>
+<b>$ </b><code class="sh">edit_lang hex.edit fox.txt 0x10 9</code>
+<samp>00000010: 666f 7820 6a75 6d70 73                   fox jumps</samp>
+<b>$ </b><code class="sh">edit_lang hex.edit no.txt</code>
+<samp>edit: hex.edit: no.txt: No such file or directory, called from top level, line 10</samp></pre>
+
+<p>The third argument of <code>hex_dump</code> is the number to start counting from, so that the positions are those in the file.</p>
 
 <p>What goes wrong comes back as a number below 0:</p>
 
@@ -181,7 +315,28 @@ print_string(value_to_json(person))</code></pre>
 ["Mary", "Charles"]
 {"name":"Ada","born":1815,"friends":["Mary","Charles"],"alive":false,"died":1852}</samp></pre>
 
-<p>An object becomes a map, and an array a list. Because true and false are just 1 and 0 in edit, <code>json_true()</code> and <code>json_false()</code> are there for when the JSON should say <code>true</code> or <code>false</code>.</p>
+<p>An object becomes a map, and an array a list. Because true and false are just 1 and 0 in edit, <code>json_true()</code> and <code>json_false()</code> are there for when the JSON should say <code>true</code> or <code>false</code>. <code>json_null()</code> is for <code>null</code>.</p>
+
+<p>Most JSON is a list of objects. In edit that's a list of maps, so a <code>for</code> goes through it:</p>
+
+<pre><code class="edit">write_file("books.json", """
+  [{"title": "The Mill", "pages": 310, "read": true},
+   {"title": "Salt",     "pages": 180, "read": false},
+   {"title": "Harbor",   "pages": 224, "read": true}]
+  """)
+
+books = json_to_value(read_file("books.json"))
+pages = 0
+for book in books do
+  if map_get(book, "read") do: pages += map_get(book, "pages")
+end
+print_string("#{pages} pages read")
+
+unread = list_filter(books, func book -&gt; not map_get(book, "read") end)
+write_file("unread.json", value_to_json(list_map(unread, func book -&gt; map_get(book, "title") end)))
+print_string(read_file("unread.json"))</code></pre>
+<pre class="output"><samp>534 pages read
+["Salt"]</samp></pre>
 
 <p class="like"><strong>Python</strong><code>json_to_value</code> is Python's <code>json.loads</code>, and <code>value_to_json</code> is <code>json.dumps</code>.</p>
 
@@ -191,9 +346,55 @@ print_string(value_to_json(person))</code></pre>
 print(map_get(page, "status"))
 print_string(map_get(page, "body"))</code></pre>
 
+<p>(This one wasn't run for this page, because it needs the network.)</p>
+
 <p><code>http_get</code> gives a map with <code>"status"</code>, <code>"headers"</code> and <code>"body"</code>. It checks the certificate of an https site, and it needs the OpenSSL library, which nearly every Linux has. <code>http_request(method, url, headers, body)</code> does the same for <code>"POST"</code> and others.</p>
 
 <p class="like"><strong>Python, C</strong>Like <code>requests.get</code> in Python, but built in. It has no time limit: if a server never answers, Ctrl+C stops the program.</p>
+
+<p>To try it without a network connection, make your own server. <a href="builtins.html#a-small-web-server">Chapter 14</a> explains how one works. This one answers one question about the weather, and one that sends something:</p>
+
+<p class="file">weather.edit</p>
+<pre><code class="edit">server = tcp_listen("127.0.0.1", 48231)
+if server &lt; 0 do: raise("port 48231 is taken")
+
+for _ in range(2) do
+  client = tcp_accept(server)
+  request = tcp_recv(client, 4096)
+  body = if string_starts(request, "GET /today ") do
+    value_to_json(%{"place" =&gt; "the garden", "degrees" =&gt; [3, 7, 5]})
+  else
+    value_to_json(%{"got" =&gt; list_get(string_split(request, "\r\n\r\n"), 1)})
+  end
+  tcp_send(client, "HTTP/1.0 200 OK\r\nContent-Type: application/json\r\nContent-Length: #{string_length(body)}\r\n\r\n#{body}")
+  tcp_close(client)
+end</code></pre>
+
+<p>And this is a client. It asks, looks at the status, and takes the JSON apart:</p>
+
+<p class="file">ask_weather.edit</p>
+<pre><code class="edit">def ask(url) do
+  page = http_get(url)
+  status = map_get(page, "status")
+  if status != 200 do: raise("#{url} says #{status}")
+  json_to_value(map_get(page, "body"))
+end
+
+weather = ask("http://127.0.0.1:48231/today")
+degrees = map_get(weather, "degrees")
+print_string("in #{map_get(weather, "place")} it gets up to #{list_reduce(degrees, -100, func a, b -&gt; maximum(a, b) end)} degrees")
+
+# POST sends something along
+note = value_to_json(%{"note" =&gt; "bring a coat"})
+answer = http_request("POST", "http://127.0.0.1:48231/notes", %{"Content-Type" =&gt; "application/json"}, note)
+print_string(map_get(answer, "body"))</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang weather.edit &amp;</code>
+<b>$ </b><code class="sh">sleep 0.3; edit_lang ask_weather.edit</code>
+<samp>in the garden it gets up to 7 degrees
+{"got":"{\"note\":\"bring a coat\"}"}</samp></pre>
+
+<p>For another protocol than HTTP, <code>tcp_connect</code> opens a plain connection, and <code>tls_connect</code> an encrypted one. Then <code>tcp_send</code>, <code>tcp_recv</code> and <code>tcp_close</code> do the rest.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="packages.html"><span>Previous</span> Packages: using other people's code</a>

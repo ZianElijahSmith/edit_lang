@@ -1,0 +1,1069 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Answers to the challenges - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html" aria-current="page">Answers to the challenges</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">20.</span> Answers to the challenges</h1>
+
+<p>One answer to each of the <a href="challenges.html">challenges</a>, with the reason why it works. All of them were run for this page, and they print what the question asks for.</p>
+
+<p>There's never only one right program. If yours prints the same and you can read it next month, it's a good one.</p>
+
+<h2 id="the-basics"><span class="number">20.1</span> The basics</h2>
+
+<h3 id="fizz"><span class="number">1.</span> Fizz and buzz</h3>
+
+<pre><code class="edit">for n in range(1, 16) do
+  cond do
+    n % 15 == 0 -&gt; print_string("fizzbuzz")
+    n % 3 == 0 -&gt; print_string("fizz")
+    n % 5 == 0 -&gt; print_string("buzz")
+    true -&gt; print(n)
+  end
+end</code></pre>
+<pre class="output"><samp>1
+2
+fizz
+4
+buzz
+fizz
+7
+8
+fizz
+buzz
+11
+fizz
+13
+14
+fizzbuzz</samp></pre>
+
+<p><code>cond</code> takes the first line that's true. So the strictest question has to come first: 15 can be divided by 3 as well, and would only get a <code>fizz</code> otherwise. A number that both 3 and 5 divide is one that 15 divides.</p>
+
+<p><code>case</code> can do it too, by looking at both remainders at once:</p>
+
+<pre><code class="edit">for n in range(9, 16) do
+  case [n % 3, n % 5] do
+    [0, 0] -&gt; print_string("fizzbuzz")
+    [0, _] -&gt; print_string("fizz")
+    [_, 0] -&gt; print_string("buzz")
+    _ -&gt; print(n)
+  end
+end</code></pre>
+<pre class="output"><samp>fizz
+buzz
+11
+fizz
+13
+14
+fizzbuzz</samp></pre>
+
+<p>It makes a new list in every round, so the first way is the better one when there are many rounds.</p>
+
+<p><a href="challenges.html#fizz">Back to question 1</a></p>
+
+<h3 id="leap-years"><span class="number">2.</span> Leap years</h3>
+
+<pre><code class="edit">def leap(year) do
+  cond do
+    year % 400 == 0 -&gt; true
+    year % 100 == 0 -&gt; false
+    true -&gt; year % 4 == 0
+  end
+end
+
+for year in [1900, 2000, 2024, 2026] do
+  days = if leap(year) do: 366 else: 365
+  print_string("#{year}: #{days} days")
+end</code></pre>
+<pre class="output"><samp>1900: 365 days
+2000: 366 days
+2024: 366 days
+2026: 365 days</samp></pre>
+
+<p>The rule has exceptions to exceptions, so start with the rarest case. In one line it's <code>(year % 4 == 0 and year % 100 != 0) or year % 400 == 0</code>.</p>
+
+<p>True and false are 1 and 0, so <code>365 + leap(year)</code> gives the days as well.</p>
+
+<p><a href="challenges.html#leap-years">Back to question 2</a></p>
+
+<h3 id="halving"><span class="number">3.</span> Guess a number</h3>
+
+<pre><code class="edit">def find(secret) do
+  low = 1
+  high = 100
+  guesses = 0
+  while true do
+    guess = (low + high) / 2
+    guesses += 1
+    cond do
+      guess == secret -&gt;
+        print_string("#{guess} is right, after #{guesses} guesses")
+        return guesses
+      guess &gt; secret -&gt;
+        print_string("#{guess} is too high")
+        high = guess - 1
+      true -&gt;
+        print_string("#{guess} is too low")
+        low = guess + 1
+    end
+  end
+end
+
+find(37)</code></pre>
+<pre class="output"><samp>50 is too high
+25 is too low
+37 is right, after 3 guesses</samp></pre>
+
+<p>Each guess halves what's left: 100, 50, 25, 12, 6, 3, 1. That's why 7 guesses are enough for 100 numbers, and only 20 for a million. The <code>- 1</code> and <code>+ 1</code> matter: without them, the program can guess the same number forever.</p>
+
+<p>This is called a binary search. It finds a name in a sorted list in the same way.</p>
+
+<p><a href="challenges.html#halving">Back to question 3</a></p>
+
+<h2 id="texts"><span class="number">20.2</span> Texts</h2>
+
+<h3 id="palindrome"><span class="number">4.</span> The same in both directions</h3>
+
+<pre><code class="edit">def palindrome(text) do
+  small = string_lower(string_replace(text, " ", ""))
+  letters = string_split(small, "")
+  backward = list_reverse(string_split(small, ""))
+  list_equal(letters, backward)
+end
+
+for text in ["Step on no pets", "Was it a cat I saw", "Edit is a language"] do
+  answer = if palindrome(text) do: "yes" else: "no"
+  print_string("#{text}: #{answer}")
+end</code></pre>
+<pre class="output"><samp>Step on no pets: yes
+Was it a cat I saw: yes
+Edit is a language: no</samp></pre>
+
+<p>First take away what doesn't count. Then the question is easy: is the list of letters the same as that list turned around? <code>list_reverse</code> changes the list itself, so there have to be two lists. With only one, <code>list_equal</code> would compare it with itself, and always say yes.</p>
+
+<p>This way makes no lists. It compares the first letter with the last one, and goes inward:</p>
+
+<pre><code class="edit">def palindrome(text) do
+  last = string_length(text) - 1
+  for i in range(string_length(text) / 2) do
+    if string_byte(text, i) != string_byte(text, last - i) do: return false
+  end
+  true
+end
+
+print(palindrome("steponnopets"))
+print(palindrome("steponmypets"))</code></pre>
+<pre class="output"><samp>1
+0</samp></pre>
+
+<p><a href="challenges.html#palindrome">Back to question 4</a></p>
+
+<h3 id="shift-letters"><span class="number">5.</span> A very old secret code</h3>
+
+<pre><code class="edit">def shift_byte(byte, places) do
+  cond do
+    byte &gt;= 97 and byte &lt;= 122 -&gt; (byte - 97 + places + 26) % 26 + 97     # a to z
+    byte &gt;= 65 and byte &lt;= 90 -&gt; (byte - 65 + places + 26) % 26 + 65      # A to Z
+    true -&gt; byte
+  end
+end
+
+def shift(text, places) do
+  secret = ""
+  for i in range(string_length(text)) do
+    byte = shift_byte(string_byte(text, i), places)
+    secret = secret &lt;&gt; &lt;&lt;byte&gt;&gt;
+  end
+  secret
+end
+
+hidden = shift("Meet at the zoo!", 3)
+print_string(hidden)
+print_string(shift(hidden, -3))</code></pre>
+<pre class="output"><samp>Phhw dw wkh crr!
+Meet at the zoo!</samp></pre>
+
+<p>A letter is a number, and <code>byte - 97</code> makes that number start at 0. The remainder of 26 turns 26 into 0 again, so z is followed by a. The <code>+ 26</code> keeps the number above 0 when you go back, because <code>%</code> of a negative number is negative.</p>
+
+<p>Each round makes a new, longer text, and forgets the old one. For a whole book, make the memory once, and write the bytes into it:</p>
+
+<pre><code class="edit">def shift(text, places) do
+  secret = "" &lt;&gt; text                    # a copy of the right length
+  for i in range(string_length(text)) do
+    byte = load_byte(text + i)
+    if byte &gt;= 97 and byte &lt;= 122 do: store_byte(secret + i, (byte - 97 + places + 26) % 26 + 97)
+  end
+  secret
+end
+
+print_string(shift("meet at the zoo", 3))</code></pre>
+<pre class="output"><samp>phhw dw wkh crr</samp></pre>
+
+<p><a href="challenges.html#shift-letters">Back to question 5</a></p>
+
+<h2 id="lists-and-maps"><span class="number">20.3</span> Lists and maps</h2>
+
+<h3 id="no-doubles"><span class="number">6.</span> Each one only once</h3>
+
+<pre><code class="edit">def once_each(list) do
+  seen = %{}
+  for x in list do: map_set(seen, x, true)
+  map_keys(seen)
+end
+
+names = ["Mel", "Ada", "Mel", "Grace", "Ada"]
+print_value(once_each(names))
+print_value(names)</code></pre>
+<pre class="output"><samp>["Mel", "Ada", "Grace"]
+["Mel", "Ada", "Mel", "Grace", "Ada"]</samp></pre>
+
+<p>A key is in a map only once, and a map keeps the order in which its keys came in. So the keys are the answer.</p>
+
+<p>With a list instead, you ask for each item whether it's there already. That's easy to read, but slow for long lists, because <code>list_find</code> looks through all of them every time:</p>
+
+<pre><code class="edit">def once_each(list) do
+  found = []
+  for x in list do
+    if list_find(found, x) &lt; 0 do: list_add(found, x)
+  end
+  found
+end
+
+print_value(once_each([3, 1, 3, 3, 2, 1]))</code></pre>
+<pre class="output"><samp>[3, 1, 2]</samp></pre>
+
+<p><a href="challenges.html#no-doubles">Back to question 6</a></p>
+
+<h3 id="anagrams"><span class="number">7.</span> Words with the same letters</h3>
+
+<pre><code class="edit">def key(word) do: list_join(list_sort(string_split(word, "")), "")
+
+groups = %{}
+for word in ["listen", "stone", "silent", "notes", "apple", "enlist"] do
+  k = key(word)
+  unless map_has(groups, k) do: map_set(groups, k, [])
+  list_add(map_get(groups, k), word)
+end
+
+for _, words in groups do
+  if list_length(words) &gt; 1 do: print_string(list_join(words, ", "))
+end</code></pre>
+<pre class="output"><samp>listen, silent, enlist
+stone, notes</samp></pre>
+
+<p><code>key("listen")</code> and <code>key("silent")</code> are both <code>eilnst</code>. So you don't have to compare each word with all the others. The value in the map is a list, and <code>list_add</code> changes that list where it is, so there's no need for a second <code>map_set</code>.</p>
+
+<p><a href="challenges.html#anagrams">Back to question 7</a></p>
+
+<h3 id="brackets"><span class="number">8.</span> Do the brackets fit?</h3>
+
+<pre><code class="edit">def balanced(text) do
+  closing = %{"(" =&gt; ")", "[" =&gt; "]", "{" =&gt; "}"}
+  open = []
+  for letter in string_split(text, "") do
+    if map_has(closing, letter) do: list_add(open, map_get(closing, letter))
+    if string_contains(")]}", letter) do
+      if list_length(open) == 0 do: return false
+      expected = list_remove(open, list_length(open) - 1)
+      if not string_equal(letter, expected) do: return false
+    end
+  end
+  list_length(open) == 0
+end
+
+for text in ["total(x[0]) * {1 + 2}", "(a[b)c]", "((a)", ""] do
+  answer = if balanced(text) do: "yes" else: "no"
+  print_string("#{text}: #{answer}")
+end</code></pre>
+<pre class="output"><samp>total(x[0]) * {1 + 2}: yes
+(a[b)c]: no
+((a): no
+: yes</samp></pre>
+
+<p>The bracket that was opened last has to be closed first, and that's what a stack does: last in, first out. The trick is to put the bracket on it that you <em>expect</em>, and not the one you saw. Then there's only one thing to compare.</p>
+
+<p>There are three ways to be wrong: a closing one comes when nothing is open, the wrong one comes, or something is still open at the end. The last line is for the third.</p>
+
+<p><a href="challenges.html#brackets">Back to question 8</a></p>
+
+<h2 id="functions-and-funcs"><span class="number">20.4</span> Functions and funcs</h2>
+
+<h3 id="power"><span class="number">9.</span> Fewer multiplications</h3>
+
+<pre><code class="edit">@steps = 0
+def times(a, b) do
+  @steps += 1
+  a * b
+end
+
+def power(_, 0) do: 1
+def power(x, n) when n % 2 == 0 do
+  half = power(x, n / 2)
+  times(half, half)
+end
+def power(x, n) do: times(x, power(x, n - 1))
+
+print(power(3, 20))
+print(@steps)</code></pre>
+<pre class="output"><samp>3486784401
+6</samp></pre>
+
+<p>20 becomes 10, 5, 4, 2, 1 and 0. Each even number costs one multiplication and halves the rest of the work. For n = 1000 it takes 15 instead of 1000. Computers use this for encryption, where n has hundreds of digits.</p>
+
+<p>The clauses stand in the order in which they're tried. <code>n % 2 == 0</code> is also true for 0, so the clause for 0 has to be the first.</p>
+
+<p><a href="challenges.html#power">Back to question 9</a></p>
+
+<h3 id="assembly-line"><span class="number">10.</span> An assembly line</h3>
+
+<pre><code class="edit">def through(x, functions) do
+  for f in functions do: x = f.(x)
+  x
+end
+
+def plus(n) do: func x -&gt; x + n end
+def times(n) do: func x -&gt; x * n end
+
+print(through(5, [plus(1), times(10), func x -&gt; x - 4 end]))
+print(through(5, []))</code></pre>
+<pre class="output"><samp>56
+5</samp></pre>
+
+<p><code>plus(1)</code> isn't an addition. It makes a function that will add 1, and that function keeps its own copy of the 1. <code>x</code> carries the answer from one round to the next, and with an empty list the loop has no rounds at all.</p>
+
+<p>The same with <code>list_reduce</code>, because "the value so far" is what a reduce carries along:</p>
+
+<pre><code class="edit">def through(x, functions) do: list_reduce(functions, x, func so_far, f -&gt; f.(so_far) end)
+
+print(through(5, [func x -&gt; x + 1 end, func x -&gt; x * 10 end]))</code></pre>
+<pre class="output"><samp>60</samp></pre>
+
+<p><a href="challenges.html#assembly-line">Back to question 10</a></p>
+
+<h2 id="files-and-programs"><span class="number">20.5</span> Files and programs</h2>
+
+<h3 id="expenses"><span class="number">11.</span> Where the money went</h3>
+
+<pre><code class="edit">def dollars(cents) do: "#{cents / 100}.#{string_pad_left("#{cents % 100}", 2, "0")}"
+
+sums = %{}
+for line in string_split(string_trim(read_file("expenses.csv")), "\n") do
+  [kind, amount] = string_split(line, ",")
+  map_set(sums, kind, map_get(sums, kind) + string_to_integer(amount))
+end
+
+kinds = map_keys(sums)
+list_sort(kinds, func a, b -&gt; map_get(sums, a) &gt; map_get(sums, b) end)
+for kind in kinds do
+  print_string("#{string_pad(kind, 8)}#{string_pad_left(dollars(map_get(sums, kind)), 8)}")
+end</code></pre>
+<pre class="output"><samp>travel     51.50
+food       36.15
+books      21.00</samp></pre>
+
+<p><code>map_get</code> gives 0 for a kind that isn't there yet, so the first amount needs no special case. The list of keys is sorted by what's behind them in the map: the <code>func</code> may use <code>sums</code>, because it's a variable around it.</p>
+
+<p><code>string_trim</code> is there for the line end at the end of the file. Without it, the last part is an empty text, and <code>[kind, amount]</code> doesn't fit.</p>
+
+<p>Amounts are in cents until the last moment. With decimals, 0.1 and 0.2 <a href="decimals.html">don't add up to 0.3</a>.</p>
+
+<p><a href="challenges.html#expenses">Back to question 11</a></p>
+
+<h3 id="last-lines"><span class="number">12.</span> The end of a file</h3>
+
+<p class="file">last.edit</p>
+<pre><code class="edit">if argument_count() != 2 do
+  print_string("usage: last.edit FILE COUNT")
+  exit(2)
+end
+
+path = argument(0)
+if not file_exists(path) do
+  print_string("last.edit: there's no #{path}")
+  exit(1)
+end
+
+lines = string_split(string_trim(read_file(path)), "\n")
+count = minimum(string_to_integer(argument(1)), list_length(lines))
+for line in list_slice(lines, list_length(lines) - count, count) do: print_string(line)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang last.edit story.txt 2</code>
+<samp>One night a light went on in the mill,
+and the wheel began to turn.</samp>
+<b>$ </b><code class="sh">edit_lang last.edit; echo "exit code: $?"</code>
+<samp>usage: last.edit FILE COUNT
+exit code: 2</samp>
+<b>$ </b><code class="sh">edit_lang last.edit nothing.txt 2; echo "exit code: $?"</code>
+<samp>last.edit: there's no nothing.txt
+exit code: 1</samp></pre>
+
+<p><code>minimum</code> answers the question about 100 lines: more than there are isn't possible, so it shows them all. Without it, the start would be below 0.</p>
+
+<p>This reads the whole file. For a very big one, <code>seek</code> to a place near the end first, and read only from there.</p>
+
+<p><a href="challenges.html#last-lines">Back to question 12</a></p>
+
+<h3 id="json-report"><span class="number">13.</span> From JSON to JSON</h3>
+
+<pre><code class="edit">answer = """
+  {"team": "mill", "people": [
+    {"name": "Ada", "age": 36}, {"name": "Mel", "age": 41}, {"name": "Grace", "age": 50}]}
+  """
+
+team = json_to_value(answer)
+people = map_get(team, "people")
+
+sum = list_reduce(people, 0, func sum, p -&gt; sum + map_get(p, "age") end)
+average = float_round(integer_to_float(sum) /. integer_to_float(list_length(people)), 1)
+print_string("the average age is #{float_to_string(average)}")
+
+older = list_filter(people, func p -&gt; integer_to_float(map_get(p, "age")) &gt;. average end)
+names = list_map(older, func p -&gt; map_get(p, "name") end)
+print_string(value_to_json(%{"team" =&gt; map_get(team, "team"), "average" =&gt; average, "older" =&gt; names}))</code></pre>
+<pre class="output"><samp>the average age is 42.3
+{"team":"mill","average":42.3,"older":["Grace"]}</samp></pre>
+
+<p>An object is a map and an array is a list, so the rest is ordinary work with maps and lists: a reduce for the sum, a filter for the older ones, and a map for their names.</p>
+
+<p>Watch the two kinds of numbers. <code>127 / 3</code> would be 42, without the rest. And <code>41 &gt; average</code> would compare a whole number with the bits of a decimal, which gives an answer, but a senseless one.</p>
+
+<p><a href="challenges.html#json-report">Back to question 13</a></p>
+
+<h2 id="errors"><span class="number">20.6</span> Errors</h2>
+
+<h3 id="calculator"><span class="number">14.</span> A calculator that doesn't give up</h3>
+
+<pre><code class="edit">def number(text) do
+  n = string_to_integer(text)
+  if not string_equal("#{n}", text) do: raise("\"#{text}\" isn't a number")
+  n
+end
+
+def calculate(line) do
+  case string_split(line, " ") do
+    [a, "+", b] -&gt; number(a) + number(b)
+    [a, "-", b] -&gt; number(a) - number(b)
+    [a, "*", b] -&gt; number(a) * number(b)
+    [a, "/", b] -&gt;
+      if number(b) == 0 do: raise("can't divide by zero")
+      number(a) / number(b)
+    [_, sign, _] -&gt; raise("I don't know #{sign}")
+    _ -&gt; raise("write it like 12 + 30, with spaces")
+  end
+end
+
+for line in ["12 + 30", "6 * 7", "7 / 0", "2 * two", "5 ? 5"] do
+  try do
+    print_string("#{line} = #{calculate(line)}")
+  rescue problem
+    print_string("#{line}: #{problem}")
+  end
+end</code></pre>
+<pre class="output"><samp>12 + 30 = 42
+6 * 7 = 42
+7 / 0: can't divide by zero
+2 * two: "two" isn't a number
+5 ? 5: I don't know ?</samp></pre>
+
+<p><code>case</code> does most of the work: a text in the pattern has to be there, and a name takes what's in its place. <code>number</code> raises an error that knows what's wrong, two calls deep, and it goes straight to the <code>rescue</code>. The functions in between don't have to pass it on.</p>
+
+<p>The <code>try</code> is inside the loop. Around the loop, the first error would end all of it.</p>
+
+<p><a href="challenges.html#calculator">Back to question 14</a></p>
+
+<h3 id="retry"><span class="number">15.</span> Try again</h3>
+
+<pre><code class="edit">def retry(times, f) do
+  for i in range(1, times) do
+    try do
+      return f.()
+    rescue
+      sleep(10 * i)               # wait a little longer each time
+    end
+  end
+  f.()                            # the last try: nobody catches this one
+end
+
+@calls = 0
+def shaky() do
+  @calls += 1
+  if @calls &lt; 3 do: raise("no answer at call #{@calls}")
+  "hello"
+end
+
+print_string(retry(5, func -&gt; shaky() end))
+@calls = 0
+try do
+  print_string(retry(2, func -&gt; shaky() end))
+rescue problem
+  print_string("gave up: #{problem}")
+end</code></pre>
+<pre class="output"><samp>hello
+gave up: no answer at call 2</samp></pre>
+
+<p><code>return</code> inside the <code>try</code> leaves the loop and the function as soon as a call works. The last call stands outside the <code>try</code>, so its error goes on to the caller by itself, with its own text.</p>
+
+<p><code>func -&gt; shaky() end</code> is a function without parameters that hasn't run yet. With <code>shaky()</code> you'd give <code>retry</code> the answer, or the error, and not the work.</p>
+
+<p><a href="challenges.html#retry">Back to question 15</a></p>
+
+<h2 id="binaries"><span class="number">20.7</span> Binaries</h2>
+
+<h3 id="png-size"><span class="number">16.</span> How big is the picture?</h3>
+
+<pre><code class="edit">def png_size(&lt;&lt;0x89, "PNG", 13, 10, 26, 10, _::32, "IHDR", width::32, height::32, _::binary&gt;&gt;) do
+  [width, height]
+end
+def png_size(_) do: raise("this isn't a PNG picture")
+
+start = hex_to_bytes("89504e470d0a1a0a 0000000d 49484452 00000280 000001e0 08 02 00 00 00")
+print_value(png_size(start))
+try do
+  png_size("GIF89a")
+rescue problem
+  print_string(problem)
+end</code></pre>
+<pre class="output"><samp>[640, 480]
+this isn't a PNG picture</samp></pre>
+
+<p>The pattern is the description of the format, written down. What has to be there (<code>"IHDR"</code>) and what you want to know (<code>width</code>) stand in the same line. The highest byte goes first unless you say otherwise, and that's what PNG does.</p>
+
+<p>For a picture of yours it's <code>print_value(png_size(read_file("photo.png")))</code>.</p>
+
+<p>With <code>load_32</code> you count the places yourself, and turn the bytes around:</p>
+
+<pre><code class="edit">start = hex_to_bytes("89504e470d0a1a0a 0000000d 49484452 00000280 000001e0")
+print(byte_swap_32(load_32(start + 16)))
+print(byte_swap_32(load_32(start + 20)))</code></pre>
+<pre class="output"><samp>640
+480</samp></pre>
+
+<p><a href="challenges.html#png-size">Back to question 16</a></p>
+
+<h3 id="make-picture"><span class="number">17.</span> Make a picture</h3>
+
+<pre><code class="edit">red = &lt;&lt;0, 0, 255&gt;&gt;
+green = &lt;&lt;0, 255, 0&gt;&gt;
+blue = &lt;&lt;255, 0, 0&gt;&gt;
+white = &lt;&lt;255, 255, 255&gt;&gt;
+
+# the lowest row comes first, and each row is filled up from 6 to 8 bytes
+dots = red &lt;&gt; white &lt;&gt; &lt;&lt;0::16&gt;&gt; &lt;&gt; blue &lt;&gt; green &lt;&gt; &lt;&lt;0::16&gt;&gt;
+
+header = &lt;&lt;"BM", (54 + string_length(dots))::32-little, 0::32, 54::32-little,
+  40::32-little, 2::32-little, 2::32-little, 1::16-little, 24::16-little, 0::64, 0::64, 0::64&gt;&gt;
+
+write_file("flag.bmp", header &lt;&gt; dots)
+
+print_string(file_type("flag.bmp"))
+print(file_size("flag.bmp"))
+made = read_file("flag.bmp")
+hex_dump(made + 54, 16)</code></pre>
+<pre class="output"><samp>bmp
+70
+00000000: 0000 ffff ffff 0000 ff00 0000 ff00 0000  ................</samp></pre>
+
+<p><code>&lt;&gt;</code> joins binaries as it joins texts, so each row reads like the picture. For a bigger one, write a function that gives the color of the dot at x and y, and call it in two loops:</p>
+
+<pre><code class="edit">def color(x, y) do
+  if (x / 25 + y / 25) % 2 == 0 do: &lt;&lt;0x30, 0x60, 0xf0&gt;&gt; else: &lt;&lt;x, y, 0x40&gt;&gt;
+end
+
+size = 200                                   # 200 * 3 bytes can be divided by 4, so no row needs filling
+dots = allocate(size * size * 3)
+for y in range(size) do
+  for x in range(size) do
+    dot = color(x, y)
+    for i in range(3) do: store_byte(dots + (y * size + x) * 3 + i, string_byte(dot, i))
+    free(dot)
+  end
+end
+
+bytes = size * size * 3
+header = &lt;&lt;"BM", (54 + bytes)::32-little, 0::32, 54::32-little,
+  40::32-little, size::32-little, size::32-little, 1::16-little, 24::16-little, 0::64, 0::64, 0::64&gt;&gt;
+write_file("pattern.bmp", header &lt;&gt; bytes_at(dots, bytes))
+print(file_size("pattern.bmp"))</code></pre>
+<pre class="output"><samp>120054</samp></pre>
+
+<p>It writes into memory of the right size, because joining 40,000 dots with <code>&lt;&gt;</code> would copy the picture 40,000 times.</p>
+
+<p><a href="challenges.html#make-picture">Back to question 17</a></p>
+
+<h3 id="run-length"><span class="number">18.</span> Packing</h3>
+
+<pre><code class="edit">def pack(data) do
+  packed = &lt;&lt;&gt;&gt;
+  i = 0
+  while i &lt; string_length(data) do
+    byte = string_byte(data, i)
+    count = 1
+    while count &lt; 255 and string_byte(data, i + count) == byte do: count += 1
+    packed = packed &lt;&gt; &lt;&lt;count, byte&gt;&gt;
+    i += count
+  end
+  packed
+end
+
+def unpack(&lt;&lt;&gt;&gt;) do: &lt;&lt;&gt;&gt;
+def unpack(&lt;&lt;count, byte, rest::binary&gt;&gt;) do
+  string_repeat(&lt;&lt;byte&gt;&gt;, count) &lt;&gt; unpack(rest)
+end
+
+data = string_repeat("a", 300) &lt;&gt; "bbb" &lt;&gt; "c"
+small = pack(data)
+print_value(small)
+print(string_length(small))
+print(string_equal(unpack(small), data))</code></pre>
+<pre class="output"><samp>&lt;&lt;255, 97, 45, 97, 3, 98, 1, 99&gt;&gt;
+8
+1</samp></pre>
+
+<p>The count has to fit in one byte, so 300 times a becomes 255 and 45. <code>string_byte</code> gives -1 behind the end, which is never equal to a byte, so the inner loop stops there by itself.</p>
+
+<p>304 bytes became 8. For an ordinary text it goes the other way: letters rarely repeat, and then each one costs two bytes. Every kind of packing makes some data smaller, and other data bigger.</p>
+
+<p><a href="challenges.html#run-length">Back to question 18</a></p>
+
+<h2 id="memory-by-hand"><span class="number">20.8</span> Memory by hand</h2>
+
+<h3 id="turn-around"><span class="number">19.</span> Turn a text around, in place</h3>
+
+<pre><code class="edit">def turn(text) do
+  first = 0
+  last = string_length(text) - 1
+  while first &lt; last do
+    kept = load_byte(text + first)
+    store_byte(text + first, load_byte(text + last))
+    store_byte(text + last, kept)
+    first += 1
+    last -= 1
+  end
+  text
+end
+
+word = "" &lt;&gt; "machine"
+turn(word)
+print_string(word)</code></pre>
+<pre class="output"><samp>enihcam</samp></pre>
+
+<p>Two places move toward each other, and stop when they meet. The letter in the middle stays where it is, because there <code>first &lt; last</code> isn't true anymore. The 0 at the end of the text isn't part of its length, so it stays at the end.</p>
+
+<p>It takes no new memory, however long the text is. But whoever else has the address of this text sees it turned around too. That's why the program gives it a copy: without <code>"" &lt;&gt;</code>, it would change the text that's part of the program itself.</p>
+
+<p><a href="challenges.html#turn-around">Back to question 19</a></p>
+
+<h3 id="ring"><span class="number">20.</span> The last few numbers</h3>
+
+<pre><code class="edit"># word 0: the size, word 1: how many were put in, then the numbers
+def ring(size) do
+  r = allocate(16 + size * 8)
+  store_word(r, size)
+  r
+end
+
+def put(r, x) do
+  size = load_word(r)
+  count = load_word(r + 8)
+  store_word(r + 16 + count % size * 8, x)
+  store_word(r + 8, count + 1)
+end
+
+def values(r) do
+  size = load_word(r)
+  count = load_word(r + 8)
+  list = []
+  for n in range(maximum(0, count - size), count) do
+    list_add(list, load_word(r + 16 + n % size * 8))
+  end
+  list
+end
+
+r = ring(3)
+put(r, 10)
+put(r, 20)
+print_value(values(r))
+for x in [30, 40, 50] do: put(r, x)
+print_value(values(r))
+free(r)</code></pre>
+<pre class="output"><samp>[10, 20]
+[30, 40, 50]</samp></pre>
+
+<p><code>n % size</code> goes 0, 1, 2, 0, 1, 2, and that's what bends the row of numbers into a ring. The count only ever goes up. The oldest number that's still there is number <code>count - size</code>, or number 0 as long as the ring isn't full.</p>
+
+<p><code>allocate</code> fills its memory with 0, so the count starts at 0 without a <code>store_word</code>. The Linux kernel keeps its messages (<code>dmesg</code>) in a ring like this, and sound cards and serial ports use them too.</p>
+
+<p><a href="challenges.html#ring">Back to question 20</a></p>
+
+<h3 id="adler"><span class="number">21.</span> A checksum by hand</h3>
+
+<pre><code class="edit">def adler(data, length) do
+  a = 1
+  b = 0
+  for i in range(length) do
+    a = (a + load_byte(data + i)) % 65521
+    b = (b + a) % 65521
+  end
+  (b &lt;&lt; 16) | a
+end
+
+print_hex(adler("hello", 5))
+print_hex(adler("hellp", 5))</code></pre>
+<pre class="output"><samp>0x62c0215
+0x62d0216</samp></pre>
+
+<p>The last letter went up by one, so <code>a</code> did too, and <code>b</code> gets the last <code>a</code> once more. If the first letter goes up by one, <code>b</code> goes up by 5, because <code>a</code> was added 5 times since then. So this sum notices when two letters trade places. A plain sum of the bytes doesn't.</p>
+
+<p><code>b &lt;&lt; 16</code> moves b into the upper half, and <code>|</code> puts a into the lower one. The C library for zip files, zlib, has the same function. If your computer has it, you can check yours:</p>
+
+<pre><code class="edit">z = library_open("libz.so.1")
+adler32 = library_function(z, "unsigned long adler32(unsigned long adler, const char *data, unsigned int length)")
+print_hex(adler32.(1, "hello", 5))</code></pre>
+<pre class="output"><samp>0x62c0215</samp></pre>
+
+<p><a href="challenges.html#adler">Back to question 21</a></p>
+
+<h2 id="code-that-rewrites-itself"><span class="number">20.9</span> Code that rewrites itself</h2>
+
+<h3 id="count-calls"><span class="number">22.</span> A function that counts its calls</h3>
+
+<pre><code class="edit">def count() do: 0
+
+def next_count() do
+  n = count() + 1
+  alter count() do bake(n) end
+  n
+end
+
+print(next_count())
+print(next_count())
+print(next_count())
+write_string(source(:count))</code></pre>
+<pre class="output"><samp>1
+2
+3
+def count() do
+  3
+end</samp></pre>
+
+<p><code>count</code> is a function that gives a number, and <code>next_count</code> writes a new one with a higher number. Without <code>bake</code>, the new <code>count</code> would look for a variable <code>n</code> of its own, and there is none.</p>
+
+<p>It works with one function too. The new version contains a whole new <code>next_count</code> as a text:</p>
+
+<pre><code class="edit">def next_count() do
+  n = 1
+  rewrite(string_replace(source(:next_count), "n = #{n}", "n = #{n + 1}"))
+  n
+end
+
+print(next_count())
+print(next_count())
+print(next_count())</code></pre>
+<pre class="output"><samp>1
+2
+3</samp></pre>
+
+<p>Here the function reads its own source, and changes one number in it. But look closely at why it works: the call that's running goes on in the old code, so it still gives the old <code>n</code>.</p>
+
+<p><a href="challenges.html#count-calls">Back to question 22</a></p>
+
+<h3 id="remember"><span class="number">23.</span> A function that learns its answers</h3>
+
+<pre><code class="edit">def fib(0) do: 0
+def fib(1) do: 1
+def fib(n) do
+  answer = fib(n - 1) + fib(n - 2)
+  rewrite("def fib(#{n}) do: #{answer}\n" &lt;&gt; source(:fib))
+  answer
+end
+
+print(fib(80))
+print(versions(:fib))</code></pre>
+<pre class="output"><samp>23416728348467685
+80</samp></pre>
+
+<p><code>fib(80)</code> first asks for <code>fib(79)</code>, and so on down to <code>fib(2)</code>. That one adds the first clause. When <code>fib(3)</code> then asks for <code>fib(1)</code>, and <code>fib(4)</code> for <code>fib(2)</code>, the answers are there already. So there are 79 additions instead of many quadrillions, and with the first version that makes 80.</p>
+
+<p>The calls that wait for an answer finish in the code they started with. New calls find the new code. That's why a function can replace itself in the middle of its work.</p>
+
+<p>A program that needs this for a million answers uses a map: <code>rewrite</code> compiles all the clauses each time, and a function looks through its clauses one by one. For a few answers that are asked for again and again, code is hard to beat.</p>
+
+<p><a href="challenges.html#remember">Back to question 23</a></p>
+
+<h3 id="unroll"><span class="number">24.</span> Code without a loop</h3>
+
+<pre><code class="edit">def power(x) do: x
+
+def make_power(n) do
+  steps = list_join(list_map(range(n), func _ -&gt; "x" end), " * ")
+  rewrite("def power(x) do: #{steps}")
+end
+
+make_power(5)
+print(power(3))
+make_power(2)
+print(power(3))
+write_string(source(:power))</code></pre>
+<pre class="output"><samp>243
+9
+def power(x) do
+  (x * x)
+end</samp></pre>
+
+<p><code>list_map</code> turns the numbers 0 to 4 into five times <code>x</code>, and <code>list_join</code> puts the stars between them. The rest is text, and <code>rewrite</code> makes machine code of it.</p>
+
+<p>The new function doesn't count and doesn't jump. It only multiplies. That's worth it when you learn <code>n</code> once, and then call <code>power</code> a million times. <code>rewrite</code> itself takes much longer than a few rounds of a loop.</p>
+
+<p><a href="challenges.html#unroll">Back to question 24</a></p>
+
+<h2 id="machine-code"><span class="number">20.10</span> Machine code</h2>
+
+<h3 id="less-or-equal"><span class="number">25.</span> One byte</h3>
+
+<p>The bytes here are for x86-64.</p>
+
+<pre><code class="edit">def under(x) do: x &lt; 10
+
+print(under(10))
+
+code = bytes_at(code_address(:under), code_length(:under))
+place = string_find(code, &lt;&lt;0x0f, 0x9c, 0xc0&gt;&gt;)       # setl al
+if place &lt; 0 do: raise("no setl in here: is this an x86-64 computer?")
+patch_hex(:under, place + 1, 0x9e)                    # setle al
+print(under(10))
+
+revert(:under)
+print(under(10))</code></pre>
+<pre class="output"><samp>0
+1
+0</samp></pre>
+
+<p>The processor compares first (<code>cmp rax, rcx</code>), and then <code>setl</code> writes a 1 if the first number was lower. <code>setle</code> does it for "lower or equal". The two differ in one byte: <code>9c</code> and <code>9e</code>.</p>
+
+<p>You can find that out without a book. Let edit compile both, and compare:</p>
+
+<pre><code class="edit">def under(x) do: x &lt; 10
+def up_to(x) do: x &lt;= 10
+
+a = bytes_at(code_address(:under), code_length(:under))
+b = bytes_at(code_address(:up_to), code_length(:up_to))
+for place in compare_bytes(a, b) do
+  offset = map_get(place, "offset")
+  print_string("#{hex_to_string(string_byte(a, offset))} and #{hex_to_string(string_byte(b, offset))}")
+end</code></pre>
+<pre class="output"><samp>0x9c and 0x9e</samp></pre>
+
+<p>On ARM64 this second program works too, and shows you the bytes to use there. The instruction is called <code>cset</code>, and the condition is a few bits in the middle of it.</p>
+
+<p><a href="challenges.html#less-or-equal">Back to question 25</a></p>
+
+<h3 id="loops"><span class="number">26.</span> Loops in someone else's code</h3>
+
+<pre><code class="edit">code = hex_to_bytes("a2 05 a0 00 88 d0 fd ca d0 f8 a9 01 f0 02 a9 02 60")
+
+loops = 0
+for step in instructions(code, "6502", 0x8000) do
+  from = map_get(step, "address")
+  to = map_get(step, "target")
+  kind = map_get(step, "flow")
+  jumps = string_equal(kind, "branch") or string_equal(kind, "jump")
+  if jumps and to &lt;= from do
+    print_string("a loop from #{hex_to_string(to)} to #{hex_to_string(from)}")
+    loops += 1
+  end
+end
+print_string("#{loops} loops")</code></pre>
+<pre class="output"><samp>a loop from 0x8004 to 0x8005
+a loop from 0x8002 to 0x8008
+2 loops</samp></pre>
+
+<p>The loop from 0x8004 lies inside the one from 0x8002: count down y, and do all of that again for each x. The third jump in the code, <code>beq</code> at 0x800c, goes forward. That's an <code>if</code>, not a loop.</p>
+
+<p>Look only at branches and jumps. A <code>call</code> that goes back is no loop: it calls a function that lies further up. Here <code>disassemble</code> shows what the program sees:</p>
+
+<pre><code class="edit">disassemble(hex_to_bytes("a2 05 a0 00 88 d0 fd ca d0 f8 a9 01 f0 02 a9 02 60"), "6502", 0x8000)</code></pre>
+<pre class="output"><samp>0x8000: a2 05        ldx #0x05
+0x8002: a0 00        ldy #0x00
+0x8004: 88           dey
+0x8005: d0 fd        bne 0x8004
+0x8007: ca           dex
+0x8008: d0 f8        bne 0x8002
+0x800a: a9 01        lda #0x01
+0x800c: f0 02        beq 0x8010
+0x800e: a9 02        lda #0x02
+0x8010: 60           rts</samp></pre>
+
+<p>The same few lines work for the other nine processors. Only the name <code>"6502"</code> changes.</p>
+
+<p><a href="challenges.html#loops">Back to question 26</a></p>
+
+<h2 id="forensics"><span class="number">20.11</span> Forensics</h2>
+
+<h3 id="what-changed"><span class="number">27.</span> What changed in this folder?</h3>
+
+<pre><code class="edit">def fingerprints(folder) do
+  found = %{}
+  for name in list_folder(folder) do
+    path = "#{folder}/#{name}"
+    if string_equal(map_get(file_info(path), "kind"), "file") do: map_set(found, name, hash_file(path, "sha256"))
+  end
+  found
+end
+
+def differences(before, after) do
+  lines = []
+  for name, old in before do
+    if not map_has(after, name) do
+      list_add(lines, "gone: #{name}")
+    else
+      if not string_equal(old, map_get(after, name)) do: list_add(lines, "changed: #{name}")
+    end
+  end
+  for name in map_keys(after) do
+    if not map_has(before, name) do: list_add(lines, "new: #{name}")
+  end
+  lines
+end
+
+make_folder("desk")
+write_file("desk/a.txt", "one")
+write_file("desk/b.txt", "two")
+write_file("desk/c.txt", "three")
+before = fingerprints("desk")
+
+write_file("desk/b.txt", "TWO")
+delete_file("desk/c.txt")
+write_file("desk/d.txt", "four")
+for line in differences(before, fingerprints("desk")) do: print_string(line)</code></pre>
+<pre class="output"><samp>changed: b.txt
+gone: c.txt
+new: d.txt</samp></pre>
+
+<p>You need both directions: going through <code>before</code> finds what's gone or changed, and only <code>after</code> knows what's new. The size and the time of <code>b.txt</code> would tell you less. The new text is as long as the old one, and a time can be set to anything. The hash can't be talked into lying.</p>
+
+<p>A file that was renamed shows up as gone and new. Look for a new file with the hash of one that's gone, and you've found it.</p>
+
+<p><a href="challenges.html#what-changed">Back to question 27</a></p>
+
+<h3 id="find-key"><span class="number">28.</span> The key that gives itself away</h3>
+
+<pre><code class="edit">hidden = hex_to_bytes("051118511e5f430e0b0c00441e4b09590c081c4d084a1f4419101c")
+
+key = string_slice(xor_bytes(hidden, "http"), 0, 4)
+print_string("the key is #{key}")
+print_string(xor_bytes(hidden, key))</code></pre>
+<pre class="output"><samp>the key is mel!
+https://files.example/setup</samp></pre>
+
+<p>Exclusive or undoes itself. The hidden bytes are <code>text ^ key</code>, so <code>hidden ^ text</code> is the key, and you know 4 letters of the text: addresses on the web start with <code>http</code>. As the key is 4 letters long too, that's all of it.</p>
+
+<p>This is why nobody should call it encryption. A key that's used again and again gives itself away as soon as someone guesses a few letters. If you didn't know how long the key is, you'd try lengths, and look for one that gives readable text everywhere.</p>
+
+<p><a href="challenges.html#find-key">Back to question 28</a></p>
+
+<h2 id="programs-that-run-by-themselves"><span class="number">20.12</span> Programs that run by themselves</h2>
+
+<h3 id="one-file"><span class="number">29.</span> A program with its package inside</h3>
+
+<pre class="session"><b>$ </b><code class="sh">mkdir -p packages/titles</code></pre>
+
+<p class="file">packages/titles/titles.edit</p>
+<pre><code class="edit"># titles: capital letters for headings.
+#   Titles.big("the old mill")     "The Old Mill", as new text
+
+defmodule Titles do
+  def big_word(word) do
+    if string_length(word) == 0 do: return word
+    string_upper(string_slice(word, 0, 1)) &lt;&gt; string_slice(word, 1, string_length(word) - 1)
+  end
+
+  def big(text) do: list_join(list_map(string_split(text, " "), func word -&gt; big_word(word) end), " ")
+end</code></pre>
+
+<p class="file">title.edit</p>
+<pre><code class="edit">import titles
+
+while line = read_line() do
+  print_string(Titles.big(line))
+end</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build title.edit</code>
+<samp>made title from title.edit and packages/titles/titles.edit (run it with ./title)</samp>
+<b>$ </b><code class="sh">rm -r packages title.edit</code>
+<b>$ </b><code class="sh">printf 'the old mill\na walk by the sea\n' | ./title</code>
+<samp>The Old Mill
+A Walk By The Sea</samp></pre>
+
+<p><code>--build</code> follows the <code>import</code>, compiles the package too, and puts its machine code into the same file. It says so in its answer. Whoever gets <code>title</code> doesn't need edit or the package.</p>
+
+<p><code>string_split</code> gives an empty text for two spaces in a row, and <code>string_slice(word, 1, -1)</code> would make no sense there. So <code>big_word</code> gives an empty word back as it is.</p>
+
+<p><a href="challenges.html#one-file">Back to question 29</a></p>
+
+<h3 id="both-processors"><span class="number">30.</span> One program for two processors</h3>
+
+<p class="file">kind.edit</p>
+<pre><code class="edit">for i in range(argument_count()) do
+  path = argument(i)
+  kind = try do: map_get(elf_info(path), "processor") rescue: "not a program"
+  print_string("#{path}: #{kind}")
+end</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build kind.edit --target=x86-64 -o kind_pc</code>
+<samp>made kind_pc from kind.edit (run it with ./kind_pc)</samp>
+<b>$ </b><code class="sh">edit_lang --build kind.edit --target=ARM64 -o kind_arm</code>
+<samp>made kind_arm for ARM64 from kind.edit (it runs on Linux on ARM64)</samp>
+<b>$ </b><code class="sh">./kind_pc kind_pc kind_arm story.txt</code>
+<samp>kind_pc: x86-64
+kind_arm: arm64
+story.txt: not a program</samp></pre>
+
+<p>A program for Linux says at its start which processor it's for, and <code>elf_info</code> reads that. So <code>kind_pc</code> can look at a program that it could never run. For a file that isn't a program, <code>elf_info</code> raises an error, and the <code>try</code> makes an answer of it.</p>
+
+<p>Copy <code>kind_arm</code> to a Raspberry Pi with a 64-bit system, and it gives the same three lines there: reading a file doesn't depend on the processor that reads it.</p>
+
+<p><a href="challenges.html#both-processors">Back to question 30</a></p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="challenges.html"><span>Previous</span> Challenges</a>
+      <a rel="next" href="what_now.html"><span>Next</span> What now?</a>
+    </nav>
+  </main>
+</body>
+</html>

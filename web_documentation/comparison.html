@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html" aria-current="page">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -65,6 +67,10 @@
 <tr><td><code>{"a": 1}</code></td><td><code>%{"a" =&gt; 1}</code></td><td><code>%{"a" =&gt; 1}</code></td></tr>
 <tr><td><code>"a,b".split(",")</code></td><td><code>String.split("a,b", ",")</code></td><td><code>string_split("a,b", ",")</code></td></tr>
 <tr><td><code>int("42")</code></td><td><code>String.to_integer("42")</code></td><td><code>string_to_integer("42")</code></td></tr>
+<tr><td><code>sorted(x)[:3]</code></td><td><code>x |&gt; Enum.sort() |&gt; Enum.take(3)</code></td><td><code>list_slice(list_sort(list_concat(x, [])), 0, 3)</code></td></tr>
+<tr><td><code>open("a").read()</code></td><td><code>File.read!("a")</code></td><td><code>read_file("a")</code></td></tr>
+<tr><td><code>json.loads(text)</code></td><td><code>JSON.decode!(text)</code></td><td><code>json_to_value(text)</code></td></tr>
+<tr><td><code>requests.get(url).text</code></td><td><code>Req.get!(url).body</code></td><td><code>map_get(http_get(url), "body")</code></td></tr>
 </tbody></table></div>
 
 <h2 id="functions-and-blocks"><span class="number">18.2</span> Functions and blocks</h2>
@@ -86,11 +92,50 @@
 <tr><td><code>import shapes</code></td><td><code>Code.require_file("shapes.exs")</code></td><td><code>import shapes</code></td></tr>
 <tr><td><code>runpy.run_path("shapes.py")</code></td><td><code>Code.eval_file("shapes.exs")</code></td><td><code>load_file("shapes.edit")</code></td></tr>
 <tr><td><code>sys.path</code>, <code>PYTHONPATH</code></td><td><code>-pa</code>, <code>ERL_LIBS</code></td><td><code>packages/</code>, <code>EDIT_PATH</code></td></tr>
+<tr><td><code>sys.argv[1]</code></td><td><code>hd(System.argv())</code></td><td><code>argument(0)</code></td></tr>
+<tr><td><code>sys.exit(1)</code></td><td><code>System.halt(1)</code></td><td><code>exit(1)</code></td></tr>
+<tr><td><code>struct.unpack("&gt;H", data)</code></td><td><code>&lt;&lt;n::16&gt;&gt; = data</code></td><td><code>&lt;&lt;n::16&gt;&gt; = data</code></td></tr>
 <tr><td><code>hashlib.sha256(data).hexdigest()</code></td><td><code>:crypto.hash(:sha256, data)</code></td><td><code>hash(data, "sha256")</code></td></tr>
 <tr><td><code>if __name__ == "__main__": main()</code></td><td>(run a <code>.exs</code> file)</td><td><code>if __loaded__ do: main()</code></td></tr>
 </tbody></table></div>
 
-<h2 id="close-to-the-machine"><span class="number">18.3</span> Close to the machine</h2>
+<h2 id="the-same-program-three-times"><span class="number">18.3</span> The same program three times</h2>
+
+<p>How often is each word in a text, the most common ones first? In Python:</p>
+
+<pre><code class="other">from collections import Counter
+
+text = "the cat and the dog and the bird"
+for word, count in Counter(text.split()).most_common(2):
+    print(f"{word}: {count}")</code></pre>
+
+<p>In Elixir:</p>
+
+<pre><code class="other">text = "the cat and the dog and the bird"
+
+text
+|&gt; String.split()
+|&gt; Enum.frequencies()
+|&gt; Enum.sort_by(fn {_, count} -&gt; count end, :desc)
+|&gt; Enum.take(2)
+|&gt; Enum.each(fn {word, count} -&gt; IO.puts("#{word}: #{count}") end)</code></pre>
+
+<p>In edit:</p>
+
+<pre><code class="edit">text = "the cat and the dog and the bird"
+
+counts = %{}
+for word in string_split(text, " ") do: map_set(counts, word, map_get(counts, word) + 1)
+
+pairs = list_map(map_keys(counts), func word -&gt; [word, map_get(counts, word)] end)
+list_sort(pairs, func a, b -&gt; list_get(a, 1) &gt; list_get(b, 1) end)
+for pair in list_slice(pairs, 0, 2) do: print_string("#{list_get(pair, 0)}: #{list_get(pair, 1)}")</code></pre>
+<pre class="output"><samp>the: 3
+and: 2</samp></pre>
+
+<p>Python has the counting ready-made, and Elixir makes a new value in every step. Edit changes one map in place, and says each step itself.</p>
+
+<h2 id="close-to-the-machine"><span class="number">18.4</span> Close to the machine</h2>
 
 <div class="wide"><table>
 <thead><tr><th>C</th><th>edit</th></tr></thead>
@@ -106,9 +151,16 @@
 <tr><td><code>dlopen</code>, <code>dlsym</code></td><td><code>library_open</code>, <code>library_function</code></td></tr>
 <tr><td><code>strcmp(a, b) == 0</code></td><td><code>string_equal(a, b)</code></td></tr>
 <tr><td><code>printf("%d\n", x)</code></td><td><code>print(x)</code></td></tr>
+<tr><td><code>(int8_t)x</code>, <code>(int16_t)x</code>, <code>(int32_t)x</code></td><td><code>signed_8(x)</code>, <code>signed_16(x)</code>, <code>signed_32(x)</code></td></tr>
+<tr><td><code>mmap(...)</code></td><td><code>map_file(path, offset, length)</code></td></tr>
+<tr><td><code>memcmp</code>, to see where two differ</td><td><code>compare_bytes(a, b)</code></td></tr>
+<tr><td><code>gcc tool.c -o tool</code></td><td><code>edit_lang --build tool.edit</code></td></tr>
+<tr><td><code>aarch64-linux-gnu-gcc tool.c -o tool</code></td><td><code>edit_lang --build tool.edit --target=ARM64</code></td></tr>
+<tr><td><code>objdump -d tool</code>, <code>readelf -a tool</code></td><td><code>:elf tool NAME</code>, <code>:elf tool</code></td></tr>
+<tr><td><code>strings tool</code></td><td><code>find_texts(read_file("tool"))</code></td></tr>
 </tbody></table></div>
 
-<h2 id="traps-for-each"><span class="number">18.4</span> Traps for each</h2>
+<h2 id="traps-for-each"><span class="number">18.5</span> Traps for each</h2>
 
 <h3>If you come from Python</h3>
 
@@ -146,7 +198,7 @@
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="decimals.html"><span>Previous</span> Decimals: what to expect</a>
-      <a rel="next" href="what_now.html"><span>Next</span> What now?</a>
+      <a rel="next" href="challenges.html"><span>Next</span> Challenges</a>
     </nav>
   </main>
 </body>

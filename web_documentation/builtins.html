@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -39,7 +41,7 @@
   <main id="main">
 <h1><span class="number">14.</span> A brief tour of the builtins</h1>
 
-<p>These functions are built in. They're always there, and you don't import them. <code>:functions</code> at the prompt lists all of them, and <code>:help NAME</code> explains one with an example. For everything else there are <a href="packages.html">packages</a>.</p>
+<p>These functions are built in. They're always there, and you don't import them. This chapter shows some that you need often, and <a href="builtins.html#all-of-the-functions">its last section</a> lists all of them. At the prompt, <code>:help NAME</code> explains one with an example. For everything else there are <a href="packages.html">packages</a>.</p>
 
 <h2 id="the-computer-and-its-files"><span class="number">14.1</span> The computer and its files</h2>
 
@@ -60,6 +62,35 @@ b.txt: 8 bytes
 0</samp></pre>
 
 <p class="like"><strong>Python, Elixir</strong>Python's <code>os</code> and <code>os.path</code>, and Elixir's <code>File</code> and <code>System</code>. <code>environment("HOME")</code> is <code>os.environ.get("HOME")</code>.</p>
+
+<p>Together with a list and a sort, that answers a real question: what takes the most room in this folder?</p>
+
+<pre><code class="edit">def add_files(folder, found) do
+  for name in list_folder(folder) do
+    path = "#{folder}/#{name}"
+    kind = map_get(file_info(path), "kind")
+    if string_equal(kind, "folder") do: add_files(path, found)
+    if string_equal(kind, "file") do: list_add(found, [file_size(path), path])
+  end
+  found
+end
+
+make_folder("trip")
+make_folder("trip/photos")
+write_file("trip/notes.txt", string_repeat("sunny ", 200))
+write_file("trip/photos/sea.raw", string_repeat("wave", 5000))
+write_file("trip/photos/list.txt", "sea.raw")
+
+files = add_files("trip", [])
+list_sort(files, func a, b -&gt; list_get(a, 0) &gt; list_get(b, 0) end)
+for file in files do
+  [size, path] = file
+  print_string("#{string_pad_left("#{size}", 7)}  #{path}")
+end
+run_command("rm -r trip")</code></pre>
+<pre class="output"><samp>  20000  trip/photos/sea.raw
+   1200  trip/notes.txt
+      7  trip/photos/list.txt</samp></pre>
 
 <h2 id="running-other-programs"><span class="number">14.2</span> Running other programs</h2>
 
@@ -90,6 +121,20 @@ print(dice &gt;= 1 and dice &lt;= 6)</code></pre>
 
 <p><code>time()</code> is the number of seconds since the start of 1970. <code>format_time(time())</code> makes a date of it, like <code>2026-12-27 14:30:00</code>. <code>random(6)</code> gives 0 to 5.</p>
 
+<p><code>random</code> is good enough for passwords. This picks letters that can't be mistaken for each other:</p>
+
+<pre><code class="edit">def password(length) do
+  letters = "abcdefghjkmnpqrstuvwxyz23456789"
+  text = ""
+  for _ in range(length) do: text = text &lt;&gt; string_slice(letters, random(string_length(letters)), 1)
+  text
+end
+
+print(string_length(password(20)))
+print(string_equal(password(20), password(20)))</code></pre>
+<pre class="output"><samp>20
+0</samp></pre>
+
 <p class="like"><strong>C, Python, Elixir</strong>The letters in <code>format_time</code> are those of <code>strftime</code> in C, Python and Elixir's <code>Calendar</code>. <code>random(6)</code> is Python's <code>random.randrange(6)</code>.</p>
 
 <h2 id="what-this-computer-is"><span class="number">14.4</span> What this computer is</h2>
@@ -105,6 +150,29 @@ free_all(me)</code></pre>
 edit_lang</samp></pre>
 
 <p>At the prompt, <code>:hardware</code> shows the processor, the memory, the disks and what's plugged in, in tables. <code>:processes</code> shows the programs that use the most memory, and <code>:processes fire</code> all of them with "fire" in the name.</p>
+
+<p>A program can look for another one, too. This starts one, and finds it again:</p>
+
+<pre><code class="edit">run_command("sleep 1.618 &gt; /dev/null &amp;")
+sleep(100)                       # give it a moment to start
+
+for p in process_list("sleep 1.618") do
+  if string_equal(map_get(p, "name"), "sleep") do
+    print_string("#{map_get(p, "command")} is #{map_get(p, "state")}, with #{map_get(p, "threads")} thread")
+  end
+end</code></pre>
+<pre class="output"><samp>sleep 1.618 is sleeping, with 1 thread</samp></pre>
+
+<p><code>:help process_info</code> and <code>:help hardware_info</code> say what's in the maps. A report about this computer is a few lines:</p>
+
+<pre><code class="edit">h = hardware_info()
+print_string("#{map_get(h, "processor")}, #{map_get(h, "cores")} cores")
+print_string("#{map_get(h, "memory_free") / 1048576} of #{map_get(h, "memory") / 1048576} MB of memory are free")
+for t in map_get(h, "temperatures") do: print_string("#{map_get(t, "name")}: #{map_get(t, "degrees")} degrees")
+for d in map_get(h, "disks") do: print_string("disk #{map_get(d, "name")}: #{map_get(d, "size") / 1000000000} GB, #{map_get(d, "kind")}")
+free_all(h)</code></pre>
+
+<p>It prints something else on every computer, so there's no output here.</p>
 
 <p class="like"><strong>Python</strong>Python needs the package <code>psutil</code> for this.</p>
 
@@ -127,17 +195,47 @@ for visitor in range(1, 4) do
 end
 tcp_close(server)</code></pre>
 
+<p>And this is a visitor who speaks HTTP by hand. <code>http_get</code> does this for you:</p>
+
+<p class="file">visitor.edit</p>
+<pre><code class="edit">fd = tcp_connect("127.0.0.1", 8765)
+if fd &lt; 0 do: raise("nobody answers at port 8765")
+tcp_send(fd, "GET /by-hand HTTP/1.0\r\n\r\n")
+print_string(tcp_recv(fd, 4096))
+tcp_close(fd)</code></pre>
+
 <pre class="session"><b>$ </b><code class="sh">edit_lang server.edit &amp;</code>
 <b>$ </b><code class="sh">sleep 0.3; curl -s http://127.0.0.1:8765/hello</code>
 <samp>You are visitor 1. You asked for: GET /hello HTTP/1.1</samp>
 <b>$ </b><code class="sh">curl -s http://127.0.0.1:8765/again</code>
 <samp>You are visitor 2. You asked for: GET /again HTTP/1.1</samp>
-<b>$ </b><code class="sh">curl -s http://127.0.0.1:8765/bye</code>
-<samp>You are visitor 3. You asked for: GET /bye HTTP/1.1</samp></pre>
+<b>$ </b><code class="sh">edit_lang visitor.edit</code>
+<samp>HTTP/1.0 200 OK
+Content-Length: 56
+
+You are visitor 3. You asked for: GET /by-hand HTTP/1.0</samp></pre>
 
 <p><code>"127.0.0.1"</code> lets in only this computer. A server that runs for longer should <code>free</code> what each visitor used, as <a href="memory.html#giving-memory-back">the chapter on memory</a> says.</p>
 
 <p class="like"><strong>Python, Elixir</strong>The same steps as <code>socket</code> in Python and <code>:gen_tcp</code> in Elixir: listen, accept, receive, send, close. Elixir would give each visitor a process of their own. Edit serves one at a time.</p>
+
+<p>With <code>tls_accept</code> in the place of <code>tcp_accept</code>, the connection is encrypted. For that, a server needs a certificate and a key. For a try on your own computer, <code>openssl</code> makes both:</p>
+
+<p class="file">secure.edit</p>
+<pre><code class="edit">server = tcp_listen("127.0.0.1", 48233)
+if server &lt; 0 do: raise("port 48233 is taken")
+
+client = tls_accept(server, "certificate.pem", "key.pem")
+tcp_recv(client, 4096)
+tcp_send(client, "HTTP/1.0 200 OK\r\nContent-Length: 13\r\n\r\njust for you\n")
+tcp_close(client)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost -addext subjectAltName=DNS:localhost -keyout key.pem -out certificate.pem 2&gt;/dev/null</code>
+<b>$ </b><code class="sh">edit_lang secure.edit &amp;</code>
+<b>$ </b><code class="sh">sleep 0.5; curl -s --cacert certificate.pem https://localhost:48233/</code>
+<samp>just for you</samp></pre>
+
+<p><code>--cacert</code> tells <code>curl</code> to trust this certificate. For a real website you get one from a certificate authority, such as Let's Encrypt. If a visitor breaks off, <code>tls_accept</code> raises an error, so a server that goes on needs a <code>try</code> around it.</p>
 
 <h2 id="functions-from-c"><span class="number">14.6</span> Functions from C</h2>
 
@@ -155,9 +253,317 @@ library_close(c)</code></pre>
 
 <p><code>""</code> is the C library, and <code>"libz.so.1"</code> or <code>"./mine.so"</code> is another one. If a function takes or gives decimals, copy its whole line from the C manual. For the others, the name is enough.</p>
 
+<p>C can also call you back. <code>qsort</code> sorts any memory, and asks a function of yours which of two items goes first. It hands over their addresses:</p>
+
+<pre><code class="edit">qsort = library_function(library_open(""), "qsort")
+
+numbers = &lt;&lt;30::64-little, -5::64-little, 12::64-little&gt;&gt;
+qsort.(numbers, 3, 8, func a, b -&gt; load_word(a) - load_word(b) end)
+
+for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
+<pre class="output"><samp>-5
+12
+30</samp></pre>
+
 <p class="like"><strong>Python, Elixir, C, Rust</strong>This is <code>ctypes</code> in Python. Elixir needs a NIF, a piece of C or Rust that you write in between.</p>
 
 <p><code>EXTENDING.txt</code> shows how to write your own library in C, and how to add a builtin to edit itself.</p>
+
+<h2 id="all-of-the-functions"><span class="number">14.7</span> All of the functions</h2>
+
+<p>These are the lines that <code>:help</code> shows at the prompt. <code>:help NAME</code> has more about each, with an example. "New" in a line means that the memory is yours to <a href="memory.html#giving-memory-back">give back</a>. The words of the language, such as <code>if</code> and <code>alter</code>, are in <code>LANGUAGE.txt</code>. Names like <code>__file__</code> are in <a href="modules.html#names-that-edit-fills-in">chapter 7</a>, and those for the hardware in <a href="other_code.html#hardware">chapter 16</a>.</p>
+
+<h3>The program and its files</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>argument(n)</code></td><td>word n after the file name on the command line (0 is the first), or 0</td></tr>
+<tr><td><code>argument_count()</code></td><td>how many words there are after the file name</td></tr>
+<tr><td><code>exit(code)</code></td><td>ends the program with this code, 0 to 255; at the prompt it only leaves edit when you type it there yourself</td></tr>
+<tr><td><code>import money</code></td><td>uses a package: runs money.edit, or money/money.edit, the first time. It's found next to this file, in packages, in EDIT_PATH, or with your own packages</td></tr>
+<tr><td><code>load_file(path)</code></td><td>runs another file here: its functions and @attributes stay</td></tr>
+<tr><td><code>raise(text)</code></td><td>stops with this error, or goes to the rescue of the try around it. A number becomes its text</td></tr>
+<tr><td><code>assert(condition)</code></td><td>stops with an error that shows both sides, if the condition is false: assert(add(2, 3) == 5)</td></tr>
+<tr><td><code>assert(condition, text)</code></td><td>the same with your own text in the error</td></tr>
+</tbody></table></div>
+<h3>Printing, and reading what someone types</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>print(x)</code></td><td>a number; for a text use print_string</td></tr>
+<tr><td><code>print_hex(x)</code></td><td>a number in hex</td></tr>
+<tr><td><code>print_string(text)</code></td><td>a text and a new line</td></tr>
+<tr><td><code>write_string(text)</code></td><td>a text without the new line</td></tr>
+<tr><td><code>print_value(x)</code></td><td>what x is: a number, a text in quotes, a list or a map with everything in it</td></tr>
+<tr><td><code>read_line()</code></td><td>waits for a line and gives it as a new text; nil (0) at the end (Ctrl+D)</td></tr>
+<tr><td><code>hex_dump(address, length)</code></td><td>memory, in hex and as text</td></tr>
+<tr><td><code>hex_dump(address, length, shown)</code></td><td>the same, and the positions start at the number shown</td></tr>
+</tbody></table></div>
+<h3>Whole numbers</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>absolute(x)</code></td><td>the number without its minus</td></tr>
+<tr><td><code>minimum(a, b)</code></td><td>the lower one</td></tr>
+<tr><td><code>maximum(a, b)</code></td><td>the higher one</td></tr>
+</tbody></table></div>
+<h3>Decimals</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>print_float(x)</code></td><td>shows a decimal: print would show its 64 bits as a whole number</td></tr>
+<tr><td><code>float_to_string(x)</code></td><td>a decimal as a text: "#{float_to_string(x)}"</td></tr>
+<tr><td><code>float_to_string(x, digits)</code></td><td>with so many digits behind the point: float_to_string(2.5, 2) is "2.50"</td></tr>
+<tr><td><code>string_to_float(text)</code></td><td>the decimal at the start of a text</td></tr>
+<tr><td><code>integer_to_float(x)</code></td><td>a whole number as a decimal: 5 becomes 5.0</td></tr>
+<tr><td><code>float_to_integer(x)</code></td><td>a decimal as a whole number, without what's behind the point</td></tr>
+<tr><td><code>float_round(x)</code></td><td>the nearest decimal with nothing behind the point; 2.5 becomes 3.0</td></tr>
+<tr><td><code>float_round(x, digits)</code></td><td>the same with so many digits: float_round(3.14159, 2) is 3.14</td></tr>
+<tr><td><code>float_sqrt(x)</code></td><td>the square root</td></tr>
+<tr><td><code>float_absolute(x)</code></td><td>the decimal without its minus</td></tr>
+<tr><td><code>float_minimum(a, b)</code></td><td>the lower decimal</td></tr>
+<tr><td><code>float_maximum(a, b)</code></td><td>the higher decimal</td></tr>
+</tbody></table></div>
+<h3>Text</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>string_length(text)</code></td><td>its length in bytes</td></tr>
+<tr><td><code>string_equal(a, b)</code></td><td>1 if both are the same text, or else 0 (== compares their addresses)</td></tr>
+<tr><td><code>string_contains(text, part)</code></td><td>1 if part is in it, or else 0</td></tr>
+<tr><td><code>string_find(text, part)</code></td><td>where part starts (0 is the first byte), or -1</td></tr>
+<tr><td><code>string_replace(text, old, new)</code></td><td>a new text with every old changed into new</td></tr>
+<tr><td><code>string_split(text, separator)</code></td><td>a list of the parts between the separators; with "" every letter</td></tr>
+<tr><td><code>string_upper(text)</code></td><td>a new text with A to Z for a to z</td></tr>
+<tr><td><code>string_lower(text)</code></td><td>a new text with a to z for A to Z</td></tr>
+<tr><td><code>string_byte(text, n)</code></td><td>byte n (0 is the first), or -1 outside the text</td></tr>
+<tr><td><code>string_slice(text, start, length)</code></td><td>that part, as a new text</td></tr>
+<tr><td><code>string_trim(text)</code></td><td>without the spaces, tabs and line ends at its start and end</td></tr>
+<tr><td><code>string_pad(text, width)</code></td><td>with spaces behind it, until it's so many letters wide</td></tr>
+<tr><td><code>string_pad(text, width, filler)</code></td><td>the same with your own filler</td></tr>
+<tr><td><code>string_pad_left(text, width)</code></td><td>with the spaces in front: numbers in a column</td></tr>
+<tr><td><code>string_pad_left(text, width, filler)</code></td><td>string_pad_left("7", 3, "0") is "007"</td></tr>
+<tr><td><code>string_repeat(text, times)</code></td><td>the text so many times: string_repeat("-", 40)</td></tr>
+<tr><td><code>string_starts(text, part)</code></td><td>1 if the text starts with part, or else 0</td></tr>
+<tr><td><code>string_ends(text, part)</code></td><td>1 if it ends with part, or else 0</td></tr>
+<tr><td><code>string_concat(a, b)</code></td><td>a &lt;&gt; b</td></tr>
+<tr><td><code>integer_to_string(x)</code></td><td>a number as a text</td></tr>
+<tr><td><code>hex_to_string(x)</code></td><td>a number as a text in hex, with 0x</td></tr>
+<tr><td><code>string_to_integer(text)</code></td><td>the number at the start of a text (0x is hex)</td></tr>
+</tbody></table></div>
+<h3>Lists and maps</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>range(max)</code></td><td>a list of the numbers from 0 to max - 1; in a for it only counts, and makes no list</td></tr>
+<tr><td><code>range(min, max)</code></td><td>the same from min</td></tr>
+<tr><td><code>range(min, max, step)</code></td><td>in steps: range(0, 10, 5) is 0, 5; range(3, 0, -1) is 3, 2, 1</td></tr>
+<tr><td><code>list_length(list)</code></td><td>how many items it has</td></tr>
+<tr><td><code>list_get(list, n)</code></td><td>item n; 0 is the first</td></tr>
+<tr><td><code>list_set(list, n, x)</code></td><td>puts x there instead</td></tr>
+<tr><td><code>list_add(list, x)</code></td><td>adds x at the end; gives the list, so x |&gt; list_add(1) |&gt; list_add(2) works</td></tr>
+<tr><td><code>list_remove(list, n)</code></td><td>takes item n out, and gives it</td></tr>
+<tr><td><code>list_insert(list, n, x)</code></td><td>puts x in as item n, and what was there moves up; gives the list</td></tr>
+<tr><td><code>list_slice(list, start, length)</code></td><td>that part, as a new list</td></tr>
+<tr><td><code>list_concat(a, b)</code></td><td>a new list with the items of both</td></tr>
+<tr><td><code>list_reverse(list)</code></td><td>turns it around in place; gives the list</td></tr>
+<tr><td><code>list_equal(a, b)</code></td><td>1 if they have the same items, also in lists inside them (== compares addresses)</td></tr>
+<tr><td><code>list_find(list, x)</code></td><td>where x is, or -1; texts are compared as text</td></tr>
+<tr><td><code>list_sort(list)</code></td><td>sorts it in place: numbers, then texts</td></tr>
+<tr><td><code>list_sort(list, function)</code></td><td>in your own order: list_sort(x, func a, b -&gt; a &gt; b end) puts the highest first</td></tr>
+<tr><td><code>list_map(list, function)</code></td><td>a new list of what the function gives for each item: list_map(x, func n -&gt; n * 2 end)</td></tr>
+<tr><td><code>list_filter(list, function)</code></td><td>a new list of the items for which it gives true</td></tr>
+<tr><td><code>list_reduce(list, start, function)</code></td><td>one value from all of them: list_reduce(x, 0, func sum, n -&gt; sum + n end)</td></tr>
+<tr><td><code>list_join(list, separator)</code></td><td>one new text: list_join(["a", 5], ", ") is "a, 5"</td></tr>
+<tr><td><code>map_length(map)</code></td><td>how many keys it has</td></tr>
+<tr><td><code>map_get(map, key)</code></td><td>the key's value, or nil (0) without one</td></tr>
+<tr><td><code>map_set(map, key, x)</code></td><td>gives the key this value; gives the map</td></tr>
+<tr><td><code>map_has(map, key)</code></td><td>1 if the key is in it, or else 0</td></tr>
+<tr><td><code>map_remove(map, key)</code></td><td>takes the key out, and gives its value</td></tr>
+<tr><td><code>map_keys(map)</code></td><td>a new list of the keys, in the order they were added</td></tr>
+<tr><td><code>map_values(map)</code></td><td>a new list of the values, in the same order</td></tr>
+<tr><td><code>map_equal(a, b)</code></td><td>1 if they have the same keys with the same values, in any order</td></tr>
+<tr><td><code>free_all(x)</code></td><td>gives back a list or map and everything in it; free(x) leaves the items</td></tr>
+</tbody></table></div>
+<h3>Memory</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>allocate(bytes)</code></td><td>new memory, filled with 0: gives its address</td></tr>
+<tr><td><code>free(address)</code></td><td>gives it back</td></tr>
+<tr><td><code>bytes_at(address, length)</code></td><td>a new binary with the bytes that are there</td></tr>
+<tr><td><code>load_word(address)</code></td><td>reads 8 bytes</td></tr>
+<tr><td><code>load_32(address)</code></td><td>reads 4 bytes</td></tr>
+<tr><td><code>load_16(address)</code></td><td>reads 2 bytes</td></tr>
+<tr><td><code>load_byte(address)</code></td><td>reads 1 byte</td></tr>
+<tr><td><code>store_word(address, x)</code></td><td>writes 8 bytes</td></tr>
+<tr><td><code>store_32(address, x)</code></td><td>writes 4 bytes</td></tr>
+<tr><td><code>store_16(address, x)</code></td><td>writes 2 bytes</td></tr>
+<tr><td><code>store_byte(address, x)</code></td><td>writes 1 byte</td></tr>
+<tr><td><code>byte_swap(x)</code></td><td>turns the 8 bytes of a word around</td></tr>
+<tr><td><code>byte_swap_32(x)</code></td><td>turns the low 4 bytes around</td></tr>
+<tr><td><code>byte_swap_16(x)</code></td><td>turns the low 2 bytes around</td></tr>
+<tr><td><code>bits(x, start, count)</code></td><td>count bits of x from bit start, as a number</td></tr>
+<tr><td><code>signed_8(x)</code></td><td>the low 8 bits as a number that can be below 0: 0xff is -1</td></tr>
+<tr><td><code>signed_16(x)</code></td><td>the same with 16 bits; signed_32 is for 32</td></tr>
+</tbody></table></div>
+<h3>Files and devices</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>read_file(path)</code></td><td>the whole file, in new memory</td></tr>
+<tr><td><code>write_file(path, text)</code></td><td>creates or replaces a file; gives the bytes written</td></tr>
+<tr><td><code>write_file(path, address, length)</code></td><td>the same with bytes from memory</td></tr>
+<tr><td><code>append_file(path, text)</code></td><td>adds a text at the end of a file, and makes the file if there is none</td></tr>
+<tr><td><code>append_file(path, address, length)</code></td><td>the same with bytes from memory</td></tr>
+<tr><td><code>file_exists(path)</code></td><td>1 if there is a file or folder with this name, or else 0</td></tr>
+<tr><td><code>rename_file(path, new_path)</code></td><td>a new name or folder for it; gives 0</td></tr>
+<tr><td><code>delete_file(path)</code></td><td>deletes a file, or an empty folder; gives 0</td></tr>
+<tr><td><code>make_folder(path)</code></td><td>makes a folder; gives 0</td></tr>
+<tr><td><code>file_size(path)</code></td><td>in bytes</td></tr>
+<tr><td><code>open(path, mode)</code></td><td>mode is :read, :write, :append or :read_write; gives an fd</td></tr>
+<tr><td><code>read(fd, address, length)</code></td><td>gives the bytes read, 0 at the end</td></tr>
+<tr><td><code>write(fd, address, length)</code></td><td>gives the bytes written</td></tr>
+<tr><td><code>seek(fd, offset, from)</code></td><td>from is :start, :current or :end; gives the new position</td></tr>
+<tr><td><code>close(fd)</code></td><td>closes it</td></tr>
+<tr><td><code>ioctl(fd, request, argument)</code></td><td>a control request to a device</td></tr>
+<tr><td><code>map_file(path, offset, length)</code></td><td>the file as memory: storing there changes the file; length 0 is all</td></tr>
+<tr><td><code>unmap(address, length)</code></td><td>lets go of it</td></tr>
+<tr><td><code>error_text(code)</code></td><td>what an error code means</td></tr>
+<tr><td><code>system_call(number, a, b, c, d, e)</code></td><td>any Linux system call; 0 for what it doesn't use</td></tr>
+</tbody></table></div>
+<h3>Time, chance, and other programs</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>time()</code></td><td>seconds since the start of 1970</td></tr>
+<tr><td><code>time_milliseconds()</code></td><td>the same in milliseconds: to measure how long something takes</td></tr>
+<tr><td><code>format_time(seconds)</code></td><td>a moment as a text: format_time(time()) is like "2026-12-26 09:30:00"</td></tr>
+<tr><td><code>format_time(seconds, format)</code></td><td>as you like it: format_time(time(), "%H:%M")</td></tr>
+<tr><td><code>format_time_utc(seconds)</code></td><td>the same moment in UTC, which is the same everywhere: for logs and reports</td></tr>
+<tr><td><code>format_time_utc(seconds, format)</code></td><td>as you like it</td></tr>
+<tr><td><code>sleep(milliseconds)</code></td><td>waits: sleep(1000) is a second</td></tr>
+<tr><td><code>random(limit)</code></td><td>a number from 0 to limit - 1: random(6) + 1 is a die</td></tr>
+<tr><td><code>environment(name)</code></td><td>a setting of the shell, like environment("HOME"), or nil</td></tr>
+<tr><td><code>run_command(command)</code></td><td>runs a shell command; gives its exit code (0 is fine)</td></tr>
+<tr><td><code>command_output(command)</code></td><td>runs it and gives what it printed, as a new text</td></tr>
+<tr><td><code>list_folder(path)</code></td><td>a sorted list of the names in a folder</td></tr>
+<tr><td><code>process_list()</code></td><td>the programs that run on this computer, each as a map; :processes shows them</td></tr>
+<tr><td><code>process_list(text)</code></td><td>only those with this text in their name or command</td></tr>
+<tr><td><code>process_info(pid)</code></td><td>one of them, as a map; process_info() is this program itself</td></tr>
+<tr><td><code>process_info()</code></td><td>this program itself</td></tr>
+<tr><td><code>hardware_info()</code></td><td>what this computer is made of, as a map; :hardware shows it</td></tr>
+</tbody></table></div>
+<h3>Network</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>tcp_connect(host, port)</code></td><td>gives an fd, or -1</td></tr>
+<tr><td><code>tcp_listen(address, port)</code></td><td>gives an fd, or -1; "" is every address</td></tr>
+<tr><td><code>tcp_accept(fd)</code></td><td>waits for a connection: its fd, or -1</td></tr>
+<tr><td><code>tcp_send(fd, text)</code></td><td>the bytes sent, or -1</td></tr>
+<tr><td><code>tcp_recv(fd, most)</code></td><td>what came in, as a new text; "" at the end</td></tr>
+<tr><td><code>tcp_close(fd)</code></td><td>closes it</td></tr>
+<tr><td><code>http_get(url)</code></td><td>a web page or file, also with https: a map with "status", "headers" and "body"</td></tr>
+<tr><td><code>http_request(method, url, headers, body)</code></td><td>the same for "POST" and the others; headers is a map, body a text</td></tr>
+<tr><td><code>tls_connect(host, port)</code></td><td>like tcp_connect, but encrypted, and it checks who answers; then tcp_send, tcp_recv, tcp_close</td></tr>
+<tr><td><code>tls_accept(fd, certificate, key)</code></td><td>like tcp_accept, for a server of your own; the two are files</td></tr>
+</tbody></table></div>
+<h3>JSON</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>json_to_value(text)</code></td><td>JSON as lists, maps, texts and numbers</td></tr>
+<tr><td><code>value_to_json(x)</code></td><td>a list or map as a JSON text</td></tr>
+<tr><td><code>json_true()</code></td><td>writes true in JSON, where 1 would write 1</td></tr>
+<tr><td><code>json_false()</code></td><td>writes false</td></tr>
+<tr><td><code>json_null()</code></td><td>writes null</td></tr>
+</tbody></table></div>
+<h3>Changing code while it runs</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>alter add(x, y) do x - y end</code></td><td>replaces a function; calls already running finish in the old code</td></tr>
+<tr><td><code>alter f(x) do x * bake(y) end</code></td><td>works out y once, now, and puts its value into the new code as a fixed number</td></tr>
+<tr><td><code>once do ... end</code></td><td>runs one time, then patches itself away</td></tr>
+<tr><td><code>source(:f)</code></td><td>its source, as a text: print_string(source(:f))</td></tr>
+<tr><td><code>rewrite(text)</code></td><td>compiles a text with one or more defs in it</td></tr>
+<tr><td><code>revert(:f)</code></td><td>back to the version before</td></tr>
+<tr><td><code>versions(:f)</code></td><td>how many versions it has</td></tr>
+<tr><td><code>rename(:f, :old, :new)</code></td><td>renames a variable inside it</td></tr>
+<tr><td><code>trace(:f)</code></td><td>from now on, shows each call of f with its values and its result</td></tr>
+<tr><td><code>untrace(:f)</code></td><td>stops that</td></tr>
+<tr><td><code>snapshot(path)</code></td><td>writes the program as it is now to a file</td></tr>
+</tbody></table></div>
+<h3>C libraries</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>library_open(path)</code></td><td>opens one, like "libm.so.6" or "./mine.so"; "" is the C library that's always there</td></tr>
+<tr><td><code>library_function(library, name)</code></td><td>the address of a function in it: strlen = library_function(c, "strlen"); strlen.("hi"). For decimals, the whole line from C goes in: "double pow(double x, double y)"</td></tr>
+<tr><td><code>library_close(library)</code></td><td>closes it; its functions can't be called anymore</td></tr>
+<tr><td><code>signed_32(x)</code></td><td>for a C function that gives an int: makes a number of it that can be below 0</td></tr>
+</tbody></table></div>
+<h3>Machine code of your functions, and of edit's own</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>inspect_ast(:f)</code></td><td>shows its source</td></tr>
+<tr><td><code>inspect_asm(:f)</code></td><td>shows its instructions</td></tr>
+<tr><td><code>inspect_hex(:f)</code></td><td>shows its bytes</td></tr>
+<tr><td><code>inspect_binary(:f)</code></td><td>shows its bits</td></tr>
+<tr><td><code>inspect_all(:f)</code></td><td>shows its source, instructions, bytes and bits</td></tr>
+<tr><td><code>code_address(:f)</code></td><td>where its machine code is, or 0</td></tr>
+<tr><td><code>code_length(:f)</code></td><td>how many bytes it is, or -1</td></tr>
+<tr><td><code>read_byte(:f, offset)</code></td><td>a byte of its code</td></tr>
+<tr><td><code>patch_hex(:f, offset, byte, ...)</code></td><td>puts these bytes there; revert(:f) takes them out</td></tr>
+<tr><td><code>patch_bit(:f, offset, bit, value)</code></td><td>sets one bit to 0 or 1</td></tr>
+</tbody></table></div>
+<h3>Forensics</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>hash(data, method)</code></td><td>a fingerprint of a text or binary: hash("abc", "sha256"). The method is md5, sha1, sha256, sha512 or crc32</td></tr>
+<tr><td><code>hash_file(path, method)</code></td><td>the same for a file of any size, like sha256sum</td></tr>
+<tr><td><code>file_info(path)</code></td><td>who owns a file, its rights, size and four times, as a map</td></tr>
+<tr><td><code>file_type(file)</code></td><td>what a file really is, by its bytes and not by its name: "png", "docx", "elf", ..., "unknown". A path or a binary</td></tr>
+<tr><td><code>find_files(file)</code></td><td>the files hidden in a disk image or other file, also deleted ones: a list of maps with "offset", "length" and "type"</td></tr>
+<tr><td><code>disk_partitions(file)</code></td><td>how a disk is divided: a list of maps with "number", "start", "length", "type" and "name"</td></tr>
+<tr><td><code>find_pattern(file, pattern)</code></td><td>every place with these bytes: find_pattern("a.img", "7f 45 4c 46 ?? 01"), where ? is any digit</td></tr>
+<tr><td><code>find_wide_texts(binary)</code></td><td>like find_texts, for the way Windows writes texts: with two bytes for each letter</td></tr>
+<tr><td><code>find_wide_texts(binary, shortest)</code></td><td>the same with your own shortest length</td></tr>
+<tr><td><code>compare_bytes(a, b)</code></td><td>where two binaries differ: a list of maps with "offset" and "length"; [] when they are the same</td></tr>
+<tr><td><code>entropy(data)</code></td><td>how much disorder there is, from 0.0 to 8.0: above 7.9 it is packed or encrypted</td></tr>
+<tr><td><code>bytes_to_hex(data)</code></td><td>the bytes as hex digits: "7f454c46"</td></tr>
+<tr><td><code>hex_to_bytes(text)</code></td><td>a binary of hex digits; spaces and colons between the bytes are fine</td></tr>
+<tr><td><code>bytes_to_base64(data)</code></td><td>the bytes as base64, the letters that mail and web pages use for them</td></tr>
+<tr><td><code>base64_to_bytes(text)</code></td><td>a binary of base64</td></tr>
+<tr><td><code>xor_bytes(data, key)</code></td><td>mixes the data with a key (a text, a binary, or a number up to 255). Doing it again takes it off</td></tr>
+<tr><td><code>memory_regions(pid)</code></td><td>the pieces of memory of a running program: a list of maps with "address", "length", "rights", "offset" and "path"</td></tr>
+<tr><td><code>memory_regions()</code></td><td>those of this program itself</td></tr>
+<tr><td><code>read_memory(pid, address, length)</code></td><td>the bytes there in a running program, as a binary</td></tr>
+<tr><td><code>network_connections()</code></td><td>the connections of this computer, and the ports that are open: a list of maps with "address", "port", "state", "pid", ...</td></tr>
+<tr><td><code>time_from(value, system)</code></td><td>a time that another system wrote, as our seconds: system is "windows", "chrome", "firefox", "apple", "mac", "dos", "milliseconds" or "nanoseconds"</td></tr>
+</tbody></table></div>
+<h3>Reverse engineering</h3>
+<div class="wide"><table class="names">
+<thead><tr><th>Function</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>disassemble(binary, processor)</code></td><td>shows the instructions in it: disassemble(read_file("kernel.img"), "arm")</td></tr>
+<tr><td><code>disassemble(binary, processor, address)</code></td><td>the same for code that starts at this address in its own machine</td></tr>
+<tr><td><code>instructions(binary, processor)</code></td><td>a list of them; each is a map with its address, length, text, flow and target</td></tr>
+<tr><td><code>instructions(binary, processor, address)</code></td><td>the same for code that starts at this address</td></tr>
+<tr><td><code>code_blocks(binary, processor)</code></td><td>the pieces that run without a choice, and where each one can go next</td></tr>
+<tr><td><code>code_blocks(binary, processor, address)</code></td><td>the same for code that starts at this address</td></tr>
+<tr><td><code>elf_info(path)</code></td><td>what kind of program or library a file is, as a map; :elf shows it</td></tr>
+<tr><td><code>elf_symbols(path)</code></td><td>a list of the functions and variables in it, each a map</td></tr>
+<tr><td><code>elf_function(path, name)</code></td><td>the machine code of one, as a map with "code", "processor" and "address"</td></tr>
+<tr><td><code>live_function(pid, path, name)</code></td><td>where that function is in a running program, to read or change it in place</td></tr>
+<tr><td><code>find_texts(binary)</code></td><td>the texts of 4 letters or more in it: a map from the position to the text</td></tr>
+<tr><td><code>find_texts(binary, shortest)</code></td><td>the same with your own shortest length</td></tr>
+</tbody></table></div>
+
+<p><code>peek</code> is another name for <code>read_byte</code>. <code>patch_byte</code> and <code>poke</code> are other names for <code>patch_hex</code>.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="machine_code.html"><span>Previous</span> Looking at machine code, and changing it</a>

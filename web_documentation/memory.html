@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -100,6 +102,36 @@ free(numbers)</code></pre>
 
 <p class="note careful"><strong>Careful</strong> Nothing checks that you stay inside your memory. Writing past the end can break something else in your program, now or much later, as in C.</p>
 
+<p>A text is only bytes with a 0 behind them, so you can build one by hand. 97 is the letter a:</p>
+
+<pre><code class="edit">letters = allocate(27)               # 26 letters, and a 0 at the end
+for i in range(26) do: store_byte(letters + i, 97 + i)
+print_string(letters)
+
+store_byte(letters + 3, 0)           # a 0 in the middle: the text ends there
+print_string(letters)
+
+alphabet = "" &lt;&gt; letters             # a real copy, that edit knows as a text
+free(letters)
+print_value(alphabet)</code></pre>
+<pre class="output"><samp>abcdefghijklmnopqrstuvwxyz
+abc
+"abc"</samp></pre>
+
+<p>The other way round works too. This adds up the bytes of a text. Old formats use such a sum to notice a damaged file:</p>
+
+<pre><code class="edit">def byte_sum(data, length) do
+  sum = 0
+  for i in range(length) do: sum += load_byte(data + i)
+  sum &amp; 0xff
+end
+
+message = "meet at nine"
+print(byte_sum(message, string_length(message)))
+print(byte_sum("meet at nime", 12))</code></pre>
+<pre class="output"><samp>106
+105</samp></pre>
+
 <h2 id="your-own-structure"><span class="number">11.3</span> Your own structure</h2>
 
 <p>Here a point is 16 bytes: x in the first 8, y in the next 8. This is what a struct in C or a tuple in Elixir is underneath:</p>
@@ -126,7 +158,29 @@ print_string("x is #{x_of(p)}, y is #{y_of(p)}")
 free(p)</code></pre>
 <pre class="output"><samp>x is 13, y is 4</samp></pre>
 
-<p><code>02_lists_by_hand.edit</code> and <code>03_tuples_by_hand.edit</code> in the edit_lang folder build a linked list and tuples this way.</p>
+<p>If one of the words in a structure is the address of the next structure, you have a linked list. Each item knows its value and where the next one is, and the last one has 0 there:</p>
+
+<pre><code class="edit">def item(value, next) do
+  p = allocate(16)
+  store_word(p, value)
+  store_word(p + 8, next)
+  p
+end
+
+list = item(10, item(20, item(30, 0)))
+
+at = list
+while at do
+  print(load_word(at))
+  next = load_word(at + 8)     # read this before the free
+  free(at)
+  at = next
+end</code></pre>
+<pre class="output"><samp>10
+20
+30</samp></pre>
+
+<p><code>02_lists_by_hand.edit</code> and <code>03_tuples_by_hand.edit</code> in the edit_lang folder go further with this.</p>
 
 <h2 id="giving-memory-back"><span class="number">11.4</span> Giving memory back</h2>
 
@@ -158,6 +212,31 @@ free_all(words)</code></pre>
   <li>In a script that runs for a second: not at all. Linux takes everything back when the program ends.</li>
   <li>In a loop that runs for hours, or a server: yes. Free what each round makes.</li>
 </ul>
+
+<p>You can watch it. This makes 200,000 texts, once with <code>free</code> and once without, and shows how many megabytes the program grew:</p>
+
+<pre><code class="edit">def used() do
+  me = process_info()
+  bytes = map_get(me, "memory")
+  free_all(me)
+  bytes
+end
+
+def make_lines(give_back) do
+  before = used()
+  for i in range(200000) do
+    line = "this is line number #{i} of a long file"
+    if give_back do: free(line)
+  end
+  (used() - before) / 1048576
+end
+
+print(make_lines(true) &lt; 2)
+print(make_lines(false) &gt; 10)</code></pre>
+<pre class="output"><samp>1
+1</samp></pre>
+
+<p>With <code>free</code>, the next round gets the same memory again.</p>
 
 <pre><code class="edit"># each round makes a text, uses it, and gives it back
 for i in range(3) do
@@ -198,6 +277,26 @@ print(1 &lt;&lt; 10)</code></pre>
   <li><code>byte_swap_16</code> turns two bytes around, for data that has the highest byte first.</li>
 </ul>
 
+<p>Many formats put several things in one number. A color has 8 bits each for red, green and blue, and the rights of a file are 9 bits, one for each letter:</p>
+
+<pre><code class="edit">color = 0xff8c00
+print_string("red #{bits(color, 16, 8)}, green #{bits(color, 8, 8)}, blue #{bits(color, 0, 8)}")
+
+def rights(number) do
+  letters = "xwrxwrxwr"
+  text = ""
+  for i in range(8, -1, -1) do
+    text = text &lt;&gt; if bits(number, i, 1) do: string_slice(letters, i, 1) else: "-"
+  end
+  text
+end
+
+print_string(rights(0b110100100))
+print_string(rights(0b111101101))</code></pre>
+<pre class="output"><samp>red 255, green 140, blue 0
+rw-r--r--
+rwxr-xr-x</samp></pre>
+
 <p class="like"><strong>Python, C, Elixir, Java, JavaScript</strong>The signs are the same in Python and C. In Elixir they're <code>&amp;&amp;&amp;</code>, <code>|||</code> and <code>bxor</code>. For a shift to the right that fills in zeros, edit has <code>&gt;&gt;&gt;</code>, like Java and JavaScript.</p>
 
 <p><code>-256 &gt;&gt; 4</code> keeps the minus sign, and <code>&gt;&gt;&gt;</code> doesn't:</p>
@@ -206,6 +305,25 @@ print(1 &lt;&lt; 10)</code></pre>
 <samp>Out[1]: -16</samp>
 <b>In [2]: </b><code>-256 &gt;&gt;&gt; 60</code>
 <samp>Out[2]: 15</samp></pre>
+
+<p>What you read from memory is never below 0, because <code>load_byte</code> fills the rest of the word with zeros. If the other side meant a number with a sign, <code>signed_8</code>, <code>signed_16</code> or <code>signed_32</code> makes it one:</p>
+
+<pre><code class="edit">cold = &lt;&lt;0xfb, 0xfff6::16-little&gt;&gt;
+print(load_byte(cold))
+print(signed_8(load_byte(cold)))
+print(signed_16(load_16(cold + 1)))
+
+# a number with the highest byte first, as networks and many files have it
+size = &lt;&lt;0, 0, 2, 0x80&gt;&gt;
+print(load_32(size))
+print(byte_swap_32(load_32(size)))
+print_hex(byte_swap(0x1122334455667788))</code></pre>
+<pre class="output"><samp>251
+-5
+-10
+2147614720
+640
+0x8877665544332211</samp></pre>
 
 <h2 id="reading-a-real-file"><span class="number">11.6</span> Reading a real file</h2>
 
@@ -228,6 +346,31 @@ unmap(file, file_size("/bin/ls"))</code></pre>
 <p><code>7f 45 4c 46</code> is a byte 127 and the letters ELF. At place 18 is the kind of machine: 62 is x86-64, and 183 is ARM64. At place 60 is how many sections the file has. <code>06_elf_header.edit</code> goes on from here, and shows the whole table.</p>
 
 <p class="like"><strong>C, Python</strong><code>mmap</code> in C and in Python. The same few lines read a firmware image, a photo or the registers of a device.</p>
+
+<h2 id="a-file-as-memory"><span class="number">11.7</span> A file as memory</h2>
+
+<p><code>map_file</code> goes both ways: what you store there ends up in the file. This program counts how often it was started, in 8 bytes of a file:</p>
+
+<p class="file">count.edit</p>
+<pre><code class="edit">unless file_exists("count.bin") do: write_file("count.bin", &lt;&lt;0::64&gt;&gt;)
+
+counter = map_file("count.bin", 0, 0)
+store_word(counter, load_word(counter) + 1)
+print_string("this is start number #{load_word(counter)}")
+unmap(counter, 8)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang count.edit</code>
+<samp>this is start number 1</samp>
+<b>$ </b><code class="sh">edit_lang count.edit</code>
+<samp>this is start number 2</samp>
+<b>$ </b><code class="sh">edit_lang count.edit</code>
+<samp>this is start number 3</samp>
+<b>$ </b><code class="sh">edit_lang -e 'print_value(read_file("count.bin"))'</code>
+<samp>&lt;&lt;3, 0, 0, 0, 0, 0, 0, 0&gt;&gt;</samp></pre>
+
+<p>There's no reading and writing here, only memory. For a big file that's fast, because Linux loads only the parts that you touch.</p>
+
+<p class="note careful"><strong>Careful</strong> There's no way back, as there's no "save". Try it on a copy.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="errors.html"><span>Previous</span> Errors</a>

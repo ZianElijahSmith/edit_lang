@@ -38,6 +38,7 @@ static const HelpEntry ENTRIES[] = {
     { "language", "def add(x, y) do: x + y",      "def do end",      "a function; or on more lines, do ... end" },
     { "language", "defmodule Money do def add(x, y) do: x + y end", "defmodule", "a group of functions with a name in front: outside it, Money.add(1, 2)" },
     { "language", "def main() do ... end",         "main",            "yours to define: runs by itself in a file that has only functions" },
+    { "language", "edit_lang --build FILE.edit",  "build --build --target", "in your shell: makes a program that runs without edit_lang; --target=ARM64 or x86-64 for that processor" },
     { "language", "def f(n) when n > 0 do: 1",    "when",            "a clause with a condition; clauses are tried in order" },
     { "language", "x = 5",                         "=",               "a variable" },
     { "language", "x += 5   -= *= /= %=", "+= -= *= /= %= <<= >>= >>>= &= |= ^= +.= -.= *.= /.=", "x = x + 5; also <<= >>= >>>= &= |= ^= and for decimals +.= -.= *.= /.=" },

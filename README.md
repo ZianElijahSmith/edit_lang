@@ -106,7 +106,7 @@ edit_lang --build hello.edit                   # makes ./hello (-o NAME gives it
 edit_lang --build hello.edit --target=ARM64    # the same program, for a computer with an ARM64 processor
 ```
 
-This is what `gcc hello.c -o hello` does for C: your code becomes machine code, and goes into an ordinary Linux executable (ELF). Give it to someone with the same kind of computer, and it runs there without `edit_lang` and without the `.edit` files. Files that the program loads with `load_file("lib/lists.edit")` and packages that it imports are put in too. A mistake in the code shows up before anyone runs it.
+This is what `gcc hello.c -o hello` does for C: your code becomes machine code, and goes into an ordinary Linux executable (ELF). Give it to someone with the same kind of computer, and it runs there without `edit_lang` and without the `.edit` files. Files that the program loads with `load_file("lib/lists.edit")` and packages that it imports are put in too. A mistake in the code shows up before anyone runs it. A call of a function that isn't there gives a warning with the line, and the program is made all the same: `rewrite` could still make that function while it runs.
 
 - **What's in the file:** the machine code of your functions, each under its own name, so `objdump -d hello` and `gdb` show `greet/1`. Next to it is what the code calls, like `print` and `string_split`. In C that's a library. Here it's Edit_lang itself, so the smallest program is about 1 MB.
 - **It can still rewrite itself.** `alter`, `rewrite`, `once` and `patch_hex` work as ever, because the compiler comes along. C can't do that.
@@ -181,6 +181,8 @@ The words themselves carry no type. Edit remembers which addresses it handed out
 
 ## Syntax overview
 
+New here? [web_documentation/index.html](web_documentation/index.html) is a tutorial from the first line to patching machine code, with programs to copy, and 30 challenges with answers near the end. Open it in a browser.
+
 [LANGUAGE.txt](LANGUAGE.txt) is a short reference for the whole language: every operator, pattern and builtin, with what it gives back. [EXTENDING.txt](EXTENDING.txt) shows how to call C libraries, write your own, and add a builtin to Edit_lang itself.
 
 ```elixir
@@ -198,6 +200,7 @@ cond do
   x < 0 -> -1
   true -> 1
 end
+unless x == 0 do ... end                 # "if not"
 while i < 10 do ... end                  # break leaves it; continue starts the next round
 for x in list do ... end                 # once for each item
 for i in range(10) do: print(i)          # 0 to 9, like Python's range; also range(min, max, step)
@@ -267,7 +270,7 @@ list_reduce([1, 2, 3], 0, func sum, n -> sum + n end)   # 6
 | Decimals | `print_float(x)`, `float_to_string(x)`, `float_to_string(x, digits)`, `string_to_float(text)`, `integer_to_float(x)`, `float_to_integer(x)`, `float_round(x)`, `float_round(x, digits)`, `float_sqrt(x)`, `float_absolute`, `float_minimum`, `float_maximum` |
 | Numbers | `absolute(x)`, `minimum(a, b)`, `maximum(a, b)` |
 | Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `string_find`, `string_replace`, `string_split`, `string_upper`, `string_lower`, `string_trim`, `string_pad(text, width)`, `string_pad_left`, `string_repeat(text, times)`, `string_starts(text, part)`, `string_ends`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
-| Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)`. All but `inspect_ast` and the patches work on Edit's own functions too: `inspect_asm(:print)`, with the colon |
+| Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)`. `peek` is another name for `read_byte`, and `patch_byte` and `poke` for `patch_hex`. All but `inspect_ast` and the patches work on Edit's own functions too: `inspect_asm(:print)`, with the colon |
 | Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)`, `trace(:f)`, `untrace(:f)` |
 | Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close`, `http_get(url)`, `http_request(method, url, headers, body)`, `tls_connect(host, port)`, `tls_accept(fd, certificate, key)` |
 | JSON | `json_to_value(text)`, `value_to_json(x)`, `json_true()`, `json_false()`, `json_null()` |
@@ -615,7 +618,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/help_details.c` | The longer text and the example of `:help NAME` (the tests run every example) |
 | `tests/run_tests.sh`, `tests/prompt.py` | Test suite (`make test` runs it and the sandbox's); `prompt.py` types at a real terminal |
 | `packages/evidence/` | A package that comes with Edit_lang, and an example for writing one |
-| `web_documentation/` | The tutorial, as web pages: open `index.html` |
+| `web_documentation/` | The tutorial, as web pages: open `index.html`. 21 chapters; the last ones are challenges, their answers, and where to go next |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `LANGUAGE.txt` | A short language reference |
 | `EXTENDING.txt` | How to call C libraries, write your own, and add a builtin |

@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -102,6 +104,19 @@ print_value(a)</code></pre>
 [1, 2, 3, 4]</samp></pre>
 
 <p class="like"><strong>Python, Elixir</strong>Exactly what happens in Python, where <code>c = a[:]</code> makes the copy. In Elixir no list ever changes, so the question doesn't come up.</p>
+
+<p>That matters for functions like <code>list_sort</code>, which change the list that you give them. To keep yours as it is, sort a copy:</p>
+
+<pre><code class="edit">def top(list, count) do
+  sorted = list_sort(list_concat(list, []), func a, b -&gt; a &gt; b end)
+  list_slice(sorted, 0, count)
+end
+
+points = [12, 99, 7, 45, 60]
+print_value(top(points, 3))
+print_value(points)</code></pre>
+<pre class="output"><samp>[99, 60, 45]
+[12, 99, 7, 45, 60]</samp></pre>
 
 <h2 id="map-filter-and-reduce"><span class="number">6.2</span> map, filter and reduce</h2>
 
@@ -194,6 +209,60 @@ end
 print_value(counts)</code></pre>
 <pre class="output"><samp>%{"the" =&gt; 3, "cat" =&gt; 1, "and" =&gt; 2, "dog" =&gt; 1, "bird" =&gt; 1}</samp></pre>
 
+<p>A map can't be sorted, but a list of its pairs can. Go through the map, make a list of <code>[key, value]</code>, and sort that:</p>
+
+<pre><code class="edit">counts = %{"the" =&gt; 3, "cat" =&gt; 1, "bird" =&gt; 2}
+pairs = []
+for word, count in counts do: list_add(pairs, [word, count])
+list_sort(pairs, func a, b -&gt; list_get(a, 1) &gt; list_get(b, 1) end)
+
+for pair in pairs do
+  [word, count] = pair
+  print_string("#{string_pad(word, 6)}#{string_repeat("*", count)}")
+end</code></pre>
+<pre class="output"><samp>the   ***
+bird  **
+cat   *</samp></pre>
+
+<p>These work on the whole map:</p>
+
+<div class="wide"><table>
+<thead><tr><th>edit</th><th>Python</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>map_length(m)</code></td><td><code>len(m)</code></td><td>how many keys</td></tr>
+<tr><td><code>map_keys(m)</code></td><td><code>list(m)</code></td><td>a new list of the keys</td></tr>
+<tr><td><code>map_values(m)</code></td><td><code>list(m.values())</code></td><td>a new list of the values</td></tr>
+<tr><td><code>map_equal(m, n)</code></td><td><code>m == n</code></td><td>1 if they have the same keys with the same values</td></tr>
+<tr><td><code>map_remove(m, key)</code></td><td><code>m.pop(key, 0)</code></td><td>takes the key out, and gives its value</td></tr>
+</tbody></table></div>
+
+<pre><code class="edit">stock = %{"apples" =&gt; 5, "pears" =&gt; 0, "plums" =&gt; 12}
+
+print(map_length(stock))
+print_string(list_join(map_keys(stock), ", "))
+print(list_reduce(map_values(stock), 0, func sum, n -&gt; sum + n end))
+print(map_equal(stock, %{"plums" =&gt; 12, "pears" =&gt; 0, "apples" =&gt; 5}))</code></pre>
+<pre class="output"><samp>3
+apples, pears, plums
+17
+1</samp></pre>
+
+<p>A value can be a list. That's how you sort things into groups:</p>
+
+<pre><code class="edit">groups = %{}
+for name in ["Ada", "Grace", "Alan", "Mel", "George"] do
+  letter = string_slice(name, 0, 1)
+  unless map_has(groups, letter) do: map_set(groups, letter, [])
+  list_add(map_get(groups, letter), name)
+end
+
+for letter, names in groups do: print_string("#{letter}: #{list_join(names, ", ")}")</code></pre>
+<pre class="output"><samp>A: Ada, Alan
+G: Grace, George
+M: Mel</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>Python has <code>collections.Counter</code> and <code>defaultdict(list)</code> for these two, and Elixir has <code>Enum.frequencies</code> and <code>Enum.group_by</code>.</p>
+
 <p>Atoms make good keys, and maps can hold maps:</p>
 
 <pre><code class="edit">person = %{:name =&gt; "Ada", :address =&gt; %{:city =&gt; "London", :country =&gt; "England"}}
@@ -243,6 +312,40 @@ hello
 2</samp></pre>
 
 <p class="like"><strong>Elixir, Python, C</strong>Elixir can do this too, and it's one of the best things about it. In Python you'd reach for <code>struct.unpack</code>, and in C for a struct and <code>ntohs</code>.</p>
+
+<p>Numbers can be below 0 (<code>signed</code>), and they can be decimals (<code>float</code>). This is a message from a sensor, as a radio or a serial port gives it:</p>
+
+<pre><code class="edit">message = &lt;&lt;7, -125::16, 3.3::32-float&gt;&gt;
+
+&lt;&lt;sensor, tenths::16-signed, volts::32-float&gt;&gt; = message
+degrees = integer_to_float(tenths) /. 10.0
+print_string("sensor #{sensor}: #{float_to_string(degrees)} degrees, #{float_to_string(volts, 2)} volts")</code></pre>
+<pre class="output"><samp>sensor 7: -12.5 degrees, 3.30 volts</samp></pre>
+
+<p>Many formats are a row of records, each with its kind, its length, and then its data. One function can take off the first record, and call itself for the rest:</p>
+
+<pre><code class="edit">def show(&lt;&lt;&gt;&gt;) do: print_string("(the end)")
+def show(&lt;&lt;1, size, name::binary-size(size), rest::binary&gt;&gt;) do
+  print_string("a name: #{name}")
+  show(rest)
+end
+def show(&lt;&lt;2, 2, year::16, rest::binary&gt;&gt;) do
+  print_string("a year: #{year}")
+  show(rest)
+end
+def show(&lt;&lt;kind, size, _::binary-size(size), rest::binary&gt;&gt;) do
+  print_string("kind #{kind}, which I don't know: #{size} bytes")
+  show(rest)
+end
+
+show(&lt;&lt;1, 3, "Ada", 2, 2, 1815::16, 9, 4, 0, 0, 0, 0, 1, 3, "Mel"&gt;&gt;)</code></pre>
+<pre class="output"><samp>a name: Ada
+a year: 1815
+kind 9, which I don't know: 4 bytes
+a name: Mel
+(the end)</samp></pre>
+
+<p>A program that skips what it doesn't know still works when the format grows.</p>
 
 <p>It works in <code>case</code> as well. This tells what kind of file some bytes come from:</p>
 

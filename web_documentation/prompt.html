@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -58,6 +60,13 @@ make install    # runs all the tests, then copies them to ~/.local/bin</code></p
 <tr><td><code>edit_lang -i FILE.edit</code></td><td>runs a file, then opens the prompt with everything the file made</td></tr>
 <tr><td><code>edit_lang -e 'CODE'</code></td><td>runs code from the command line</td></tr>
 </tbody></table></div>
+
+<p>The last one is handy for a quick question. Words after the code are its <a href="prompt.html#arguments">arguments</a>:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang -e 'print(6 * 7)'</code>
+<samp>42</samp>
+<b>$ </b><code class="sh">edit_lang -e 'print_string(string_upper(argument(0)))' "good morning"</code>
+<samp>GOOD MORNING</samp></pre>
 
 <p class="like"><strong>Python</strong>Like Python, which has the same four: <code>python3</code>, <code>python3 FILE.py</code>, <code>python3 -i FILE.py</code> and <code>python3 -c 'CODE'</code>.</p>
 
@@ -89,7 +98,7 @@ make install    # runs all the tests, then copies them to ~/.local/bin</code></p
 <b>   ...: </b><code>end</code>
 <samp>describe(n) is defined</samp>
 <b>In [2]: </b><code>describe(7)</code>
-<samp>Out[2]: 94717501615120  "small"</samp></pre>
+<samp>Out[2]: 94809193434128  "small"</samp></pre>
 
 <p><code>describe</code> gave a text. A text in edit is the address of its letters, so the prompt shows you the address, and then the text that it found there.</p>
 
@@ -109,8 +118,14 @@ make install    # runs all the tests, then copies them to ~/.local/bin</code></p
 <tr><td><code>:history functions</code></td><td>the functions you made; <code>:history variables</code> your variables</td></tr>
 <tr><td><code>:source f</code></td><td>the source of your function <code>f</code></td></tr>
 <tr><td><code>:asm f</code></td><td>its machine code</td></tr>
+<tr><td><code>:history f</code>, <code>:revert f</code></td><td>the versions of <code>f</code>; back to the one before</td></tr>
+<tr><td><code>:trace f</code>, <code>:untrace f</code></td><td>shows each call of <code>f</code> while it runs; stops that</td></tr>
+<tr><td><code>:elf FILE</code>, <code>:elf FILE NAME</code></td><td>what's in a program or library; the code of one function in it</td></tr>
+<tr><td><code>:processes NAME</code></td><td>the programs that run now, with this in their name</td></tr>
+<tr><td><code>:hardware</code>, <code>:locations</code></td><td>what this computer is made of; where Linux tells about it</td></tr>
 <tr><td><code>:load FILE</code></td><td>runs a file</td></tr>
 <tr><td><code>:clear</code></td><td>empties the window</td></tr>
+<tr><td><code>:colors light</code></td><td>for a window with a light background; or <code>dark</code>, or <code>off</code></td></tr>
 <tr><td><code>:quit</code></td><td>leaves (<code>quit()</code> and Ctrl+D too)</td></tr>
 </tbody></table></div>
 
@@ -124,6 +139,8 @@ make install    # runs all the tests, then copies them to ~/.local/bin</code></p
   <li>Ctrl+R searches in everything you typed before.</li>
   <li>Ctrl+C stops a program that's running, or drops what you're typing.</li>
 </ul>
+
+<p>What you type is kept for the next time, in <code>~/.local/share/edit_lang/history</code>. An input that starts with a space isn't. To always have the colors for a light window, put <code>export EDIT_COLORS=light</code> in the settings of your shell.</p>
 
 <h2 id="your-first-file"><span class="number">2.5</span> Your first file</h2>
 
@@ -183,26 +200,109 @@ print_string("Hi, #{name}!")</code></pre>
 <b>$ </b><code class="sh">./hi Ada</code>
 <samp>Hi, Ada!</samp></pre>
 
-<p><code>hi</code> holds the machine code of your program. It runs on another computer with the same kind of processor, without edit_lang and without <code>hi.edit</code>. <code>-o NAME</code> gives it another name. Mistakes in the code show up now, because <code>--build</code> compiles everything.</p>
+<p><code>hi</code> holds the machine code of your program. It runs on another computer with the same kind of processor, without edit_lang and without <code>hi.edit</code>. <code>-o NAME</code> gives it another name.</p>
+
+<p><code>--build</code> compiles everything, so many mistakes show up now, and no program is made:</p>
+
+<p class="file">typo.edit</p>
+<pre><code class="edit">greeting = "Hi"
+print_string(greting)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build typo.edit</code>
+<samp>edit: typo.edit: line 2: undefined variable 'greting' (did you mean greeting?)</samp></pre>
+
+<p>A call of a function that doesn't exist is only a warning, because the program could still make that function with <code>rewrite</code> before it gets there:</p>
+
+<p class="file">typo.edit</p>
+<pre><code class="edit">def greet(name) do: print_string("Hi, #{name}!")
+
+greet("Ada")
+gret("Mel")</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build typo.edit</code>
+<samp>edit: typo.edit: line 4: warning: there's no function gret/1 (did you mean greet?). The program stops here with an error, unless it makes one first
+made typo from typo.edit (run it with ./typo)</samp>
+<b>$ </b><code class="sh">./typo</code>
+<samp>Hi, Ada!
+edit: typo.edit: undefined function gret/1, called from top level, line 4 (did you mean greet?)</samp></pre>
+
+<p><code>:help build</code> at the prompt has all of this in short.</p>
 
 <p>It's about 1 MB, because the builtins and the compiler come along. So a program can still rewrite itself, as in <a href="self_rewriting.html">the chapter on that</a>.</p>
 
 <p>Your source stays out of the file. Only a program that uses <code>source</code>, <code>inspect_ast</code>, <code>inspect_all</code>, <code>rename</code>, <code>revert</code> or <code>snapshot</code> gets the source of its functions put in, because those work with it, and <code>--build</code> says so. The texts and the names of functions can always be read in the file, so don't keep a password in it.</p>
 
+<p>In the file, each of your functions has its own name. Edit can read that back, and so can <code>objdump</code> and <code>gdb</code>:</p>
+
+<p class="file">greeter.edit</p>
+<pre><code class="edit">def greet(name) do: print_string("Hi, #{name}!")
+greet("Ada")</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build greeter.edit</code>
+<samp>made greeter from greeter.edit (run it with ./greeter)</samp>
+<b>$ </b><code class="sh">edit_lang -e 'print_string(map_get(elf_function("greeter", "greet/1"), "name"))'</code>
+<samp>greet/1</samp>
+<b>$ </b><code class="sh">objdump -d greeter | grep 'greet/1&gt;:' | cut -d ' ' -f 2</code>
+<samp>&lt;greet/1&gt;:</samp></pre>
+
 <p class="like"><strong>Rust, Python, Elixir</strong>Go's <code>go build</code> and Rust's <code>cargo build</code> also give you one file with machine code to hand out, and Go puts its runtime in too. Python's PyInstaller and Elixir's <code>escript</code> pack your code for an interpreter or a virtual machine instead.</p>
 
-<h2 id="making-a-program-for-another-processor"><span class="number">2.8</span> Making a program for another processor</h2>
+<h2 id="a-tool-to-hand-out"><span class="number">2.8</span> A tool to hand out</h2>
+
+<p>Here is a whole small tool, made with what's on this page. It shows the fingerprint of files, a number that changes completely when anything in the file changes:</p>
+
+<p class="file">checksum.edit</p>
+<pre><code class="edit"># checksum FILE...    the sha256 of each file, written as sha256sum writes it
+if argument_count() == 0 do
+  print_string("usage: checksum FILE...")
+  exit(2)
+end
+
+code = 0
+for i in range(argument_count()) do
+  path = argument(i)
+  if file_exists(path) do
+    print_string("#{hash_file(path, "sha256")}  #{path}")
+  else
+    print_string("checksum: there's no #{path}")
+    code = 1
+  end
+end
+exit(code)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build checksum.edit</code>
+<samp>made checksum from checksum.edit (run it with ./checksum)</samp>
+<b>$ </b><code class="sh">./checksum hello.edit greet.edit</code>
+<samp>6e33ec84cb3f22dcda2d62466f91d77c737097a75272250e1eb9fb429fec578c  hello.edit
+6cb08450742cf343c80fed09779a6c17f1992feac7d6443c9692cb869470116a  greet.edit</samp>
+<b>$ </b><code class="sh">sha256sum hello.edit</code>
+<samp>6e33ec84cb3f22dcda2d62466f91d77c737097a75272250e1eb9fb429fec578c  hello.edit</samp>
+<b>$ </b><code class="sh">./checksum hello.edit nothing.txt; echo "exit code: $?"</code>
+<samp>6e33ec84cb3f22dcda2d62466f91d77c737097a75272250e1eb9fb429fec578c  hello.edit
+checksum: there's no nothing.txt
+exit code: 1</samp></pre>
+
+<p><code>sha256sum</code> agrees. The exit code tells a script whether everything went well: 0 is fine, and any other number isn't.</p>
+
+<h2 id="making-a-program-for-another-processor"><span class="number">2.9</span> Making a program for another processor</h2>
 
 <p><code>--target</code> says which processor the program is for. On an ordinary PC, this makes one for a Raspberry Pi with a 64-bit system:</p>
 
-<pre class="session"><b>$ </b><code class="sh">edit_lang --build hi.edit --target=ARM64</code>
-<samp>made hi for ARM64 from hi.edit (it runs on Linux on ARM64)</samp></pre>
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build hi.edit --target=ARM64 -o hi_arm</code>
+<samp>made hi_arm for ARM64 from hi.edit (it runs on Linux on ARM64)</samp>
+<b>$ </b><code class="sh">edit_lang -e 'print_string(map_get(elf_info("hi_arm"), "processor"))'</code>
+<samp>arm64</samp></pre>
 
 <p>The other name is <code>--target=x86-64</code>. Without <code>--target</code>, the program is for the computer you're on.</p>
 
 <p>The builtins are written in C, so edit_lang needs a copy of itself for the other processor. <code>make</code> in edit's source folder makes it if there's a C compiler for that processor. On Debian and Ubuntu that's <code>sudo apt install gcc-aarch64-linux-gnu</code>. If the copy isn't there, <code>--build</code> says what to do. The README has a section "Programs for another processor".</p>
 
-<p>In a program that runs on both, <code>__machine__</code> tells which one it is: <code>"x86-64"</code> or <code>"ARM64"</code>. You need that for <code>system_call</code>, whose numbers differ, and for <code>patch_hex</code>.</p>
+<p>In a program that runs on both, <code>__machine__</code> tells which one it is: <code>"x86-64"</code> or <code>"ARM64"</code>. You need that for <code>system_call</code>, whose numbers differ, and for <code>patch_hex</code>:</p>
+
+<pre><code class="edit"># getpid, the number of this program, has another number on each processor
+getpid = if string_equal(__machine__, "ARM64") do: 172 else: 39
+print(system_call(getpid, 0, 0, 0, 0, 0) == map_get(process_info(), "pid"))</code></pre>
+<pre class="output"><samp>1</samp></pre>
 
 <p class="like"><strong>Rust, C</strong>Go does this with <code>GOARCH=arm64 go build</code>, and Rust with <code>cargo build --target aarch64-unknown-linux-gnu</code>. For C you use another compiler, <code>aarch64-linux-gnu-gcc</code>.</p>
 

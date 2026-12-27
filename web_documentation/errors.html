@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -105,6 +107,48 @@ end
 print(number_of_lines("/no/such/file"))</code></pre>
 <pre class="output"><samp>0</samp></pre>
 
+<p>Put the <code>try</code> inside the loop, and one bad line doesn't stop the others. <code>raise</code> is how a function says that it can't do its work:</p>
+
+<pre><code class="edit">def to_age(text) do
+  age = string_to_integer(text)
+  if not string_equal("#{age}", text) do: raise("\"#{text}\" isn't a whole number")
+  if age &lt; 0 or age &gt; 150 do: raise("#{age} can't be an age")
+  age
+end
+
+good = 0
+for text in ["36", "forty", "200", "7"] do
+  try do
+    print(to_age(text))
+    good += 1
+  rescue problem
+    print_string("skipped: #{problem}")
+  end
+end
+print_string("#{good} were fine")</code></pre>
+<pre class="output"><samp>36
+skipped: "forty" isn't a whole number
+skipped: 200 can't be an age
+7
+2 were fine</samp></pre>
+
+<p><code>string_to_integer</code> stops at the first letter that doesn't fit, and gives 0 for "forty". That's why <code>to_age</code> turns the number back into a text, and looks whether it's still the same.</p>
+
+<p>Functions such as <code>open</code> and <code>write_file</code> give a negative number when something goes wrong. If you'd rather have an error, one small function does it:</p>
+
+<pre><code class="edit">def must(code, what) do
+  if code &lt; 0 do: raise("#{what}: #{error_text(code)}")
+  code
+end
+
+try do
+  must(write_file("notes.txt", "hello"), "saving notes.txt")
+  must(write_file("/no/such/folder/notes.txt", "hello"), "saving the copy")
+rescue problem
+  print_string(problem)
+end</code></pre>
+<pre class="output"><samp>saving the copy: No such file or directory</samp></pre>
+
 <p>It even catches errors that would end a C program for good, like using a wrong address:</p>
 
 <pre><code class="edit">print(try do: load_word(8) rescue: -1)</code></pre>
@@ -112,7 +156,23 @@ print(number_of_lines("/no/such/file"))</code></pre>
 
 <p class="note careful"><strong>Careful</strong> If a program wrote over memory that wasn't its own, <code>rescue</code> can't undo that.</p>
 
-<p>There's no <code>finally</code> as in Python or <code>after</code> as in Elixir. Put the clean-up behind the <code>try</code>, because the program goes on there in both cases.</p>
+<p>There's no <code>finally</code> as in Python or <code>after</code> as in Elixir. Put the clean-up behind the <code>try</code>, because the program goes on there in both cases:</p>
+
+<pre><code class="edit">write_file("numbers.txt", "10\n5\n0\n")
+fd = open("numbers.txt", :read)
+sum = try do
+  buffer = allocate(100)
+  read(fd, buffer, 99)
+  list_reduce(string_split(string_trim(buffer), "\n"), 0, func sum, n -&gt; sum + 100 / string_to_integer(n) end)
+rescue problem
+  print_string("no sum: #{problem}")
+  -1
+end
+close(fd)          # in both cases
+delete_file("numbers.txt")
+print(sum)</code></pre>
+<pre class="output"><samp>no sum: arithmetic fault (division by zero, or the smallest integer divided by -1) in func/2, line 6
+-1</samp></pre>
 
 <h2 id="assert"><span class="number">10.3</span> assert</h2>
 
@@ -161,6 +221,18 @@ untrace(:factorial)</code></pre>
 <b>In [2]: </b><code>print_string(__debug__)</code>
 <samp>input: 5 / 0
 last error: arithmetic fault (division by zero, or the smallest integer divided by -1) in top level, line 1</samp></pre>
+
+<p>It works in a program too, and also knows an error that a <code>rescue</code> caught. If errors are long, <code>__debug__length__</code> says how many lines to keep. It's the only one of these names that you can set:</p>
+
+<pre><code class="edit">print(__debug__ == nil)
+try do: list_get([1, 2], 9) rescue: 0
+print_string(__debug__)
+
+print(__debug__length__)
+__debug__length__ = 40</code></pre>
+<pre class="output"><samp>1
+last error: list_get: there's no item 9, the list has 0 to 1, called from top level, line 2
+16</samp></pre>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="input_output.html"><span>Previous</span> Input, output and files</a>

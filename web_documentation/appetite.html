@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -68,19 +70,39 @@ def total() do
   5000000050000000
 end</samp></pre>
 
-<p>The first call takes about a second. The second takes no time at all, because the loop is gone: all that's left of <code>total</code> is a number. <a href="self_rewriting.html">Chapter 11</a> explains <code>alter</code> and <code>bake</code>.</p>
+<p>The first call takes about a second. The second takes no time at all, because the loop is gone: all that's left of <code>total</code> is a number. <a href="self_rewriting.html">Chapter 12</a> explains <code>alter</code> and <code>bake</code>.</p>
 
-<h2 id="what-edit-is-good-at"><span class="number">1.2</span> What edit is good at</h2>
+<h2 id="an-everyday-program"><span class="number">1.2</span> An everyday program</h2>
+
+<p>Not everything has to be strange. This one looks for lines in a file:</p>
+
+<p class="file">diary.edit</p>
+<pre><code class="edit">write_file("diary.txt", "Rain in the morning\nSun at noon\nMore rain at night\n")
+
+lines = string_split(string_trim(read_file("diary.txt")), "\n")
+rainy = list_filter(lines, func line -&gt; string_contains(string_lower(line), "rain") end)
+
+print_string("#{list_length(rainy)} of #{list_length(lines)} lines are about rain:")
+for line in rainy do: print_string("  #{line}")</code></pre>
+<pre class="output"><samp>2 of 3 lines are about rain:
+  Rain in the morning
+  More rain at night</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>If you know Python or Elixir, you could probably read this without a tutorial. That's the idea.</p>
+
+<h2 id="what-edit-is-good-at"><span class="number">1.3</span> What edit is good at</h2>
 
 <ul>
   <li>Reading binary data: files, firmware, network packets, devices.</li>
   <li>Looking at machine code, its own and that of other machines, from a Commodore 64 to a phone.</li>
   <li>Code that changes while it runs.</li>
   <li>Learning what a computer really does with <code>x + 10</code>.</li>
+  <li>Finding out what happened: fingerprints of files, deleted pictures, texts in the memory of a program.</li>
+  <li>Small tools that you can hand out. <code>--build</code> makes one file of your program, with machine code in it, for x86-64 or ARM64.</li>
   <li>Everyday scripts too. It has lists, maps, files, JSON and https.</li>
 </ul>
 
-<h2 id="what-s-different-from-what-you-know"><span class="number">1.3</span> What's different from what you know</h2>
+<h2 id="what-s-different-from-what-you-know"><span class="number">1.4</span> What's different from what you know</h2>
 
 <div class="wide"><table>
 <thead><tr><th></th><th>Python</th><th>Elixir</th><th>C</th><th>edit</th></tr></thead>
@@ -97,10 +119,10 @@ end</samp></pre>
 
 <ul>
   <li>Nothing marks what a word means. <code>65</code> can be a number, a letter or part of an address. The function you give it to decides. <code>print</code> shows a number, and <code>print_string</code> shows a text.</li>
-  <li>Memory that you make stays until you give it back or the program ends. For small programs you can ignore this. <a href="memory.html">Chapter 10</a> is about it.</li>
+  <li>Memory that you make stays until you give it back or the program ends. For small programs you can ignore this. <a href="memory.html">Chapter 11</a> is about it.</li>
 </ul>
 
-<h2 id="who-was-mel"><span class="number">1.4</span> Who was Mel?</h2>
+<h2 id="who-was-mel"><span class="number">1.5</span> Who was Mel?</h2>
 
 <p>Edit is inspired by Mel Kaye, a programmer of the 1950s who wrote programs for the LGP-30 in raw hexadecimal, and let them change their own instructions while they ran. In edit, the 10 in <code>x + 10</code> really is the byte <code>0a</code> in the machine code. You'll change that byte yourself in <a href="machine_code.html">a later chapter</a>.</p>
 

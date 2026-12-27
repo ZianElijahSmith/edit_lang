@@ -32,16 +32,18 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html" aria-current="page">What now?</a></li>
     </ol>
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">19.</span> What now?</h1>
+<h1><span class="number">21.</span> What now?</h1>
 
 <p>You've seen most of the language. These are good places to go next.</p>
 
-<h2 id="the-examples"><span class="number">19.1</span> The examples</h2>
+<h2 id="the-examples"><span class="number">21.1</span> The examples</h2>
 
 <p>The edit_lang folder has small programs, from easy to advanced. Read one, run it, then change it:</p>
 
@@ -63,7 +65,7 @@
 <tr><td><code>14_evidence.edit</code></td><td>forensics, with the package <code>evidence</code></td></tr>
 </tbody></table></div>
 
-<h2 id="the-documents"><span class="number">19.2</span> The documents</h2>
+<h2 id="the-documents"><span class="number">21.2</span> The documents</h2>
 
 <ul>
   <li><code>packages/evidence/evidence.edit</code> is a small package to read, use and copy from.</li>
@@ -74,46 +76,23 @@
   <li><code>:help NAME</code> at the prompt has an example for every function and every keyword.</li>
 </ul>
 
-<h2 id="things-to-try"><span class="number">19.3</span> Things to try</h2>
+<h2 id="things-to-try"><span class="number">21.3</span> Things to try</h2>
+
+<p>If you haven't solved them yet, the <a href="challenges.html">challenges</a> are the best next step: 30 questions, each with <a href="answers.html">an answer</a>. These are bigger, and nobody has written the answers down:</p>
 
 <ol>
-  <li>Write a guessing game: <code>random(100)</code> chooses a number, and <code>read_line()</code> asks for a guess.</li>
-  <li>Count how often each word is in a text file, and show the ten most common ones.</li>
-  <li>Write a function that counts its own calls, by using <code>alter</code> on itself.</li>
-  <li>Take the width and height out of a PNG file. They're two 32-bit numbers, highest byte first, 16 bytes from the start.</li>
+  <li>Write a game: the computer thinks of a number with <code>random(100)</code>, and <code>read_line()</code> asks for your guess. Then turn it around, and let the computer guess yours.</li>
   <li>Put functions that you use often into a <a href="packages.html#writing-a-package">package of your own</a>, with a test.</li>
-  <li>Turn a <code>&lt;</code> into a <code>&lt;=</code> in a running function, with one byte. <code>inspect_asm</code> shows you both.</li>
+  <li>Make a tool that you miss in the shell, and hand it to a friend with <a href="prompt.html#making-a-program-that-runs-by-itself"><code>--build</code></a>.</li>
+  <li>Pick a file format that you use every day, such as a zip file, a sound or a photo. Find its description, and write a program that shows what's inside.</li>
+  <li>Take a function of yours that's called very often. Let the program find out while it runs which values it always gets, and let it write a shorter version for those.</li>
+  <li>Take a small C program of yours apart with <code>:elf</code>, and find each <code>if</code> of the source in the machine code.</li>
 </ol>
-
-<p>Here's one answer to number 3. Try it yourself before you look:</p>
-
-<pre><code class="edit">def count() do
-  alter count() do 1 end
-  0
-end
-
-def next_count() do
-  n = count() + 1
-  alter count() do bake(n) end
-  n
-end
-
-alter count() do 0 end
-next_count()
-next_count()
-print(next_count())
-write_string(source(:count))</code></pre>
-<pre class="output"><samp>3
-def count() do
-  3
-end</samp></pre>
-
-<p>The number of calls isn't in a variable. It's in the machine code of <code>count</code>.</p>
 
 <p>Have fun, and look at the bytes now and then.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
-      <a rel="prev" href="comparison.html"><span>Previous</span> Edit next to Python, Elixir and C</a>
+      <a rel="prev" href="answers.html"><span>Previous</span> Answers to the challenges</a>
     </nav>
   </main>
 </body>

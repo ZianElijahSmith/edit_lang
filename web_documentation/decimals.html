@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html" aria-current="page">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -81,6 +83,32 @@ print_float(float_round(2.675, 1))</code></pre>
 2.7</samp></pre>
 
 <ul>
+  <li>To get an average, make decimals of the numbers before you divide:</li>
+</ul>
+
+<pre><code class="edit">def average(numbers) do
+  sum = list_reduce(numbers, 0.0, func sum, n -&gt; sum +. n end)
+  sum /. integer_to_float(list_length(numbers))
+end
+
+# how far the numbers are from their average: the standard deviation
+def spread(numbers) do
+  middle = average(numbers)
+  squares = list_map(numbers, func n -&gt; (n -. middle) *. (n -. middle) end)
+  float_sqrt(average(squares))
+end
+
+heights = [1.62, 1.75, 1.81, 1.68]
+print_string(float_to_string(average(heights), 3))
+print_string(float_to_string(spread(heights), 3))
+print_float(list_reduce(heights, 0.0, func a, b -&gt; float_maximum(a, b) end))
+print_float(list_reduce(heights, 9.0, func a, b -&gt; float_minimum(a, b) end))</code></pre>
+<pre class="output"><samp>1.715
+0.072
+1.81
+1.62</samp></pre>
+
+<ul>
   <li>For money, count whole cents, and put the point in when you print:</li>
 </ul>
 
@@ -114,7 +142,53 @@ print_float(x +. 1.0)</code></pre>
 
 <p class="like"><strong>C, Python, Elixir, OCaml</strong>C knows the type of a variable, so it changes a whole number into a decimal when you mix them. Python and Elixir do so while the program runs. OCaml is as strict as edit, but it can see through the variables.</p>
 
-<h2 id="infinity-and-nan"><span class="number">17.4</span> Infinity and nan</h2>
+<h2 id="a-closer-and-closer-answer"><span class="number">17.4</span> A closer and closer answer</h2>
+
+<p>Many answers in mathematics come from a guess that gets better in every round. This is how you can work out a square root with only <code>+.</code> and <code>/.</code>. The method is much older than computers:</p>
+
+<pre><code class="edit">def root(x) do
+  guess = x
+  while float_absolute(guess *. guess -. x) &gt;. 0.0000001 do
+    guess = (guess +. x /. guess) /. 2.0
+    print_float(guess)
+  end
+  guess
+end
+
+print_string(float_to_string(root(2.0) -. float_sqrt(2.0), 6))</code></pre>
+<pre class="output"><samp>1.5
+1.4166666666666665
+1.4142156862745097
+1.4142135623746899
+0.000000</samp></pre>
+
+<p>In each round, about twice as many digits are right. <code>float_sqrt</code> gives the same in one instruction of the processor. For <code>sin</code>, <code>pow</code> and the others, call <a href="builtins.html#functions-from-c">the C library</a>:</p>
+
+<pre><code class="edit">sin = library_function(library_open(""), "double sin(double x)")
+pi = 3.141592653589793
+
+for degrees in [0, 30, 90] do
+  print_string("#{degrees}: #{float_to_string(sin.(integer_to_float(degrees) *. pi /. 180.0), 3)}")
+end</code></pre>
+<pre class="output"><samp>0: 0.000
+30: 0.500
+90: 1.000</samp></pre>
+
+<h2 id="decimals-in-files-and-devices"><span class="number">17.5</span> Decimals in files and devices</h2>
+
+<p>Sensors, pictures and sound files often keep decimals in 32 bits, not 64. A <a href="data_structures.html#binaries">binary</a> reads and writes both kinds. With 32 bits, about 7 digits are right:</p>
+
+<pre><code class="edit">packet = &lt;&lt;21.4::32-float-little&gt;&gt;
+hex_dump(packet, 4)
+
+&lt;&lt;warm::32-float-little&gt;&gt; = packet
+print_float(warm)
+print_string(float_to_string(warm, 1))</code></pre>
+<pre class="output"><samp>00000000: 3333 ab41                                33.A
+21.399999618530273
+21.4</samp></pre>
+
+<h2 id="infinity-and-nan"><span class="number">17.6</span> Infinity and nan</h2>
 
 <pre><code class="edit">print_float(1.0 /. 0.0)
 nan = 0.0 /. 0.0

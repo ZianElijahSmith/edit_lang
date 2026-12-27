@@ -79,6 +79,7 @@ pre + .output { border-top: 0; border-radius: 0 0 4px 4px; background: var(--pap
 table { border-collapse: collapse; width: 100%; font: .9375rem/1.45 var(--plain); }
 th, td { text-align: left; vertical-align: top; padding: .45rem .8rem .45rem 0; border-bottom: 1px solid var(--line); }
 td code, th code { background: none; padding: 0; }
+.names td:first-child code { overflow-wrap: normal; }   /* tables of functions or names: these stay whole */
 
 .contents > li { font: 600 1.0625rem var(--plain); margin-bottom: .9rem; }
 .contents ul { font-weight: 400; font-size: .9375rem; margin: .25rem 0 0; padding-left: 1.1rem; }

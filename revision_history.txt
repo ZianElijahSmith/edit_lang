@@ -31,6 +31,12 @@ engine
   (ast, asm, hex, binary).
 
 
+2026-12-24: README and NOTES written out  [780c238]
+---------------------------------------------------
+- Both were rewritten: what a word is, building, the builtins, the examples, and how it
+  differs from Alter. No change in what edit_lang does.
+
+
 2026-12-24: The prompt and crash reports  [2fdb649]
 ---------------------------------------------------
 
@@ -229,6 +235,12 @@ still not covered
   sockets. The fix would be to allow exactly Android's network helpers' sockets.
 - Example 06 is still skipped on the phone: the test can't find a file the size of
   the one edit read there (2,479,808 bytes).
+
+
+2026-12-25: README  [73e6deb, 3b01780, ec35db7, 5b904f1]
+--------------------------------------------------------
+- A demo video, and a use case: security research and capture-the-flag challenges.
+- Why edit_lang is written in C and not in Rust (taken out again with ab1630a).
 
 
 2026-12-25: three fixes on the way to 1.0  [d90ff59]
@@ -745,6 +757,12 @@ tests now
 - edit: 251 (13 new). melbox: 105. prompt at a terminal: 42. Not run on the phone yet.
 
 
+2026-12-26: README, and no videos in the repository  [cea8546, 8b6a7e6]
+-----------------------------------------------------------------------
+- The README shows a newer demo video. The four files of demo 4 are out of the
+  repository (58 MB).
+
+
 2026-12-26: everyday functions, modules, https, and code of other machines  [59a4096]
 -------------------------------------------------------------------------------------
 
@@ -979,8 +997,8 @@ tests now
   a terminal: 46. Not run on the phone yet.
 
 
-2026-12-27: --build makes machine code, also for ARM64
-------------------------------------------------------
+2026-12-27: --build makes machine code, also for ARM64  [767771d]
+-----------------------------------------------------------------
 
 new
 - edit_lang --build FILE.edit puts machine code in the program, as a C compiler does. Before, it
@@ -1003,3 +1021,37 @@ tests now
 - edit: 373 (16 more), 359 for ARM64 in an emulator, 367 with the sanitizers. melbox: 124. prompt at
   a terminal: 46. Two of the 373 run an ARM64 program, and need RUN_ARM64 (README.md).
   Not run on the phone or on another ARM64 computer yet.
+
+
+2026-12-27: more examples, and challenges with answers
+------------------------------------------------------
+
+new in web_documentation
+- Two chapters near the end: 30 challenges, from fizz and buzz to a program built for two
+  processors, and an answer to each, with the reason why it works and often a second way. 21
+  chapters now.
+- Nearly twice as many examples, and longer ones: a checksum tool made with --build, a log reader, a
+  to-do list, a hex viewer, a web client and its server, a program that learns by rewriting itself,
+  one that tries out faster versions of its own function, and one that changes a program while it
+  runs.
+- Chapter 14 ends with a list of all the functions, made from the lines of :help. Chapter 16 has the
+  25 names for the hardware, with their paths.
+
+fixed
+- Links such as "Chapter 10" had wrong numbers since the chapters about packages and forensics
+  came in.
+- --build doesn't find every mistake: a call of a function that isn't there is an error only when
+  the program gets to it, because rewrite could still make that function. The README, LANGUAGE.txt
+  and chapter 2 say so now.
+- --build now warns about such a call, with the line and the name that was probably meant.
+- list_reduce(x, 0, :maximum) gets the right hint: func a, b -> maximum(a, b) end. It showed one
+  value, however many the func gets. If edit's function can't take that many, the hint says so.
+- LANGUAGE.txt had the notes about "flow" and "target" below the wrong functions.
+- :help value_to_json said that print_value shows decimals with their point. The prompt does.
+
+new in edit_lang
+- :help build explains --build and --target. "main" had only a few words about them.
+
+tests now
+- edit: 376 (3 new). melbox: 124. prompt at a terminal: 46. Not run on ARM64 this time: the changes
+  are the same for both processors.

@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Challenges - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html" aria-current="page">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">19.</span> Challenges</h1>
+
+<p>Reading is one thing, and writing a program yourself is another. Here are 30 questions, from easy to hard. Each group practices some of the chapters, so you can do it right after you've read those.</p>
+
+<p>Every question says what the program should do, and what it should print. Write it in a file, run it, and compare. If you're stuck, read the hint, then the chapter. The <a href="answers.html">next chapter</a> has an answer to each, with the reason why it works. Yours may look different and still be right: what counts is what it prints.</p>
+
+<p>Two of the files that the questions use are these. Put them in the folder where you work.</p>
+
+<p class="file">story.txt</p>
+<pre><code class="other">The old mill stood by the river.
+Nobody had used it for years.
+One night a light went on in the mill,
+and the wheel began to turn.</code></pre>
+
+<p class="file">expenses.csv</p>
+<pre><code class="other">food,1250
+travel,4800
+food,890
+books,2100
+travel,350
+food,1475</code></pre>
+
+<h2 id="the-basics"><span class="number">19.1</span> The basics</h2>
+
+<p>These need <a href="introduction.html">chapter 3</a> and <a href="control_flow.html">chapter 4</a>.</p>
+
+<h3 id="fizz"><span class="number">1.</span> Fizz and buzz</h3>
+
+<p>Go through the numbers from 1 to 15, and print one line for each. For a number that 3 divides, print <code>fizz</code> instead. If 5 divides it, print <code>buzz</code>, and if both do, <code>fizzbuzz</code>.</p>
+
+<pre class="output"><samp>1
+2
+fizz
+4
+buzz
+fizz
+7
+8
+fizz
+buzz
+11
+fizz
+13
+14
+fizzbuzz</samp></pre>
+
+<p><a href="answers.html#fizz">The answer to number 1</a></p>
+
+<h3 id="leap-years"><span class="number">2.</span> Leap years</h3>
+
+<p>Every fourth year has a February 29. But a year that 100 divides doesn't, unless 400 divides it too. Write a function <code>leap(year)</code>, and use it for the years 1900, 2000, 2024 and 2026:</p>
+
+<pre class="output"><samp>1900: 365 days
+2000: 366 days
+2024: 366 days
+2026: 365 days</samp></pre>
+
+<p><a href="answers.html#leap-years">The answer to number 2</a></p>
+
+<h3 id="halving"><span class="number">3.</span> Guess a number</h3>
+
+<p>Someone thinks of a number from 1 to 100. You guess, and hear "too high" or "too low". The best first guess is 50, in the middle, because it always leaves only half of the numbers. Write a function <code>find(secret)</code> that guesses like that, and call it with 37:</p>
+
+<pre class="output"><samp>50 is too high
+25 is too low
+37 is right, after 3 guesses</samp></pre>
+
+<p>Try it with 1 and with 100 too. It never needs more than 7 guesses.</p>
+
+<p><strong>Hint:</strong> keep the lowest and the highest number that are still possible, in two variables. The next guess is halfway between them.</p>
+
+<p><a href="answers.html#halving">The answer to number 3</a></p>
+
+<h2 id="texts"><span class="number">19.2</span> Texts</h2>
+
+<p>These need <a href="introduction.html#text">the part about text</a>, and <code>:help text</code>.</p>
+
+<h3 id="palindrome"><span class="number">4.</span> The same in both directions</h3>
+
+<p>Write a function <code>palindrome(text)</code>. It gives true if the letters are the same from front to back and from back to front. Spaces, and capital or small letters, don't count.</p>
+
+<pre class="output"><samp>Step on no pets: yes
+Was it a cat I saw: yes
+Edit is a language: no</samp></pre>
+
+<p><a href="answers.html#palindrome">The answer to number 4</a></p>
+
+<h3 id="shift-letters"><span class="number">5.</span> A very old secret code</h3>
+
+<p>Replace each letter by the one that comes three places later in the alphabet: a becomes d, and z becomes c. Capital letters stay capital, and everything that's not a letter stays as it is. Write <code>shift(text, places)</code>, so that a negative number of places turns it back.</p>
+
+<p>Show the text <code>Meet at the zoo!</code> with 3 places, and that same text turned back:</p>
+
+<pre class="output"><samp>Phhw dw wkh crr!
+Meet at the zoo!</samp></pre>
+
+<p><strong>Hint:</strong> <code>string_byte("a", 0)</code> is 97. <code>(x + 26) % 26</code> is between 0 and 25, also when x is a little below 0. <code>&lt;&lt;number&gt;&gt;</code> is a text with one letter, made from its number.</p>
+
+<p><a href="answers.html#shift-letters">The answer to number 5</a></p>
+
+<h2 id="lists-and-maps"><span class="number">19.3</span> Lists and maps</h2>
+
+<p>These need <a href="data_structures.html">chapter 6</a>.</p>
+
+<h3 id="no-doubles"><span class="number">6.</span> Each one only once</h3>
+
+<p>Write a function <code>once_each(list)</code> that gives a new list without the doubles. The first of each stays where it was, and the list that goes in doesn't change.</p>
+
+<pre><code class="edit">names = ["Mel", "Ada", "Mel", "Grace", "Ada"]
+print_value(once_each(names))
+print_value(names)</code></pre>
+
+<pre class="output"><samp>["Mel", "Ada", "Grace"]
+["Mel", "Ada", "Mel", "Grace", "Ada"]</samp></pre>
+
+<p><a href="answers.html#no-doubles">The answer to number 6</a></p>
+
+<h3 id="anagrams"><span class="number">7.</span> Words with the same letters</h3>
+
+<p>"listen" and "silent" have the same letters. Put such words together. The list is <code>["listen", "stone", "silent", "notes", "apple", "enlist"]</code>, and only groups of two or more words are printed:</p>
+
+<pre class="output"><samp>listen, silent, enlist
+stone, notes</samp></pre>
+
+<p><strong>Hint:</strong> sort the letters of each word. Words that belong together then become the same text, and that's a good key for a map.</p>
+
+<p><a href="answers.html#anagrams">The answer to number 7</a></p>
+
+<h3 id="brackets"><span class="number">8.</span> Do the brackets fit?</h3>
+
+<p>Write a function <code>balanced(text)</code>. It's true if every <code>(</code>, <code>[</code> and <code>{</code> is closed by the right one, in the right order. Other letters don't count.</p>
+
+<pre class="output"><samp>total(x[0]) * {1 + 2}: yes
+(a[b)c]: no
+((a): no
+: yes</samp></pre>
+
+<p>The last text is empty. Nothing is open there, so it's fine.</p>
+
+<p><strong>Hint:</strong> use a list as a stack. An opening bracket goes on it. A closing one has to fit what comes off.</p>
+
+<p><a href="answers.html#brackets">The answer to number 8</a></p>
+
+<h2 id="functions-and-funcs"><span class="number">19.4</span> Functions and funcs</h2>
+
+<p>These need <a href="functions.html">chapter 5</a>.</p>
+
+<h3 id="power"><span class="number">9.</span> Fewer multiplications</h3>
+
+<p><code>x</code> to the power of 10 is ten times <code>x</code>, multiplied. But it's also the square of <code>x</code> to the power of 5, and so you need far fewer steps. Write <code>power(x, n)</code> with that idea, and with clauses instead of <code>if</code>. Let an attribute <code>@steps</code> count the multiplications.</p>
+
+<p>Print 3 to the power of 20, and the number of multiplications. It has to be less than 20:</p>
+
+<pre class="output"><samp>3486784401
+6</samp></pre>
+
+<p><strong>Hint:</strong> there are three cases. For n = 0 the answer is 1. If n is even, square the power with half of n. If it's odd, it's x times the power with n - 1.</p>
+
+<p><a href="answers.html#power">The answer to number 9</a></p>
+
+<h3 id="assembly-line"><span class="number">10.</span> An assembly line</h3>
+
+<p>Write <code>through(x, functions)</code>. It gives x to the first function in a list, that answer to the second one, and so on, and gives the last answer. Write also <code>times(n)</code> and <code>plus(n)</code>, which each <em>make</em> a function.</p>
+
+<pre><code class="edit">print(through(5, [plus(1), times(10), func x -&gt; x - 4 end]))
+print(through(5, []))</code></pre>
+
+<pre class="output"><samp>56
+5</samp></pre>
+
+<p><a href="answers.html#assembly-line">The answer to number 10</a></p>
+
+<h2 id="files-and-programs"><span class="number">19.5</span> Files and programs</h2>
+
+<p>These need <a href="input_output.html">chapter 9</a>, and <a href="prompt.html#arguments">the part about arguments in chapter 2</a>.</p>
+
+<h3 id="expenses"><span class="number">11.</span> Where the money went</h3>
+
+<p>Read <code>expenses.csv</code> from the top of this page. Each line is a kind and an amount in cents. Add up the amounts of each kind, and print them with the highest first, as dollars, in two neat columns:</p>
+
+<pre class="output"><samp>travel     51.50
+food       36.15
+books      21.00</samp></pre>
+
+<p>The first column is 8 letters wide, and the second one 8 as well.</p>
+
+<p><a href="answers.html#expenses">The answer to number 11</a></p>
+
+<h3 id="last-lines"><span class="number">12.</span> The end of a file</h3>
+
+<p>Write a tool <code>last.edit</code> that shows the last lines of a file. It gets the name of the file and the number of lines. When it's used wrongly, or when there's no such file, it says so and ends with an exit code that isn't 0:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang last.edit story.txt 2</code>
+<samp>One night a light went on in the mill,</samp>
+<samp>and the wheel began to turn.</samp>
+<b>$ </b><code class="sh">edit_lang last.edit; echo "exit code: $?"</code>
+<samp>usage: last.edit FILE COUNT</samp>
+<samp>exit code: 2</samp>
+<b>$ </b><code class="sh">edit_lang last.edit nothing.txt 2; echo "exit code: $?"</code>
+<samp>last.edit: there's no nothing.txt</samp>
+<samp>exit code: 1</samp></pre>
+
+<p>What should it do for 100 lines, when the file has only 4?</p>
+
+<p><a href="answers.html#last-lines">The answer to number 12</a></p>
+
+<h3 id="json-report"><span class="number">13.</span> From JSON to JSON</h3>
+
+<p>This is what a program on the web sent:</p>
+
+<pre><code class="edit">answer = """
+  {"team": "mill", "people": [
+    {"name": "Ada", "age": 36}, {"name": "Mel", "age": 41}, {"name": "Grace", "age": 50}]}
+  """</code></pre>
+
+<p>Work out the average age, with 1 digit behind the point. Then make a new JSON text with the name of the team, the average as a decimal, and the names of all who are older than the average:</p>
+
+<pre class="output"><samp>the average age is 42.3
+{"team":"mill","average":42.3,"older":["Grace"]}</samp></pre>
+
+<p><strong>Hint:</strong> an age is a whole number, and an average isn't. <code>integer_to_float</code> and <code>float_round(x, 1)</code> help.</p>
+
+<p><a href="answers.html#json-report">The answer to number 13</a></p>
+
+<h2 id="errors"><span class="number">19.6</span> Errors</h2>
+
+<p>These need <a href="errors.html">chapter 10</a>.</p>
+
+<h3 id="calculator"><span class="number">14.</span> A calculator that doesn't give up</h3>
+
+<p>Write a function <code>calculate(line)</code> for lines such as <code>12 + 30</code>: a number, one of <code>+ - * /</code>, and a number, with spaces between them. For anything it can't do, it raises an error with a clear text. A loop goes through these five lines, and goes on after an error:</p>
+
+<pre><code class="edit">lines = ["12 + 30", "6 * 7", "7 / 0", "2 * two", "5 ? 5"]</code></pre>
+
+<pre class="output"><samp>12 + 30 = 42
+6 * 7 = 42
+7 / 0: can't divide by zero
+2 * two: "two" isn't a number
+5 ? 5: I don't know ?</samp></pre>
+
+<p><a href="answers.html#calculator">The answer to number 14</a></p>
+
+<h3 id="retry"><span class="number">15.</span> Try again</h3>
+
+<p>A network connection sometimes fails, and works a moment later. Write <code>retry(times, f)</code>. It calls <code>f</code>, and if that raises an error, it tries again, up to so many times. If the last try fails too, that error goes on to whoever called <code>retry</code>.</p>
+
+<p>To test it, use a function that fails twice:</p>
+
+<pre><code class="edit">@calls = 0
+def shaky() do
+  @calls += 1
+  if @calls &lt; 3 do: raise("no answer at call #{@calls}")
+  "hello"
+end
+
+print_string(retry(5, func -&gt; shaky() end))
+@calls = 0
+try do
+  print_string(retry(2, func -&gt; shaky() end))
+rescue problem
+  print_string("gave up: #{problem}")
+end</code></pre>
+
+<pre class="output"><samp>hello
+gave up: no answer at call 2</samp></pre>
+
+<p><a href="answers.html#retry">The answer to number 15</a></p>
+
+<h2 id="binaries"><span class="number">19.7</span> Binaries</h2>
+
+<p>These need <a href="data_structures.html#binaries">the part about binaries</a>.</p>
+
+<h3 id="png-size"><span class="number">16.</span> How big is the picture?</h3>
+
+<p>A PNG file starts with 8 fixed bytes, <code>89</code>, <code>PNG</code>, <code>0d 0a 1a 0a</code>. Then comes a 32-bit length, the letters <code>IHDR</code>, and then the width and the height, 32 bits each, all with the highest byte first. Write <code>png_size(bytes)</code>, which gives <code>[width, height]</code>, and raises an error if it isn't a PNG.</p>
+
+<pre><code class="edit">start = hex_to_bytes("89504e470d0a1a0a 0000000d 49484452 00000280 000001e0 08 02 00 00 00")
+print_value(png_size(start))
+try do
+  png_size("GIF89a")
+rescue problem
+  print_string(problem)
+end</code></pre>
+
+<pre class="output"><samp>[640, 480]
+this isn't a PNG picture</samp></pre>
+
+<p>Then try it with a PNG picture of your own, and <code>read_file</code>.</p>
+
+<p><a href="answers.html#png-size">The answer to number 16</a></p>
+
+<h3 id="make-picture"><span class="number">17.</span> Make a picture</h3>
+
+<p>BMP is one of the simplest formats for pictures. Write a program that makes <code>flag.bmp</code>, a picture of 2 by 2 dots: blue and green above, red and white below. The file is a header of 54 bytes and then the dots. All numbers are <code>little</code>:</p>
+
+<div class="wide"><table>
+<thead><tr><th>Bytes</th><th>What</th></tr></thead>
+<tbody>
+<tr><td>2</td><td>the letters <code>BM</code></td></tr>
+<tr><td>4</td><td>the size of the whole file</td></tr>
+<tr><td>4</td><td>0</td></tr>
+<tr><td>4</td><td>where the dots start: 54</td></tr>
+<tr><td>4</td><td>40, the length of the rest of the header</td></tr>
+<tr><td>4 and 4</td><td>the width and the height</td></tr>
+<tr><td>2</td><td>1</td></tr>
+<tr><td>2</td><td>24, the bits for one dot</td></tr>
+<tr><td>24</td><td>0</td></tr>
+</tbody></table></div>
+
+<p>A dot is 3 bytes: blue, green, red. The lowest row comes first. Each row is filled up with zeros until its length can be divided by 4.</p>
+
+<p>Print what <code>file_type</code> says about the file, then its size, and the dots as <code>hex_dump</code> shows them:</p>
+
+<pre class="output"><samp>bmp
+70
+00000000: 0000 ffff ffff 0000 ff00 0000 ff00 0000  ................</samp></pre>
+
+<p>Open the file in a program for pictures, and make it bigger. Can you make one of 200 by 200 dots with a pattern?</p>
+
+<p><a href="answers.html#make-picture">The answer to number 17</a></p>
+
+<h3 id="run-length"><span class="number">18.</span> Packing</h3>
+
+<p>A picture often has the same byte many times in a row. Then it's shorter to write how many there are, and which one: <code>aaaab</code> becomes the bytes 4, a, 1, b. Write <code>pack(data)</code> and <code>unpack(data)</code>. A row can be longer than 255.</p>
+
+<pre><code class="edit">data = string_repeat("a", 300) &lt;&gt; "bbb" &lt;&gt; "c"
+small = pack(data)
+print_value(small)
+print(string_length(small))
+print(string_equal(unpack(small), data))</code></pre>
+
+<pre class="output"><samp>&lt;&lt;255, 97, 45, 97, 3, 98, 1, 99&gt;&gt;
+8
+1</samp></pre>
+
+<p><strong>Hint:</strong> for <code>unpack</code>, the pattern <code>&lt;&lt;count, byte, rest::binary&gt;&gt;</code> takes off one pair.</p>
+
+<p><a href="answers.html#run-length">The answer to number 18</a></p>
+
+<h2 id="memory-by-hand"><span class="number">19.8</span> Memory by hand</h2>
+
+<p>These need <a href="memory.html">chapter 11</a>.</p>
+
+<h3 id="turn-around"><span class="number">19.</span> Turn a text around, in place</h3>
+
+<p>Write <code>turn(text)</code>. It turns a text around without making a new one: it swaps the first byte with the last, the second with the last but one, and so on, with <code>load_byte</code> and <code>store_byte</code>.</p>
+
+<pre><code class="edit">word = "" &lt;&gt; "machine"      # a copy, so that the text in the code stays as it is
+turn(word)
+print_string(word)</code></pre>
+
+<pre class="output"><samp>enihcam</samp></pre>
+
+<p>What happens to the letter in the middle?</p>
+
+<p><a href="answers.html#turn-around">The answer to number 19</a></p>
+
+<h3 id="ring"><span class="number">20.</span> The last few numbers</h3>
+
+<p>A program that measures something all day needs only the last few values. Put them in one piece of memory that never grows: a ring. When it's full, the newest number takes the place of the oldest.</p>
+
+<p>Write <code>ring(size)</code>, <code>put(r, x)</code> and <code>values(r)</code>, which gives a list from the oldest to the newest. Use <code>allocate</code>, <code>load_word</code> and <code>store_word</code>, and no list for the ring itself.</p>
+
+<pre><code class="edit">r = ring(3)
+put(r, 10)
+put(r, 20)
+print_value(values(r))
+for x in [30, 40, 50] do: put(r, x)
+print_value(values(r))
+free(r)</code></pre>
+
+<pre class="output"><samp>[10, 20]
+[30, 40, 50]</samp></pre>
+
+<p><strong>Hint:</strong> keep two more words in front of the numbers: the size, and how many numbers were ever put in. The place for number n is <code>n % size</code>.</p>
+
+<p><a href="answers.html#ring">The answer to number 20</a></p>
+
+<h3 id="adler"><span class="number">21.</span> A checksum by hand</h3>
+
+<p>Zip files and PNG pictures use a checksum called Adler-32. It has two sums. <code>a</code> starts at 1 and <code>b</code> at 0. For each byte, add the byte to <code>a</code>, and then add <code>a</code> to <code>b</code>. After each step, keep only the remainder of dividing by 65521. In the end, <code>b</code> is the upper 16 bits of the answer, and <code>a</code> the lower 16.</p>
+
+<p>Write <code>adler(data, length)</code>, and print it for the texts <code>hello</code> and <code>hellp</code>:</p>
+
+<pre class="output"><samp>0x62c0215
+0x62d0216</samp></pre>
+
+<p>Why do both halves go up by one?</p>
+
+<p><a href="answers.html#adler">The answer to number 21</a></p>
+
+<h2 id="code-that-rewrites-itself"><span class="number">19.9</span> Code that rewrites itself</h2>
+
+<p>These need <a href="self_rewriting.html">chapter 12</a>.</p>
+
+<h3 id="count-calls"><span class="number">22.</span> A function that counts its calls</h3>
+
+<p>Write <code>next_count()</code>. It gives 1 the first time, 2 the second time, and so on. Don't use a variable, an attribute or memory: the number lives in the code of a function. Call it three times, and then show the source of the function that has the number in it:</p>
+
+<pre class="output"><samp>1
+2
+3
+def count() do
+  3
+end</samp></pre>
+
+<p><strong>Hint:</strong> two functions make it easy. <code>count()</code> only gives a number, and <code>next_count()</code> replaces it with <code>alter</code> and <code>bake</code>.</p>
+
+<p><a href="answers.html#count-calls">The answer to number 22</a></p>
+
+<h3 id="remember"><span class="number">23.</span> A function that learns its answers</h3>
+
+<p>This function works out the Fibonacci numbers in the slow way. For <code>fib(35)</code> it already calls itself 30 million times:</p>
+
+<pre><code class="edit">def fib(0) do: 0
+def fib(1) do: 1
+def fib(n) do: fib(n - 1) + fib(n - 2)</code></pre>
+
+<p>Change it, so that it puts a new clause in front of itself for every answer it finds, such as <code>def fib(5) do: 5</code>. Then print <code>fib(80)</code>, and how many versions the function has. It takes a moment, but not a year:</p>
+
+<pre class="output"><samp>23416728348467685
+80</samp></pre>
+
+<p><strong>Hint:</strong> <code>source(:fib)</code> is a text with all the clauses, and <code>rewrite</code> takes such a text.</p>
+
+<p><a href="answers.html#remember">The answer to number 23</a></p>
+
+<h3 id="unroll"><span class="number">24.</span> Code without a loop</h3>
+
+<p>Write <code>make_power(n)</code>. It writes a new function <code>power(x)</code> that multiplies <code>x</code> with itself, written out, without a loop: for 5, that's <code>x * x * x * x * x</code>. Use <code>rewrite</code>.</p>
+
+<pre><code class="edit">def power(x) do: x
+
+make_power(5)
+print(power(3))
+make_power(2)
+print(power(3))
+write_string(source(:power))</code></pre>
+
+<pre class="output"><samp>243
+9
+def power(x) do
+  (x * x)
+end</samp></pre>
+
+<p>A C compiler does something like this with short loops, and calls it unrolling.</p>
+
+<p><a href="answers.html#unroll">The answer to number 24</a></p>
+
+<h2 id="machine-code"><span class="number">19.10</span> Machine code</h2>
+
+<p>These need <a href="machine_code.html">chapter 13</a> and <a href="other_code.html">chapter 16</a>.</p>
+
+<h3 id="less-or-equal"><span class="number">25.</span> One byte</h3>
+
+<p>This function says whether a number is under the limit:</p>
+
+<pre><code class="edit">def under(x) do: x &lt; 10</code></pre>
+
+<p><code>under(10)</code> is 0. Change one byte of its machine code, without compiling it again, so that 10 is allowed too. Print <code>under(10)</code> before, after, and again after <code>revert</code>:</p>
+
+<pre class="output"><samp>0
+1
+0</samp></pre>
+
+<p>The bytes in the answer are those of x86-64. On ARM64 it's one instruction as well, but its bytes are different.</p>
+
+<p><strong>Hint:</strong> compile a second function with <code>&lt;=</code>, and compare the two with <code>inspect_asm</code>, or with <code>compare_bytes</code>.</p>
+
+<p><a href="answers.html#less-or-equal">The answer to number 25</a></p>
+
+<h3 id="loops"><span class="number">26.</span> Loops in someone else's code</h3>
+
+<p>These bytes are a small program for the 6502. Without running it, find out how many loops are in it, and where each one starts and ends:</p>
+
+<pre><code class="edit">code = hex_to_bytes("a2 05 a0 00 88 d0 fd ca d0 f8 a9 01 f0 02 a9 02 60")</code></pre>
+
+<p>It starts at the address 0x8000. This one gives the same on every computer:</p>
+
+<pre class="output"><samp>a loop from 0x8004 to 0x8005
+a loop from 0x8002 to 0x8008
+2 loops</samp></pre>
+
+<p><strong>Hint:</strong> a jump that goes back to an earlier place makes a loop. <code>instructions</code> gives a <code>"target"</code> for each jump.</p>
+
+<p><a href="answers.html#loops">The answer to number 26</a></p>
+
+<h2 id="forensics"><span class="number">19.11</span> Forensics</h2>
+
+<p>These need <a href="forensics.html">chapter 15</a>.</p>
+
+<h3 id="what-changed"><span class="number">27.</span> What changed in this folder?</h3>
+
+<p>Write <code>fingerprints(folder)</code>, which gives a map from the name of each file to its hash, and <code>differences(before, after)</code>, which compares two such maps. Don't use the package <code>evidence</code>. Test it with this:</p>
+
+<pre><code class="edit">make_folder("desk")
+write_file("desk/a.txt", "one")
+write_file("desk/b.txt", "two")
+write_file("desk/c.txt", "three")
+before = fingerprints("desk")
+
+write_file("desk/b.txt", "TWO")
+delete_file("desk/c.txt")
+write_file("desk/d.txt", "four")
+for line in differences(before, fingerprints("desk")) do: print_string(line)</code></pre>
+
+<pre class="output"><samp>changed: b.txt
+gone: c.txt
+new: d.txt</samp></pre>
+
+<p><a href="answers.html#what-changed">The answer to number 27</a></p>
+
+<h3 id="find-key"><span class="number">28.</span> The key that gives itself away</h3>
+
+<p>These bytes are an address on the web. Each byte was mixed with a key of 4 letters by <code>xor_bytes</code>, and the key was used again and again:</p>
+
+<pre><code class="edit">hidden = hex_to_bytes("051118511e5f430e0b0c00441e4b09590c081c4d084a1f4419101c")</code></pre>
+
+<p>You don't know the key. There are more than 4 billion of them, but you don't have to try any. You know how the text starts. Find the key and the text:</p>
+
+<pre class="output"><samp>the key is mel!
+https://files.example/setup</samp></pre>
+
+<p><strong>Hint:</strong> if <code>a ^ k</code> is <code>b</code>, then <code>a ^ b</code> is <code>k</code>.</p>
+
+<p><a href="answers.html#find-key">The answer to number 28</a></p>
+
+<h2 id="programs-that-run-by-themselves"><span class="number">19.12</span> Programs that run by themselves</h2>
+
+<p>These need <a href="prompt.html#making-a-program-that-runs-by-itself">chapter 2</a> and <a href="packages.html">chapter 8</a>.</p>
+
+<h3 id="one-file"><span class="number">29.</span> A program with its package inside</h3>
+
+<p>Write a package <code>titles</code> with a function <code>Titles.big(text)</code>, which gives each word a capital letter. Then write <code>title.edit</code>, which reads lines until there are no more, and prints each as a title. Make a program of it. To show that it needs nothing else, delete the package and the source before you run it:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build title.edit</code>
+<samp>made title from title.edit and packages/titles/titles.edit (run it with ./title)</samp>
+<b>$ </b><code class="sh">rm -r packages title.edit</code>
+<b>$ </b><code class="sh">printf 'the old mill\na walk by the sea\n' | ./title</code>
+<samp>The Old Mill</samp>
+<samp>A Walk By The Sea</samp></pre>
+
+<p><a href="answers.html#one-file">The answer to number 29</a></p>
+
+<h3 id="both-processors"><span class="number">30.</span> One program for two processors</h3>
+
+<p>Write <code>kind.edit</code>. It gets names of files, and says for each which processor it's for, or that it isn't a program. Build it twice, for x86-64 and for ARM64, and let the first one look at both:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build kind.edit --target=x86-64 -o kind_pc</code>
+<samp>made kind_pc from kind.edit (run it with ./kind_pc)</samp>
+<b>$ </b><code class="sh">edit_lang --build kind.edit --target=ARM64 -o kind_arm</code>
+<samp>made kind_arm for ARM64 from kind.edit (it runs on Linux on ARM64)</samp>
+<b>$ </b><code class="sh">./kind_pc kind_pc kind_arm story.txt</code>
+<samp>kind_pc: x86-64</samp>
+<samp>kind_arm: arm64</samp>
+<samp>story.txt: not a program</samp></pre>
+
+<p>This is what you see on an x86-64 computer. On ARM64 it's the other way round, and you run <code>kind_arm</code> there. You need the copy of edit_lang <a href="prompt.html#making-a-program-for-another-processor">for the other processor</a>.</p>
+
+<p><a href="answers.html#both-processors">The answer to number 30</a></p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="comparison.html"><span>Previous</span> Edit next to Python, Elixir and C</a>
+      <a rel="next" href="answers.html"><span>Next</span> Answers to the challenges</a>
+    </nav>
+  </main>
+</body>
+</html>

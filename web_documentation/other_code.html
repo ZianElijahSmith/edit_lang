@@ -32,6 +32,8 @@
       <li><a href="other_code.html" aria-current="page">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -89,6 +91,28 @@ disassemble(map_get(f, "code"), map_get(f, "processor"), map_get(f, "address"))<
 
 <p>At the prompt, <code>:elf secret</code> shows all of the program in tables, and <code>:elf secret check</code> this one function.</p>
 
+<p><code>elf_symbols</code> gives all the names: the functions, the variables, and what comes from a library. Those tell a lot about a program before you read any of its code:</p>
+
+<p class="file">names.edit</p>
+<pre><code class="edit">own = []
+imported = []
+for symbol in elf_symbols("secret") do
+  name = map_get(symbol, "name")
+  if string_equal(map_get(symbol, "kind"), "function") and not string_starts(name, "_") do
+    if map_get(symbol, "imported") do
+      list_add(imported, name)
+    else
+      if map_get(symbol, "size") &gt; 0 do: list_add(own, "#{name} (#{map_get(symbol, "size")} bytes)")
+    end
+  end
+end
+print_string("its own: #{list_join(list_sort(own), ", ")}")
+print_string("from libraries: #{list_join(list_sort(imported), ", ")}")</code></pre>
+<pre class="output"><samp>its own: check (10 bytes), main (88 bytes)
+from libraries: puts</samp></pre>
+
+<p>Names that start with a <code>_</code> are left out here, because most of them belong to the C compiler. <code>scanf</code> is one of them: inside the program it has a longer name, such as <code>__isoc99_scanf</code>.</p>
+
 <p class="like"><strong>Python</strong>This is what <code>readelf</code> and <code>objdump</code> do. Python needs packages such as <code>pyelftools</code> and <code>capstone</code>.</p>
 
 <p class="note"><strong>Note</strong> Do this with programs that you wrote, or that you have permission to take apart.</p>
@@ -116,9 +140,61 @@ run_command("chmod +x open")</code></pre>
 
 <p>The first program is still as it was. <code>12_elf_tools.edit</code> does this to a copy of edit itself.</p>
 
-<p><code>live_function(pid, path, name)</code> finds a function in a program that is running right now. With <code>open</code> on <code>/proc/PID/mem</code> you can then read and change its code in place, the way a debugger does. <code>13_live_patch.edit</code> is a whole example. It works for your own programs, and the kernel allows no more than that.</p>
+<h2 id="changing-a-program-that-s-running"><span class="number">16.3</span> Changing a program that's running</h2>
 
-<h2 id="code-of-other-machines"><span class="number">16.3</span> Code of other machines</h2>
+<p>A program that's running has its code in memory, at another address each time. <code>live_function(pid, path, name)</code> finds it, and <code>/proc/PID/mem</code> is that memory as a file. So you can change a program in place, as a debugger does, without stopping it.</p>
+
+<p>Here's a small shop that shows its price every half second:</p>
+
+<p class="file">stall.c</p>
+<pre><code class="other">#include &lt;stdio.h&gt;
+#include &lt;unistd.h&gt;
+
+int price(void) { return 10; }
+
+int main(void) {
+    for (int i = 0; i &lt; 6; i++) {
+        printf("the price is %d\n", price());
+        fflush(stdout);
+        usleep(500000);
+    }
+}</code></pre>
+
+<p>And this raises the price while the shop is open. <code>b8</code> and four bytes is the x86-64 instruction that puts a number in <code>eax</code>:</p>
+
+<p class="file">raise_price.edit</p>
+<pre><code class="edit">pid = string_to_integer(argument(0))
+where = live_function(pid, "stall", "price")
+address = map_get(where, "address")
+
+code = read_memory(pid, address, map_get(where, "size"))
+place = string_find(code, &lt;&lt;0xb8, 10::32-little&gt;&gt;)
+if place &lt; 0 do: raise("the 10 isn't where I thought")
+
+memory = open("/proc/#{pid}/mem", :read_write)
+if memory &lt; 0 do: raise("the memory of #{pid}: #{error_text(memory)}")
+seek(memory, address + place + 1, :start)
+new_price = &lt;&lt;12::32-little&gt;&gt;
+print(write(memory, new_price, 4))
+close(memory)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">gcc -O0 -o stall stall.c</code>
+<b>$ </b><code class="sh">./stall &gt; stall.txt &amp; echo $! &gt; stall.pid</code>
+<b>$ </b><code class="sh">sleep 1.2; edit_lang raise_price.edit $(cat stall.pid)</code>
+<samp>4</samp>
+<b>$ </b><code class="sh">sleep 2.2; cat stall.txt</code>
+<samp>the price is 10
+the price is 10
+the price is 10
+the price is 12
+the price is 12
+the price is 12</samp></pre>
+
+<p>The file <code>stall</code> is still the old one: start it again, and the price is 10. <code>13_live_patch.edit</code> is a longer example, that also shows the code before you change it.</p>
+
+<p class="note careful"><strong>Careful</strong> It works for your own programs, and the kernel allows no more than that. On some systems even those are closed, and then <code>open</code> says "Permission denied": only root may do it there, or whoever sets <code>/proc/sys/kernel/yama/ptrace_scope</code> to 0. A wrong byte can crash the program.</p>
+
+<h2 id="code-of-other-machines"><span class="number">16.4</span> Code of other machines</h2>
 
 <p><code>disassemble</code> shows machine code. <code>instructions</code> gives the same as a list of maps, for your own program to work with:</p>
 
@@ -147,6 +223,21 @@ end</code></pre>
 <tr><td><code>"arm64"</code></td><td>64</td><td>phones, Raspberry Pi 3, 4 and 5</td></tr>
 </tbody></table></div>
 
+<p>Data and code often lie next to each other, and nothing says where one ends. This is a whole DOS program, 18 bytes long. DOS puts it at the address 0x100:</p>
+
+<pre><code class="edit">program = &lt;&lt;0xb4, 9, 0xba, 0x0b, 1, 0xcd, 0x21, 0xb4, 0x4c, 0xcd, 0x21, "Hello!$"&gt;&gt;
+
+disassemble(string_slice(program, 0, 11), "8086", 0x100)
+for place, text in find_texts(program) do: print_string("#{hex_to_string(0x100 + place)}: #{text}")</code></pre>
+<pre class="output"><samp>0x00100: b4 09                 mov ah, 0x9
+0x00102: ba 0b 01              mov dx, 0x10b
+0x00105: cd 21                 int 0x21
+0x00107: b4 4c                 mov ah, 0x4c
+0x00109: cd 21                 int 0x21
+0x10a: !Hello!$</samp></pre>
+
+<p><code>int 0x21</code> calls DOS: with 9 in <code>ah</code> it prints the text at <code>dx</code>, up to a <code>$</code>, and with 0x4c it ends the program. <code>dx</code> gets 0x10b, and that's where the text is. <code>find_texts</code> begins one byte earlier: the last byte of the code, 0x21, happens to be a <code>!</code>. When you look for texts between code, that happens a lot.</p>
+
 <p>Two more help with an unknown file. <code>find_texts</code> finds the texts in it, and <code>code_blocks</code> shows where the code can go:</p>
 
 <pre><code class="edit">rom = &lt;&lt;0, 1, 2, "PRESS START", 0, 0xca, 0xd0, 0xfd, 0x60&gt;&gt;
@@ -161,7 +252,7 @@ end</code></pre>
 
 <p class="like"><strong>Other languages</strong><code>find_texts</code> is the <code>strings</code> command, with the place of each text.</p>
 
-<h2 id="hardware"><span class="number">16.4</span> Hardware</h2>
+<h2 id="hardware"><span class="number">16.5</span> Hardware</h2>
 
 <p>On Linux a device is a file, so you know the functions already. This sends a line to a board on a USB serial port:</p>
 
@@ -176,9 +267,69 @@ read(port, answer, 99)
 print_string(answer)
 close(port)</code></pre>
 
-<p><code>ioctl</code> sends control requests to a device, and <code>map_file</code> can put its registers into memory. <code>:locations</code> shows which devices this computer has, and which ones you may open.</p>
+<p>(This one wasn't run for this page, because it needs the board.) <code>ioctl</code> sends control requests to a device, and <code>map_file</code> can put its registers into memory.</p>
 
-<h2 id="melbox-code-you-don-t-trust-yet"><span class="number">16.5</span> melbox: code you don't trust yet</h2>
+<p>Much of what Linux knows about the hardware is in small files that anybody can read. Edit has a name for each of these places, and its value is the path:</p>
+
+<pre><code class="edit"># the temperatures of this computer, in thousandths of a degree
+for zone in list_folder(__thermal__) do
+  file = "#{__thermal__}/#{zone}/temp"
+  if string_starts(zone, "thermal_zone") and file_exists(file) do
+    degrees = string_to_integer(read_file(file)) / 1000
+    print_string("#{zone}: #{degrees} degrees")
+  end
+end
+
+# the devices on PCI: who made them, and what they are. These are the first 4 bytes of their own registers
+for name in list_folder(__pci__) do
+  &lt;&lt;vendor::16-little, device::16-little, _::binary&gt;&gt; = read_file("#{__pci__}/#{name}/config")
+  print_string("#{name}  #{hex_to_string(vendor)}  #{hex_to_string(device)}")
+end</code></pre>
+
+<p>The output isn't here, because it's different on every computer. These anybody can read:</p>
+
+<div class="wide"><table class="names">
+<thead><tr><th>Name</th><th>Path</th><th>What's there</th></tr></thead>
+<tbody>
+<tr><td><code>__computer__</code></td><td><code>/sys/class/dmi/id</code></td><td>maker and model</td></tr>
+<tr><td><code>__cpu__</code></td><td><code>/sys/devices/system/cpu</code></td><td>each core: speed, caches, known flaws</td></tr>
+<tr><td><code>__cpu_info__</code></td><td><code>/proc/cpuinfo</code></td><td>the processor's name and features</td></tr>
+<tr><td><code>__interrupts__</code></td><td><code>/proc/interrupts</code></td><td>which device interrupts which core</td></tr>
+<tr><td><code>__memory_map__</code></td><td><code>/proc/self/maps</code></td><td>where edit's own code and memory are</td></tr>
+<tr><td><code>__thermal__</code></td><td><code>/sys/class/thermal</code></td><td>temperatures</td></tr>
+<tr><td><code>__sensors__</code></td><td><code>/sys/class/hwmon</code></td><td>temperatures, fans, voltages</td></tr>
+<tr><td><code>__disks__</code></td><td><code>/sys/block</code></td><td>disks: size, and whether they spin</td></tr>
+<tr><td><code>__pci__</code></td><td><code>/sys/bus/pci/devices</code></td><td>the devices built in</td></tr>
+<tr><td><code>__pci_names__</code></td><td><code>/usr/share/misc/pci.ids</code></td><td>what their numbers mean</td></tr>
+<tr><td><code>__usb__</code></td><td><code>/sys/bus/usb/devices</code></td><td>the devices plugged in</td></tr>
+<tr><td><code>__usb_names__</code></td><td><code>/usr/share/misc/usb.ids</code></td><td>what their numbers mean</td></tr>
+<tr><td><code>__device_tree__</code></td><td><code>/proc/device-tree</code></td><td>the board of a Raspberry Pi or a phone</td></tr>
+</tbody></table></div>
+
+<p>These need root, or a group such as <code>dialout</code>. A path that ends in N needs a number behind the name, as in <code>"#{__i2c__}1"</code>:</p>
+
+<div class="wide"><table class="names">
+<thead><tr><th>Name</th><th>Path</th><th>What's there</th></tr></thead>
+<tbody>
+<tr><td><code>__serial__</code></td><td><code>/dev/ttySN</code></td><td>serial ports of the computer itself</td></tr>
+<tr><td><code>__serial_usb__</code></td><td><code>/dev/ttyUSBN</code></td><td>serial ports on USB: Arduino, routers</td></tr>
+<tr><td><code>__i2c__</code></td><td><code>/dev/i2c-N</code></td><td>sensors and small chips</td></tr>
+<tr><td><code>__gpio__</code></td><td><code>/dev/gpiochipN</code></td><td>the pins of a Raspberry Pi</td></tr>
+<tr><td><code>__input_event__</code></td><td><code>/dev/input/eventN</code></td><td>raw keys and movements</td></tr>
+<tr><td><code>__hidraw__</code></td><td><code>/dev/hidrawN</code></td><td>raw data of USB keyboards, mice and pads</td></tr>
+<tr><td><code>__msr__</code></td><td><code>/dev/cpu/0/msr</code></td><td>the processor's inner registers</td></tr>
+<tr><td><code>__acpi__</code></td><td><code>/sys/firmware/acpi/tables</code></td><td>the BIOS's tables, as binaries</td></tr>
+<tr><td><code>__dmi__</code></td><td><code>/sys/firmware/dmi/tables</code></td><td>what the BIOS knows of the parts</td></tr>
+<tr><td><code>__physical_map__</code></td><td><code>/proc/iomem</code></td><td>which device is at which address</td></tr>
+<tr><td><code>__physical_memory__</code></td><td><code>/dev/mem</code></td><td>the physical memory itself</td></tr>
+<tr><td><code>__ports__</code></td><td><code>/dev/port</code></td><td>the I/O ports of x86</td></tr>
+</tbody></table></div>
+
+<p><code>:locations</code> at the prompt shows which of them this computer has, and which ones you may open. <code>:hardware</code> shows the most useful things from the first table without any programming.</p>
+
+<p class="note careful"><strong>Careful</strong> As root, writing to physical memory, ports, <code>__msr__</code> or a disk can stop the computer or destroy data. Reading is mostly harmless, writing isn't.</p>
+
+<h2 id="melbox-code-you-don-t-trust-yet"><span class="number">16.6</span> melbox: code you don't trust yet</h2>
 
 <p>An edit program can do anything that you can do. To try one that you don't trust, there's a sandbox. It comes with edit, and it's named after Mel:</p>
 
@@ -209,7 +360,7 @@ just a harmless game
 --- melbox report ---
 ran:      edit_lang /home/ada/edit/stranger.edit
 result:   finished, exit code 0
-time:     0.007 s, peak memory 3.8 MB
+time:     0.015 s, peak memory 3.9 MB
 fences:   Landlock 6, seccomp, namespaces (user, network, IPC, UTS, mount: scratch folder in memory)
 
 files:

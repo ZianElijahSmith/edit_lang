@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -82,6 +84,21 @@
 
 <p class="like"><strong>Python, Elixir, Java</strong>Python and Elixir make a number longer when it doesn't fit. Edit's numbers wrap around, like a <code>long</code> in Java and the processor itself.</p>
 
+<p>A few functions for numbers are built in:</p>
+
+<pre class="session"><b>In [1]: </b><code>absolute(3 - 10)</code>
+<samp>Out[1]: 7</samp>
+<b>In [2]: </b><code>minimum(3, 8)</code>
+<samp>Out[2]: 3</samp>
+<b>In [3]: </b><code>maximum(3, 8)</code>
+<samp>Out[3]: 8</samp>
+<b>In [4]: </b><code>maximum(0, minimum(250, 100))</code>
+<samp>Out[4]: 100</samp></pre>
+
+<p>The last one keeps a number between 0 and 100.</p>
+
+<p class="like"><strong>Python, Elixir</strong><code>abs</code>, <code>min</code> and <code>max</code> in Python and Elixir. Edit's names are written out, and <code>minimum</code> takes exactly two numbers.</p>
+
 <h2 id="variables"><span class="number">3.2</span> Variables</h2>
 
 <p><code>=</code> gives a value a name. You don't say what kind of value it is:</p>
@@ -118,22 +135,22 @@
 
 <p class="like"><strong>OCaml, Python, Elixir, C</strong>OCaml writes <code>3.5 +. 4.2</code> too. Python, Elixir and C look at the type of the numbers to choose the right instruction. Edit has no types to look at.</p>
 
-<p><a href="decimals.html">Chapter 15</a> has more about decimals, and why <code>0.1 +. 0.2</code> isn't quite <code>0.3</code>.</p>
+<p><a href="decimals.html">Chapter 17</a> has more about decimals, and why <code>0.1 +. 0.2</code> isn't quite <code>0.3</code>.</p>
 
 <h2 id="text"><span class="number">3.4</span> Text</h2>
 
 <p>A text stands between double quotes. <code>print_string</code> shows it:</p>
 
 <pre class="session"><b>In [1]: </b><code>name = "Ada"</code>
-<samp>Out[1]: 94244679480320  "Ada"</samp>
+<samp>Out[1]: 94119668827136  "Ada"</samp>
 <b>In [2]: </b><code>print_string(name)</code>
 <samp>Ada</samp>
 <b>In [3]: </b><code>"hello " &lt;&gt; "world"</code>
-<samp>Out[3]: 94244679481584  "hello world"</samp>
+<samp>Out[3]: 94119668829184  "hello world"</samp>
 <b>In [4]: </b><code>string_length("hello")</code>
 <samp>Out[4]: 5</samp>
 <b>In [5]: </b><code>string_repeat("ha", 3)</code>
-<samp>Out[5]: 94244679481680  "hahaha"</samp></pre>
+<samp>Out[5]: 94119668835856  "hahaha"</samp></pre>
 
 <p class="like"><strong>Elixir</strong>Like Elixir, edit joins texts with <code>&lt;&gt;</code>: <code>"hello " &lt;&gt; "world"</code>.</p>
 
@@ -149,6 +166,8 @@ print_string("In 1843 she was #{1843 - born}.")</code></pre>
 In 1843 she was 28.</samp></pre>
 
 <p class="like"><strong>Elixir, Ruby, Python</strong>Like Elixir and Ruby, edit uses <code>#{...}</code>. It's what <code>f"{name}"</code> does in Python, without an <code>f</code> in front.</p>
+
+<p><code>integer_to_string(5)</code> and <code>string_concat(a, b)</code> are the same as <code>"#{5}"</code> and <code>a &lt;&gt; b</code>, written as functions.</p>
 
 <p>The special letters are the ones you know: <code>\n</code> is a new line, <code>\t</code> a tab, <code>\"</code> a quote and <code>\\</code> a backslash. A text of several lines stands between two <code>"""</code>:</p>
 
@@ -168,21 +187,46 @@ of three lines.</samp></pre>
 <p>You can take texts apart. Letters are counted from 0:</p>
 
 <pre class="session"><b>In [1]: </b><code>word = "machine"</code>
-<samp>Out[1]: 94747156882432  "machine"</samp>
+<samp>Out[1]: 94405445882880  "machine"</samp>
 <b>In [2]: </b><code>string_slice(word, 0, 4)</code>
-<samp>Out[2]: 94747156882400  "mach"</samp>
+<samp>Out[2]: 94405445882848  "mach"</samp>
 <b>In [3]: </b><code>string_byte(word, 0)</code>
 <samp>Out[3]: 109</samp>
 <b>In [4]: </b><code>string_find(word, "chin")</code>
 <samp>Out[4]: 2</samp>
 <b>In [5]: </b><code>string_upper(word)</code>
-<samp>Out[5]: 94747156883760  "MACHINE"</samp></pre>
+<samp>Out[5]: 94405445884608  "MACHINE"</samp></pre>
 
 <p><code>string_slice</code> takes the place to start, and how many letters. <code>string_byte</code> gives a letter as its number: 109 is <code>m</code>.</p>
 
 <p class="like"><strong>Python, Elixir</strong>Python's <code>word[0:4]</code> gives the place to stop. <code>string_slice(word, 0, 4)</code> gives the length, like Elixir's <code>String.slice(word, 0, 4)</code>.</p>
 
 <p class="note"><strong>Note</strong> Edit counts bytes, as C does. A letter like é is 2 bytes in UTF-8, so <code>string_length("é")</code> is 2.</p>
+
+<p>These ask about a text, or make a new one:</p>
+
+<pre class="session"><b>In [1]: </b><code>string_contains("machine", "chin")</code>
+<samp>Out[1]: 1</samp>
+<b>In [2]: </b><code>string_starts("photo.jpg", "photo")</code>
+<samp>Out[2]: 1</samp>
+<b>In [3]: </b><code>string_ends("photo.jpg", ".png")</code>
+<samp>Out[3]: 0</samp>
+<b>In [4]: </b><code>string_lower("LOUD")</code>
+<samp>Out[4]: 94376214936240  "loud"</samp>
+<b>In [5]: </b><code>string_replace("a-b-c", "-", "+")</code>
+<samp>Out[5]: 94376214936544  "a+b+c"</samp>
+<b>In [6]: </b><code>string_split("milk,bread,cheese", ",")</code>
+<samp>Out[6]: 94376214936608  ["milk", "bread", "cheese"]</samp></pre>
+
+<p>A text goes through a program letter by letter like this. It counts the vowels:</p>
+
+<pre><code class="edit">text = "Edit is a small language"
+vowels = 0
+for letter in string_split(string_lower(text), "") do
+  if string_contains("aeiou", letter) do: vowels += 1
+end
+print_string("#{vowels} of the #{string_length(text)} letters are vowels")</code></pre>
+<pre class="output"><samp>9 of the 24 letters are vowels</samp></pre>
 
 <p>To compare two texts, use <code>string_equal</code>:</p>
 
@@ -200,17 +244,17 @@ of three lines.</samp></pre>
 <p>A list holds values in order:</p>
 
 <pre class="session"><b>In [1]: </b><code>squares = [1, 4, 9, 16]</code>
-<samp>Out[1]: 94733905576928  [1, 4, 9, 16]</samp>
+<samp>Out[1]: 93825281737696  [1, 4, 9, 16]</samp>
 <b>In [2]: </b><code>list_get(squares, 0)</code>
 <samp>Out[2]: 1</samp>
 <b>In [3]: </b><code>list_length(squares)</code>
 <samp>Out[3]: 4</samp>
 <b>In [4]: </b><code>list_add(squares, 25)</code>
-<samp>Out[4]: 94733905576928  [1, 4, 9, 16, 25]</samp>
+<samp>Out[4]: 93825281737696  [1, 4, 9, 16, 25]</samp>
 <b>In [5]: </b><code>list_set(squares, 0, 100)</code>
-<samp>Out[5]: 94733905576928  [100, 4, 9, 16, 25]</samp>
+<samp>Out[5]: 93825281737696  [100, 4, 9, 16, 25]</samp>
 <b>In [6]: </b><code>squares</code>
-<samp>Out[6]: 94733905576928  [100, 4, 9, 16, 25]</samp></pre>
+<samp>Out[6]: 93825281737696  [100, 4, 9, 16, 25]</samp></pre>
 
 <p class="like"><strong>Python, Elixir</strong>Like a list in Python, a list in edit changes in place and can hold anything. The names are longer: <code>list_get(x, 0)</code> is Python's <code>x[0]</code>, and <code>list_add(x, 5)</code> is <code>x.append(5)</code>. Lists in Elixir never change.</p>
 
@@ -219,6 +263,23 @@ of three lines.</samp></pre>
 <pre><code class="edit">things = [1, "two", [3, 4]]
 print_value(things)</code></pre>
 <pre class="output"><samp>[1, "two", [3, 4]]</samp></pre>
+
+<p>A list and a loop already make a useful program:</p>
+
+<pre><code class="edit"># what a week costs, in cents
+prices = [350, 1200, 899, 0, 420]
+sum = 0
+highest = 0
+for price in prices do
+  sum += price
+  highest = maximum(highest, price)
+end
+print_string("in all: #{sum}")
+print_string("the most on one day: #{highest}")
+print_string("on average: #{sum / list_length(prices)}")</code></pre>
+<pre class="output"><samp>in all: 2869
+the most on one day: 1200
+on average: 573</samp></pre>
 
 <p><a href="data_structures.html">Chapter 6</a> has more about lists, and shows maps.</p>
 
@@ -247,6 +308,24 @@ print_string("")</code></pre>
 <p class="like"><strong>C, Python, Elixir</strong>Like C, edit has no separate true and false: they're the words 1 and 0, and <code>nil</code> is 0 too. Python also counts 0 as false, and Elixir doesn't.</p>
 
 <p class="note careful"><strong>Careful</strong> In Python, an empty text and an empty list are false. In edit they're addresses, so they're true. Ask for the length instead: <code>if list_length(x) == 0 do</code>.</p>
+
+<p>The same few words print a table:</p>
+
+<pre><code class="edit"># Celsius and Fahrenheit
+celsius = -10
+while celsius &lt;= 40 do
+  fahrenheit = celsius * 9 / 5 + 32
+  print_string("#{string_pad_left("#{celsius}", 4)} C  #{string_pad_left("#{fahrenheit}", 4)} F")
+  celsius += 10
+end</code></pre>
+<pre class="output"><samp> -10 C    14 F
+   0 C    32 F
+  10 C    50 F
+  20 C    68 F
+  30 C    86 F
+  40 C   104 F</samp></pre>
+
+<p><code>string_pad_left</code> puts spaces in front, so that the numbers stand below each other.</p>
 
 <p>There's a shorter way to swap two values, if you know it from Python or Elixir:</p>
 

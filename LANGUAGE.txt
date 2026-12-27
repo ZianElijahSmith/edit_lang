@@ -4,6 +4,7 @@ EDIT_LANG: A SHORT LANGUAGE REFERENCE
 Edit compiles straight to machine code for x86-64 and ARM64 Linux.
 README.md explains why it exists; this file is what to look things up in.
 EXTENDING.txt shows how to call C libraries, and how to add to edit_lang in C.
+web_documentation/index.html is a tutorial, with many examples and with challenges to solve.
 
 Contents
    1. Running a program       7. Changing code while it runs
@@ -57,7 +58,9 @@ older), without edit_lang and without the .edit files:
   --build says so, and the program looks for them next to itself. Libraries (.so) and data
   files are never put in.
 - --build compiles everything without running it, and stops at a mistake. That goes for the
-  files that it loads too, also if the load_file is inside a try.
+  files that it loads too, also if the load_file is inside a try. A call of a function that
+  isn't there is only a warning, with the line and the name that was probably meant: rewrite
+  could still make that function. If nothing does, it's an error when the program gets to it.
 - argument(0) is the first word after the program's name. All words go to the program.
 - __loaded__ is true. __file__ is where the .edit file would be if it lay next to the
   program, so "the folder of __file__" is the program's own folder.
@@ -669,7 +672,8 @@ Printing
   print_string(text)          text and a new line; gives its length
   write_string(text)          text without a new line; gives its length
   print_value(x)              what x is: 5, "text", <<1, 0>>, [1, "a"] or a map,
-                              with everything in it; gives x
+                              with everything in it; gives x. A decimal looks like a big
+                              number, because nothing marks it: print_float shows it
   hex_dump(address, length)   bytes in hex and as text
   hex_dump(address, length, shown)
                               the same, with positions that start at "shown"
@@ -1012,6 +1016,15 @@ Code of other machines
     "arm64"     64 bits   phones, Raspberry Pi 3, 4 and 5; ARMv8 with atomics,
                           decimals and the common vector instructions; not SVE
 
+    - "flow" says what runs next: "next", "jump", "branch", "call", "return", "stop",
+      "constant" (data that ARM code loads) or "unknown" (not an instruction).
+    - "target" is where a jump or call goes; "data" the address it reads or writes.
+    - It reads from the first byte on. Data between the code can look like
+      instructions; start behind it, with string_slice.
+    - Addresses count bytes, also for avr. Numbers look the same everywhere: 0x10.
+    - instructions needs 150 to 300 times the memory of the code. Take a big file apart
+      with string_slice, or use disassemble, which needs next to none.
+
 Programs and libraries (ELF files)
   elf_info(path)              what it is: a new map with "kind", "processor", "bits",
                               "byte_order", "entry", "interpreter", "libraries",
@@ -1031,15 +1044,6 @@ Programs and libraries (ELF files)
                               "size", "offset", "processor", "name" and "pid". open
                               /proc/PID/mem to read or change its code, as a debugger
                               does. It needs the path, not the file's bytes
-
-    - "flow" says what runs next: "next", "jump", "branch", "call", "return", "stop",
-      "constant" (data that ARM code loads) or "unknown" (not an instruction).
-    - "target" is where a jump or call goes; "data" the address it reads or writes.
-    - It reads from the first byte on. Data between the code can look like
-      instructions; start behind it, with string_slice.
-    - Addresses count bytes, also for avr. Numbers look the same everywhere: 0x10.
-    - instructions needs 150 to 300 times the memory of the code. Take a big file apart
-      with string_slice, or use disassemble, which needs next to none.
 
 
 10. ERRORS, AND CATCHING THEM

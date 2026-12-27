@@ -2,6 +2,7 @@
  *
  *   1. Finds the files: FILE.edit, and every file that it loads or imports.
  *   2. Compiles them, as always, but nothing runs. While rt->image is there, image.c gets a copy of all the machine code.
+ *      A call of a function that none of these files has gets a warning.
  *   3. executable.c puts that code in a copy of edit_lang's own file, which has the builtins in it. For another processor it takes the
  *      edit_lang for that one, from a folder named "targets".
  *
@@ -9,6 +10,7 @@
  * has to be read or compiled. */
 #include "build.h"
 #include "backend.h"
+#include "builtins.h"
 #include "executable.h"
 #include "image.h"
 #include "packages.h"
@@ -54,6 +56,19 @@ static void add_file(BuiltFile file) {
 
 /* Two things that a program can ask about itself while it runs. If it does, they have to go in too. */
 static bool g_uses_source, g_uses_listings;
+
+/* A call in one of the files. When all files are compiled, warn_about_calls looks if there's such a function. */
+typedef struct {
+    char        callee[EDIT_MAX_NAME];
+    int         arity, line;
+    const char *file;
+} FoundCall;
+
+static FoundCall *g_calls;
+static size_t     g_call_count, g_call_capacity;
+
+/* The texts that the program gives to rewrite, one after the other: functions that they make aren't missing. */
+static char *g_rewritten;
 
 typedef struct { Runtime *rt; const char *from, *name; } Search;   /* the file that's read now: its place and its name */
 
@@ -149,13 +164,67 @@ static void found_question(const Expr *call, const Search *search) {
     }
 }
 
-/* Looks for load_file, import and source everywhere in a tree. */
+/* Remembers a call for warn_about_calls, once for each function: the first place is enough. */
+static void found_call(const Expr *call, const Search *search) {
+    const char *callee = call->as.call.callee;
+    int arity = (int)call->as.call.args.count;
+    if (is_builtin_name(callee)) return;
+    for (size_t i = 0; i < g_call_count; i++) if (g_calls[i].arity == arity && strcmp(g_calls[i].callee, callee) == 0) return;
+    if (g_call_count == g_call_capacity) {
+        g_call_capacity = g_call_capacity ? g_call_capacity * 2 : 64;
+        g_calls = realloc(g_calls, g_call_capacity * sizeof(FoundCall));
+        if (!g_calls) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    }
+    FoundCall *found = &g_calls[g_call_count++];
+    snprintf(found->callee, sizeof(found->callee), "%s", callee);
+    found->arity = arity;
+    found->line = call->line;
+    found->file = search->name;
+}
+
+/* rewrite("def fresh(x) do: x + 1"): keeps the text, if it's written out. */
+static void found_rewrite(const Expr *call) {
+    const Expr *text = call->as.call.args.count > 0 ? call->as.call.args.items[0] : NULL;
+    if (!text || text->kind != EXPR_STRING) return;
+    char *with_line = join_text("\n", 1, text->as.string_value);
+    char *longer = join_text(g_rewritten ? g_rewritten : "", g_rewritten ? strlen(g_rewritten) : 0, with_line);
+    free(with_line);
+    free(g_rewritten);
+    g_rewritten = longer;
+}
+
+/* Is there "def name(" in one of those texts? */
+static bool is_rewritten(const char *name) {
+    char start[EDIT_MAX_NAME + 8];
+    snprintf(start, sizeof(start), "def %s(", name);
+    return g_rewritten && strstr(g_rewritten, start);
+}
+
+/* gret("Mel"), where only greet is defined. That's no mistake for certain: the program can still make gret before it gets there. So this
+ * only warns, and the program is made all the same. */
+static void warn_about_calls(Runtime *rt) {
+    for (size_t i = 0; i < g_call_count; i++) {
+        const FoundCall *call = &g_calls[i];
+        const CodeCell *cell = rt_find_cell(rt, call->callee, call->arity), *other = rt_find_cell_by_name(rt, call->callee);
+        if ((cell && cell->ast) || is_rewritten(call->callee)) continue;
+        char hint[EDIT_MAX_NAME * 2 + 64];
+        if (cell && cell->named_like_variable) snprintf(hint, sizeof(hint), " (%s is a variable: %s.(...) calls the function in it)", call->callee, call->callee);
+        else if (other && other->ast) snprintf(hint, sizeof(hint), " (there's %s/%d)", other->name, other->arity);
+        else hint_for_call(rt, call->callee, hint, sizeof(hint));
+        fprintf(stderr, "edit: %s: line %d: warning: there's no function %s/%d%s. The program stops here with an error, unless it makes one first\n",
+                call->file, call->line, call->callee, call->arity, hint);
+    }
+}
+
+/* Looks for load_file, import, source and calls everywhere in a tree. */
 static void search_tree(void *context, const Expr *expr) {
     if (!expr) return;
     if (expr->kind == EXPR_CALL) {
         if (strcmp(expr->as.call.callee, "load_file") == 0) found_load(expr, context);
         else if (strcmp(expr->as.call.callee, "import") == 0) found_import(expr, context);
         else found_question(expr, context);
+        if (strcmp(expr->as.call.callee, "rewrite") == 0) found_rewrite(expr);
+        found_call(expr, context);
     }
     expr_each_child(expr, search_tree, context);
 }
@@ -275,6 +344,7 @@ int build_program(Runtime *rt, const char *path, const char *output, const char 
     image_start(rt);
     add_file((BuiltFile){ .name = name, .place = path });
     if (!compile_file(rt, 0) || is_in_the_way(output)) return 1;
+    warn_about_calls(rt);
 
     char error[2 * PATH_MAX + 600];
     Image image;

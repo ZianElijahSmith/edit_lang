@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -61,6 +63,29 @@ print(@Money.tax)</code></pre>
 </ul>
 
 <p class="like"><strong>Elixir, Python</strong><code>defmodule</code> and the dot are Elixir's. In Python, every file is a module. In edit, a file can have several modules, or none.</p>
+
+<p>A module is a good home for one kind of thing, and everything that you can do with it. Here it's a queue: who comes first is served first.</p>
+
+<pre><code class="edit">defmodule Queue do
+  def new() do: []
+  def join(queue, name) do: list_add(queue, name)
+  def next(queue) do
+    if list_length(queue) == 0 do: raise("nobody is waiting")
+    list_remove(queue, 0)
+  end
+  def waiting(queue) do: list_length(queue)
+end
+
+line = Queue.new()
+line |&gt; Queue.join("Ada") |&gt; Queue.join("Mel") |&gt; Queue.join("Grace")
+print_string(Queue.next(line))
+print_string(Queue.next(line))
+print(Queue.waiting(line))</code></pre>
+<pre class="output"><samp>Ada
+Mel
+1</samp></pre>
+
+<p>The rest of the program doesn't need to know that a queue is a list. You can change that later, inside the module.</p>
 
 <p>A module can stand inside another one:</p>
 
@@ -122,6 +147,15 @@ print(Shapes.square(5))</code></pre>
 print_string(map_get(settings, :color))</code></pre>
 <pre class="output"><samp>green</samp></pre>
 
+<p>If the file may be missing, <code>try</code> gives you the settings to start with instead:</p>
+
+<p class="file">app2.edit</p>
+<pre><code class="edit">settings = try do: load_file("my_settings.edit") rescue: %{:color =&gt; "blue", :size =&gt; 10}
+print_string(map_get(settings, :color))</code></pre>
+<pre class="output"><samp>blue</samp></pre>
+
+<p class="note careful"><strong>Careful</strong> A file that you load is a program, and can do anything. For data from someone else, use <a href="input_output.html#json">JSON</a>.</p>
+
 <h2 id="names-that-edit-fills-in"><span class="number">7.3</span> Names that edit fills in</h2>
 
 <p>Like Python, edit has predefined variables with two underscores on both sides, like <code>__file__</code>. Edit gives them their value, and you can use them everywhere:</p>
@@ -142,7 +176,7 @@ x86-64
 /home/ada/edit
 where_am_i</samp></pre>
 
-<div class="wide"><table>
+<div class="wide"><table class="names">
 <thead><tr><th>edit</th><th>What it is</th><th>Something like it</th></tr></thead>
 <tbody>
 <tr><td><code>__file__</code></td><td>the path of the file the code is in</td><td>Python <code>__file__</code>, Elixir <code>__ENV__.file</code></td></tr>
@@ -156,7 +190,17 @@ where_am_i</samp></pre>
 <tr><td><code>__debug__</code></td><td>the last error, as text</td><td>nothing: Python's <code>__debug__</code> is True or False</td></tr>
 </tbody></table></div>
 
-<p>There are 25 more for places where Linux tells about the hardware, such as <code>__cpu__</code>, <code>__usb__</code> and <code>__serial_usb__</code>. <code>:locations</code> at the prompt shows them all, and which ones you can read.</p>
+<p><code>__builtins__</code> answers the question "is this name taken?". Split it first, so that only whole names count:</p>
+
+<pre><code class="edit">names = string_split(__builtins__, " ")
+for name in ["while", "range", "shapes"] do
+  if list_find(names, name) &gt;= 0 do: print_string("#{name} is built in") else: print_string("#{name} is free")
+end</code></pre>
+<pre class="output"><samp>while is built in
+range is built in
+shapes is free</samp></pre>
+
+<p>There are 25 more for places where Linux tells about the hardware, such as <code>__cpu__</code>, <code>__usb__</code> and <code>__serial_usb__</code>. <a href="other_code.html#hardware">Chapter 16</a> has the list, and <code>:locations</code> at the prompt shows which ones you can read.</p>
 
 <h2 id="a-program-that-s-also-a-library"><span class="number">7.4</span> A program that's also a library</h2>
 

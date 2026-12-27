@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -137,6 +139,26 @@ print(factorial(20))</code></pre>
 
 <p class="note"><strong>Note</strong> <code>factorial(21)</code> doesn't fit in 64 bits, so it wraps around to a wrong number. In Python and Elixir it's right.</p>
 
+<p>Some problems are much shorter this way. This finds the largest number that divides both. And it moves a tower of rings from one stick to another, one ring at a time, never a larger one on a smaller one:</p>
+
+<pre><code class="edit">def divisor(a, 0) do: a
+def divisor(a, b) do: divisor(b, a % b)
+
+print(divisor(1071, 462))
+
+# gives the number of moves for a tower of n rings
+def move_tower(0, _, _, _) do: 0
+def move_tower(n, from, to, over) do
+  before = move_tower(n - 1, from, over, to)
+  if n == 3 do: print_string("ring 3 goes from #{from} to #{to}")
+  before + 1 + move_tower(n - 1, over, to, from)
+end
+
+print(move_tower(3, "left", "right", "middle"))</code></pre>
+<pre class="output"><samp>21
+ring 3 goes from left to right
+7</samp></pre>
+
 <p>When the call is the very last thing that a function does, it takes no extra memory, however often it happens:</p>
 
 <pre><code class="edit">def count_down(0) do: "done"
@@ -163,6 +185,16 @@ print(double(add(5, 1)))
 HELLO WORLD</samp></pre>
 
 <p class="like"><strong>Elixir</strong>Like Elixir's pipe. The shell's <code>|</code> is the same idea.</p>
+
+<p>With one step on each line, a longer job stays readable. A line that ends in <code>|&gt;</code> goes on in the next one:</p>
+
+<pre><code class="edit">"The Quick Brown Fox" |&gt;
+  string_lower |&gt;
+  string_split(" ") |&gt;
+  list_map(func word -&gt; string_slice(word, 0, 1) end) |&gt;
+  list_join("") |&gt;
+  print_string</code></pre>
+<pre class="output"><samp>tqbf</samp></pre>
 
 <h2 id="functions-without-a-name"><span class="number">5.5</span> Functions without a name</h2>
 
@@ -192,6 +224,34 @@ print(add_five.(100))</code></pre>
 105</samp></pre>
 
 <p class="like"><strong>Elixir, Python</strong>Elixir copies the values too. Python's functions look at the variable itself, so they see it when it changes later.</p>
+
+<p>A function can also take functions and give back a new one. <code>chain</code> makes one function of two:</p>
+
+<pre><code class="edit">def chain(f, g) do: func x -&gt; g.(f.(x)) end
+
+trim_and_shout = chain(func t -&gt; string_trim(t) end, func t -&gt; string_upper(t) &lt;&gt; "!" end)
+print_string(trim_and_shout.("  hello "))</code></pre>
+<pre class="output"><samp>HELLO!</samp></pre>
+
+<p>Or keep them in a map. That's a menu that you can add to without changing the code that uses it:</p>
+
+<pre><code class="edit">commands = %{
+  "double" =&gt; func x -&gt; x * 2 end,
+  "square" =&gt; func x -&gt; x * x end,
+  "negate" =&gt; func x -&gt; -x end
+}
+
+for name in ["square", "negate", "dance"] do
+  if map_has(commands, name) do
+    command = map_get(commands, name)
+    print_string("#{name}: #{command.(12)}")
+  else
+    print_string("#{name}: no such command")
+  end
+end</code></pre>
+<pre class="output"><samp>square: 144
+negate: -12
+dance: no such command</samp></pre>
 
 <p>To hand over a function that has a name, put a colon in front:</p>
 
@@ -225,7 +285,29 @@ print(under(10))</code></pre>
 
 <p class="like"><strong>Elixir, Python</strong>Attributes look like Elixir's <code>@limit 10</code>, with an <code>=</code>. Elixir's are fixed when the module is compiled. You can change edit's while the program runs, like a global variable in Python.</p>
 
-<p>Edit keeps the value of <code>@limit</code> inside the machine code of <code>under</code>. Setting it rewrites those 8 bytes. <a href="self_rewriting.html">Chapter 11</a> is about tricks like that.</p>
+<p>Edit keeps the value of <code>@limit</code> inside the machine code of <code>under</code>. Setting it rewrites those 8 bytes. <a href="self_rewriting.html">Chapter 12</a> is about tricks like that.</p>
+
+<p>Two functions can share an attribute. Here is a small random number generator, which gives the same numbers every time you start it with the same seed. Games and tests like that:</p>
+
+<pre><code class="edit">@seed = 1
+def next_number(limit) do
+  @seed = (@seed * 1103515245 + 12345) % 2147483648
+  (@seed &gt;&gt; 16) % limit
+end
+
+def rolls(seed) do
+  @seed = seed
+  list_map(range(8), func _ -&gt; next_number(6) + 1 end)
+end
+
+print_value(rolls(1))
+print_value(rolls(2))
+print_value(rolls(1))</code></pre>
+<pre class="output"><samp>[3, 5, 4, 2, 2, 6, 1, 4]
+[3, 6, 4, 3, 2, 6, 1, 2]
+[3, 5, 4, 2, 2, 6, 1, 4]</samp></pre>
+
+<p class="note careful"><strong>Careful</strong> For passwords and secrets use <code>random(limit)</code>, which nobody can predict.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="control_flow.html"><span>Previous</span> Choosing and looping</a>

@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -94,6 +96,23 @@ try again</samp></pre>
 
 <p class="like"><strong>Elixir, Python</strong>Like Elixir's <code>cond</code>, down to the <code>true -&gt;</code> at the end. In Python this is <code>if</code>, <code>elif</code>, <code>elif</code>, <code>else</code>. If nothing fits, Elixir raises an error, and edit gives 0.</p>
 
+<p>It's the right tool when the ranges matter. This turns a number of seconds into words, as you see it below messages:</p>
+
+<pre><code class="edit">def ago(seconds) do
+  cond do
+    seconds &lt; 60 -&gt; "just now"
+    seconds &lt; 3600 -&gt; "#{seconds / 60} minutes ago"
+    seconds &lt; 86400 -&gt; "#{seconds / 3600} hours ago"
+    true -&gt; "#{seconds / 86400} days ago"
+  end
+end
+
+for seconds in [5, 150, 7300, 200000] do: print_string(ago(seconds))</code></pre>
+<pre class="output"><samp>just now
+2 minutes ago
+2 hours ago
+2 days ago</samp></pre>
+
 <h2 id="case"><span class="number">4.3</span> case</h2>
 
 <p><code>case</code> compares one value with patterns:</p>
@@ -143,6 +162,24 @@ print(area([:rectangle, 3, 4]))</code></pre>
 
 <p class="like"><strong>Elixir, Erlang, Ruby, Python</strong>Atoms come from Elixir, which got them from Erlang. Ruby calls them symbols, and in Python you'd use an <code>Enum</code> or a short text.</p>
 
+<p>Commands that someone types fit too. The parts of the line are a list, and each line of the <code>case</code> is one command:</p>
+
+<pre><code class="edit">def run(line) do
+  case string_split(line, " ") do
+    ["add", a, b] -&gt; print(string_to_integer(a) + string_to_integer(b))
+    ["say" | words] -&gt; print_string(list_join(words, " "))
+    ["help"] -&gt; print_string("add A B, say WORDS, help")
+    [other | _] -&gt; print_string("I don't know #{other}")
+  end
+end
+
+run("add 20 22")
+run("say good morning")
+run("dance")</code></pre>
+<pre class="output"><samp>42
+good morning
+I don't know dance</samp></pre>
+
 <h2 id="while"><span class="number">4.4</span> while</h2>
 
 <pre><code class="edit">n = 3
@@ -155,6 +192,20 @@ print_string("lift off")</code></pre>
 2
 1
 lift off</samp></pre>
+
+<p>Use <code>while</code> when you don't know beforehand how many rounds it takes:</p>
+
+<pre><code class="edit"># halve it when it's even, or else times 3 plus 1: nobody has found a number that doesn't get to 1
+n = 27
+steps = 0
+highest = n
+while n != 1 do
+  n = if n % 2 == 0 do: n / 2 else: n * 3 + 1
+  highest = maximum(highest, n)
+  steps += 1
+end
+print_string("#{steps} steps, and up to #{highest}")</code></pre>
+<pre class="output"><samp>111 steps, and up to 9232</samp></pre>
 
 <p class="like"><strong>Python, C, Elixir</strong>Python and C have <code>while</code>. Elixir doesn't: there, a function calls itself. That works in edit too, as <a href="functions.html#functions-that-call-themselves">the next chapter</a> shows.</p>
 
@@ -204,12 +255,24 @@ print_string("")</code></pre>
 <p>In a <code>for</code>, <code>range</code> only counts and takes no memory. Anywhere else, it makes a list:</p>
 
 <pre class="session"><b>In [1]: </b><code>range(5)</code>
-<samp>Out[1]: 94656899683328  [0, 1, 2, 3, 4]</samp>
+<samp>Out[1]: 94117650322432  [0, 1, 2, 3, 4]</samp>
 <b>In [2]: </b><code>total = 0</code>
 <samp>Out[2]: 0</samp>
 <b>In [3]: </b><code>for i in range(1, 101) do: total += i</code>
 <b>In [4]: </b><code>total</code>
 <samp>Out[4]: 5050</samp></pre>
+
+<p>A loop in a loop makes a table:</p>
+
+<pre><code class="edit">for row in range(1, 6) do
+  for column in range(1, 6) do: write_string(string_pad_left("#{row * column}", 4))
+  print_string("")
+end</code></pre>
+<pre class="output"><samp>   1   2   3   4   5
+   2   4   6   8  10
+   3   6   9  12  15
+   4   8  12  16  20
+   5  10  15  20  25</samp></pre>
 
 <h2 id="break-and-continue"><span class="number">4.7</span> break and continue</h2>
 
@@ -233,6 +296,24 @@ end</code></pre>
 
 <p class="like"><strong>Python, C, Elixir</strong>Like Python and C. Elixir has neither. Python's <code>else</code> behind a loop isn't in edit; a variable like <code>prime</code> does the job.</p>
 
+<p><code>continue</code> is good for lines that you want to skip. This reads settings, and leaves out empty lines and comments:</p>
+
+<pre><code class="edit">text = """
+  # colors of the page
+  paper = white
+
+  ink = black
+  """
+
+for line in string_split(text, "\n") do
+  line = string_trim(line)
+  if string_length(line) == 0 or string_starts(line, "#") do: continue
+  [name, value] = string_split(line, " = ")
+  print_string("#{name} is #{value}")
+end</code></pre>
+<pre class="output"><samp>paper is white
+ink is black</samp></pre>
+
 <h2 id="and-or-not"><span class="number">4.8</span> and, or, not</h2>
 
 <pre class="session"><b>In [1]: </b><code>3 &gt; 2 and 2 &gt; 1</code>
@@ -245,6 +326,16 @@ end</code></pre>
 <samp>Out[4]: 8</samp></pre>
 
 <p><code>and</code> and <code>or</code> stop as soon as the answer is known, and give the value that decided it. So <code>name or "nobody"</code> is a name, or a replacement when it's 0.</p>
+
+<pre><code class="edit"># argument(0) is 0 when the program gets no arguments, as here
+name = argument(0) or "nobody"
+print_string("Hello, #{name}!")
+
+# the second part isn't looked at when the first one is false, so there's no division by zero
+count = 0
+print(count &gt; 0 and 100 / count &gt; 5)</code></pre>
+<pre class="output"><samp>Hello, nobody!
+0</samp></pre>
 
 <p class="like"><strong>Python, Elixir, C</strong>Like <code>and</code> and <code>or</code> in Python. <code>&amp;&amp;</code> and <code>||</code> work too, for fingers that know Elixir's or C's.</p>
 

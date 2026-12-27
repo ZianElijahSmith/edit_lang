@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -100,6 +102,13 @@ $ git clone ADDRESS packages/NAME</samp></pre>
 
 <p class="note"><strong>Note</strong> Prefer <code>packages/</code> next to the program. Then the program and what it needs stay together, and two programs can have two versions of the same package.</p>
 
+<p>With <code>EDIT_PATH</code>, a folder with packages can be anywhere:</p>
+
+<pre class="session"><b>$ </b><code class="sh">mkdir -p shared</code>
+<b>$ </b><code class="sh">echo 'defmodule Hello do def to(name) do: print_string("Hello, #{name}!") end' &gt; shared/hello.edit</code>
+<b>$ </b><code class="sh">EDIT_PATH=shared edit_lang -e 'import hello; Hello.to("Ada")'</code>
+<samp>Hello, Ada!</samp></pre>
+
 <p>If a package isn't there, the error lists all the places:</p>
 
 <pre class="session"><b>$ </b><code class="sh">edit_lang -e 'import weather'</code>
@@ -132,7 +141,7 @@ summary: files 6</samp></pre>
 --- melbox report ---
 ran:      edit_lang /home/ada/edit/try.edit
 result:   finished, exit code 0
-time:     0.009 s, peak memory 2.8 MB
+time:     0.025 s, peak memory 2.8 MB
 fences:   Landlock 6, seccomp, namespaces (user, network, IPC, UTS, mount: scratch folder in memory)
 
 files:
@@ -224,6 +233,14 @@ end</code></pre>
 
 print_string(Money.show(Money.with_tax(1005)))</code></pre>
 <pre class="output"><samp>$12.06</samp></pre>
+
+<p>Build it, and the package goes in. The program then works in an empty folder too:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build shop.edit</code>
+<samp>made shop from shop.edit and packages/money/money.edit (run it with ./shop)</samp>
+<b>$ </b><code class="sh">mkdir -p elsewhere &amp;&amp; mv shop elsewhere &amp;&amp; cd elsewhere &amp;&amp; ls &amp;&amp; ./shop</code>
+<samp>shop
+$12.06</samp></pre>
 
 <p>A few habits make a package pleasant to use:</p>
 

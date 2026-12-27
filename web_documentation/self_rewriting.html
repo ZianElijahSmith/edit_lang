@@ -32,6 +32,8 @@
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="challenges.html">Challenges</a></li>
+      <li><a href="answers.html">Answers to the challenges</a></li>
       <li><a href="what_now.html">What now?</a></li>
     </ol>
     </details>
@@ -131,6 +133,22 @@ def scale(x) do
   ((x * 2) + 1)
 end</samp></pre>
 
+<p>A function may even change itself back and forth. The first version puts the second one in its place, and the second one goes back:</p>
+
+<pre><code class="edit">def tick() do
+  alter tick() do
+    revert(:tick)
+    "tock"
+  end
+  "tick"
+end
+
+for i in range(5) do: write_string(tick() &lt;&gt; " ")
+print_string("")</code></pre>
+<pre class="output"><samp>tick tock tick tock tick </samp></pre>
+
+<p>Nothing in this program remembers whose turn it is. The code itself is the memory.</p>
+
 <h2 id="once"><span class="number">12.4</span> once</h2>
 
 <p><code>once</code> runs its block one time, and then the program jumps over it:</p>
@@ -202,7 +220,111 @@ end</samp></pre>
 
 <p>If the text has a mistake, <code>rewrite</code> gives 0, and everything stays as it was.</p>
 
-<h2 id="keeping-the-changes"><span class="number">12.7</span> Keeping the changes</h2>
+<h2 id="a-program-that-learns"><span class="number">12.7</span> A program that learns</h2>
+
+<p><code>reply</code> starts out knowing nothing. Each lesson puts a new clause in front of the ones it has:</p>
+
+<p class="file">pupil.edit</p>
+<pre><code class="edit">def reply(_) do: "I don't know that yet"
+
+def teach(question, answer) do
+  rewrite("def reply(\"#{question}\") do: \"#{answer}\"\n" &lt;&gt; source(:reply))
+end
+
+print_string(reply("color of the sky"))
+teach("color of the sky", "blue")
+teach("legs of a spider", "eight")
+
+print_string(reply("color of the sky"))
+print_string(reply("legs of a fish"))
+print(versions(:reply))
+write_string(source(:reply))</code></pre>
+<pre class="output"><samp>I don't know that yet
+blue
+I don't know that yet
+3
+def reply("legs of a spider") do
+  "eight"
+end
+def reply("color of the sky") do
+  "blue"
+end
+def reply(_) do
+  "I don't know that yet"
+end</samp></pre>
+
+<p>There's no list of questions anywhere. What the program knows is in its code, as if you had written those lines yourself. <code>snapshot</code>, below, can keep it.</p>
+
+<p class="note careful"><strong>Careful</strong> <code>teach</code> puts texts into code, so a text with a <code>"</code> in it would end up as code. Take questions only from yourself, or look at them first.</p>
+
+<h2 id="a-program-that-improves-itself"><span class="number">12.8</span> A program that improves itself</h2>
+
+<p>Here a program has a slow function, and gets some proposals for a better one. It tries each: is it right, and is it faster? Only then does it stay. If not, <code>revert</code> takes it out again:</p>
+
+<p class="file">improve.edit</p>
+<pre><code class="edit">def sum_to(n) do                      # 1 + 2 + ... + n, step by step
+  sum = 0
+  while n &gt; 0 do
+    sum += n
+    n -= 1
+  end
+  sum
+end
+
+def right() do: sum_to(1) == 1 and sum_to(10) == 55 and sum_to(1001) == 501501
+
+def time_of() do
+  start = time_milliseconds()
+  for i in range(200) do: sum_to(100000)
+  time_milliseconds() - start
+end
+
+def try_out(name, code) do
+  before = time_of()
+  rewrite(code)
+  if not (try do: right() rescue: false) do
+    revert(:sum_to)
+    return print_string("#{name}: wrong, so it's out")
+  end
+  if time_of() &gt;= before do
+    revert(:sum_to)
+    return print_string("#{name}: right, but not faster, so it's out")
+  end
+  print_string("#{name}: right and faster, so it stays")
+end
+
+try_out("half of n times n", "def sum_to(n) do: n * n / 2")
+try_out("one over zero", "def sum_to(n) do: n / 0")
+try_out("half of n times n plus 1", "def sum_to(n) do: n * (n + 1) / 2")
+try_out("in steps, again", "def sum_to(0) do: 0
+def sum_to(n) do: n + sum_to(n - 1)")
+
+write_string(source(:sum_to))</code></pre>
+<pre class="output"><samp>half of n times n: wrong, so it's out
+one over zero: wrong, so it's out
+half of n times n plus 1: right and faster, so it stays
+in steps, again: right, but not faster, so it's out
+def sum_to(n) do
+  ((n * (n + 1)) / 2)
+end</samp></pre>
+
+<p>The proposals are texts, so they can come from anywhere: from a list, from a file, or from a program that writes code. What counts is that the program tests them, and goes back when they fail. That's a pattern to keep: <strong>change, check, and <code>revert</code> if it's worse</strong>.</p>
+
+<p class="note"><strong>Note</strong> The time is measured with real work, so on a very busy computer the answer can differ. The check comes first: a fast wrong answer is worth nothing.</p>
+
+<p><code>rename</code> changes the name of a variable inside a function, everywhere it's used. The function does the same as before:</p>
+
+<pre><code class="edit">def area(a, b) do: a * b
+rename(:area, :a, :width)
+rename(:area, :b, :height)
+write_string(source(:area))
+print(area(3, 4))</code></pre>
+<pre class="output"><samp>def area(width, height) do
+  (width * height)
+end
+12</samp></pre>
+
+<h2 id="keeping-the-changes"><span class="number">12.9</span> Keeping the changes</h2>
 
 <p><code>snapshot</code> writes the program as it is now to a file, with all the changes to its functions:</p>
 
@@ -222,6 +344,26 @@ end</samp>
 <samp>=&gt; 42</samp></pre>
 
 <p>So a program can change itself, save itself, and go on tomorrow where it was.</p>
+
+<p><code>snapshot</code> leaves out the top-level code, because that has run already. What it keeps are the functions, as they are now, and the <code>@attributes</code>:</p>
+
+<p class="file">grow.edit</p>
+<pre><code class="edit">@visits = 41
+def greet(name) do: "Hello, #{name}."
+alter greet(name) do "Hello again, #{name}!" end
+@visits = @visits + 1
+print(snapshot("grown.edit"))
+write_string(read_file("grown.edit"))</code></pre>
+<pre class="output"><samp>1
+# edit snapshot: the program as it is right now
+
+# @attributes (each value lives inside x86-64 instructions):
+@visits = 42
+
+# greet/1 (version 2, 222 bytes of x86-64)
+def greet(name) do
+  "Hello again, #{name}!"
+end</samp></pre>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="memory.html"><span>Previous</span> Memory</a>

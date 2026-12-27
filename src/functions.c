@@ -137,6 +137,23 @@ void rt_show_func(int64_t word, bool whole, FILE *out, void (*show_captured)(con
 
 static bool is_c_stub(int64_t word);
 
+/* Someone gave :maximum, one of edit's own functions, where a func is needed. " (edit's own maximum needs a func around it: func a, b ->
+ * maximum(a, b) end)", with as many values as the func will get. If the builtin can't take that many, it says how many it takes. */
+static void hint_for_own_function(const char *name, int arguments, char *buffer, size_t size) {
+    bool in_memory = is_memory_name(name) || is_byte_swap_name(name);   /* load_byte and the like are instructions, and not in the table */
+    bool fits = in_memory ? arguments == (strncmp(name, "store", 5) == 0 ? 2 : 1) : find_builtin_call(name, (size_t)arguments) != NULL;
+    if (!fits && !in_memory) {
+        char takes[160];
+        describe_argument_count(name, (size_t)arguments, takes, sizeof(takes));
+        snprintf(buffer, size, " (it's one of edit's own, but %s)", takes);
+        return;
+    }
+    if (!fits) { snprintf(buffer, size, " (%s is one of edit's own, and doesn't take %d value%s)", name, arguments, arguments == 1 ? "" : "s"); return; }
+    static const char *const NAMES[] = { "a", "a, b", "a, b, c", "a, b, c, d", "a, b, c, d, e", "a, b, c, d, e, f" };
+    const char *names = arguments == 0 ? "" : arguments == 1 ? "x" : NAMES[arguments - 1];
+    snprintf(buffer, size, " (edit's own %s needs a func around it: func %s%s-> %s(%s) end)", name, names, *names ? " " : "", name, names);
+}
+
 /* The code that "word" stands for: a func, :name, code_address(:name), or a C function. NULL after an error. */
 void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word, int arguments) {
     const CodeCell *cell = rt_func_cell(word);
@@ -146,8 +163,8 @@ void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word,
         if (cell && cell->ast) return cell->trampoline;
         cell = rt_find_cell_by_name(rt, name);
         if (!cell || !cell->ast) {
-            char hint[200];
-            if (is_builtin_name(name)) snprintf(hint, sizeof(hint), " (edit's own %s needs a func around it: func x -> %s(x) end)", name, name);
+            char hint[260];
+            if (is_builtin_name(name)) hint_for_own_function(name, arguments, hint, sizeof(hint));
             else hint_for_function_name(rt, name, hint, sizeof(hint));
             rt_error(rt, caller, "%s: there's no function :%.100s of yours%s", who, name, hint);
             return NULL;
