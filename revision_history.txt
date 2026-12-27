@@ -803,8 +803,8 @@ tests now
   Three tests knew only how things are on other Linux systems.
 
 
-2026-12-26: the machine code of edit's own functions
-----------------------------------------------------
+2026-12-26: the machine code of edit's own functions  [cc7eb10]
+---------------------------------------------------------------
 
 new
 - inspect_asm(:source) works, and so do inspect_hex, inspect_binary, inspect_all, code_address,
