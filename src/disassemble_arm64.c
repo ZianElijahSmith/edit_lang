@@ -725,3 +725,18 @@ size_t decode_arm64(Instruction *out) {
     }
     return known ? 4 : 0;
 }
+
+/* ARM64 makes an address in two steps: adrp x0, page, and then add x0, x0, #rest, or a load from [x0, #rest]. pages: what an
+ * adrp put into each of the 32 registers, + 1 (0: nothing). The answer: the address that this instruction makes, or 0. */
+uint64_t arm64_second_step(uint64_t *pages, const Instruction *now) {
+    uint32_t w = (uint32_t)now->bytes[0] | (uint32_t)now->bytes[1] << 8 | (uint32_t)now->bytes[2] << 16 | (uint32_t)now->bytes[3] << 24;
+    unsigned to = w & 31, from = w >> 5 & 31;
+    uint64_t made = 0;
+    if ((w & 0xffc00000) == 0x91000000 && pages[from]) made = pages[from] - 1 + (w >> 10 & 0xfff);
+    else if ((w & 0x3f000000) == 0x39000000 && pages[from]) made = pages[from] - 1 + ((uint64_t)(w >> 10 & 0xfff) << (w >> 30));
+    if (now->flow == FLOW_CALL) for (int i = 0; i < 19; i++) pages[i] = 0;   /* a call may change these */
+    if ((w & 0x9f000000) == 0x90000000) { pages[to] = (uint64_t)now->target + 1; return 0; }
+    pages[to] = 0;   /* most instructions write the register that's named first; for the others this only loses a note */
+    if ((w & 0x3a000000) == 0x28000000) pages[w >> 10 & 31] = 0;
+    return made;
+}

@@ -106,7 +106,13 @@ static bool read_number(Reader *in, int64_t *out) {
     if (whole) {
         errno = 0;
         *out = strtoll(in->at, NULL, 10);
-        if (errno == ERANGE) whole = false;   /* it doesn't fit in 64 bits: then as near as a decimal gets */
+        if (errno == ERANGE) {   /* it doesn't fit in 64 bits. A decimal would lose its last digits, and it may be the number of an account */
+            size_t length = (size_t)(c - in->at);
+            char *text = rt_take_memory(length + 1);
+            memcpy(text, in->at, length);
+            text[length] = '\0';
+            *out = rt_hand_out_read(text, length);
+        }
     }
     if (!whole) {
         double number = strtod(in->at, NULL);

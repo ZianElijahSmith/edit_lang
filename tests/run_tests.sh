@@ -74,8 +74,15 @@ assert_eq "division by zero" "edit: arithmetic fault (division by zero, or the s
   "$(code $'def d(x) do\n  y = x + 1\n  y / 0\nend\nd(5)')"
 assert_eq "bad address" "edit: segmentation fault (a word was used as an address that is not readable or writable) in bad/0, line 2" \
   "$(code $'def bad() do\n  load_word(16)\nend\nbad()')"
-assert_eq "crash inside a builtin" "edit: segmentation fault (a word was used as an address that is not readable or writable) in print_string, called from show/0, line 1" \
-  "$(code $'def show() do: print_string(12345)\nx = 1\nshow()')"
+assert_eq "a number where a text belongs" 'edit: print_string: this is a number, not a text (print(x) shows a number, and "#{x}" makes a text of it), called from show/0, line 1
+edit: string_length: there'"'"'s no text at this address. It'"'"'s a number ("#{x}" makes a text of a number), or a text that was freed, called from length_of/1, line 1
+edit: <>: one of these is a number, not a text ("#{x}" makes a text of a number), called from top level, line 1
+edit: format_time: one of these is a number, not a text ("#{x}" makes a text of a number), called from top level, line 1
+caught string_upper: this is a number' \
+  "$(code $'def show() do: print_string(12345)\nshow()'; code $'def length_of(x) do: string_length(x)\nlength_of(5000000)'; code 'print_string("a" <> 5)'; code 'format_time(1, 2)'
+     code $'try do\n  string_upper(2.5)\nrescue e\n  print_string("caught " <> string_slice(e, 0, 30))\nend')"
+assert_eq "crash inside a builtin" "edit: segmentation fault (a word was used as an address that is not readable or writable) in hex_dump, called from show/0, line 1" \
+  "$(code $'def show() do: hex_dump(12345, 4)\nx = 1\nshow()' | head -1)"
 assert_eq "no clause matched" "edit: no clause of only_one/1 matched its arguments (it starts at line 1)" \
   "$(code $'def only_one(1) do: 1\nonly_one(2)')"
 
@@ -1478,6 +1485,8 @@ error: no process has \"no-such-$$\" in its name or command" \
 assert_eq ":clear needs a terminal, and a clear() of your own is yours" $'error: only a terminal can be cleared\nerror: only a terminal can be cleared\nclear() is defined\n=> 7' \
   "$(prompt ':clear' 'clear()' 'def clear() do: 7' 'clear()')"
 
+assert_eq "a JSON number that does not fit in 64 bits keeps its digits, as a text" '["18446744073709551615", 9223372036854775807, "-9223372036854775809", -9223372036854775808]' \
+  "$(code 'print_value(json_to_value("[18446744073709551615, 9223372036854775807, -9223372036854775809, -9223372036854775808]"))')"
 # ---- the hardware: compared with what the shell finds in the same files ----
 count_in() { ls "$1" 2> /dev/null | wc -l | tr -d ' '; }
 disks=$(for d in /sys/block/*/device; do d=${d%/device}; d=${d##*/}; [[ $d == sr* || $d == *boot* || $d == *rpmb* || $d == "*" || $(cat "/sys/block/$d/size" 2> /dev/null || echo 0) == 0 ]] || echo "$d"; done | sort -V | paste -sd' ')
@@ -1577,6 +1586,146 @@ EOF
 assert_eq "example 11 (other machines)" "43 0x3f200000: GPIO (the pins and the LED) 0x802c is called 2 times" \
   "$(run 11_other_machines.edit > "$TMP/machines.txt"; wc -l < "$TMP/machines.txt" | tr -d '\n'; grep GPIO "$TMP/machines.txt" | tr -s ' ' | tr -d '\n'; grep '802c is called' "$TMP/machines.txt" | tr -s ' ')"
 
+# ---- trace ----
+assert_eq "trace shows each call and its result, until untrace" \
+  'fact(2)|  fact(1)|    fact(0)|    => 1|  => 1|=> 2|2|1|0|2|say("Ada")|hello Ada|=> 9' "$(program <<'EOF'
+def fact(0) do: 1
+def fact(n) do: n * fact(n - 1)
+def say(name) do: print_string("hello " <> name)
+trace(:fact)
+print(fact(2))
+print(untrace(:fact))
+print(untrace(:fact))
+print(fact(2))
+trace(:say)
+say("Ada")
+EOF
+)"
+assert_eq "trace: all 6 values and the result get through" "six(1, 2, 3, 4, 5, 6)|=> 123456|123456" \
+  "$(code $'def six(a, b, c, d, e, f) do: a * 100000 + b * 10000 + c * 1000 + d * 100 + e * 10 + f\ntrace(:six)\nprint(six(1, 2, 3, 4, 5, 6))' | paste -sd'|')"
+assert_eq "trace: an error jumps out of the calls, and the next one starts on the left again" \
+  'down(1)|  down(0)|bottom|down(0)|bottom|f(1)|  f(0)|edit: line two, called from f/1, line 7' "$(program <<'EOF' | sed 's/f\/1, line [0-9]*/f\/1, line 7/'
+def down(n) do
+  if n == 0 do: raise("bottom")
+  down(n - 1)
+end
+trace(:down)
+for start in [1, 0] do
+  try do
+    down(start)
+  rescue e
+    print_string(e)
+  end
+end
+def f(n) do: if n == 0 do: raise("line two") else: f(n - 1)
+trace(:f)
+f(1)
+EOF
+)"
+assert_eq "trace: a function that rewrites itself stays traced" 'once(1)|=> 10   (once is version 2 now)|once(1)|=> 20|once(1)|=> 10   (once is version 2 now)|=> 1' "$(program <<'EOF' | sed 's/once_/once/g'
+def once_(x) do
+  alter once_(x) do: x * 20
+  x * 10
+end
+trace(:once_)
+once_(1)
+once_(1)
+revert(:once_)
+def g() do: once_(1)
+trace(:g)
+untrace(:g)
+g()
+print_string("=> 1")
+EOF
+)"
+assert_eq "trace: only a def has a name to trace" "2" \
+  "$( (code $'f = func x -> x end\ntrace(f)'; code 'trace(:nothing)') | grep -cE 'trace takes a function with a name of its own|trace: unknown function :nothing')"
+assert_eq ":trace and :untrace" $'each call of add is shown from now on (:untrace add stops that)\nadd(1, 2)\n=> 3\n=> 3\nadd isn\'t traced any more\n=> 7' \
+  "$(prompt "$ADD" ':trace add' 'add(1, 2)' ':untrace add' 'add(3, 4)' | tail -n +2)"
+
+# ---- where code can go ----
+assert_eq "code_blocks: a loop, a call, constants behind the code, bytes that are no code" \
+  '[0,2,"next",[2],[]] [2,4,"branch",[10,6],[]] [6,4,"jump",[2],[]] [10,1,"return",[],[]] |[32768,6,"return",[],[4660]] |[0,8,"return",[],[]] ' "$(program <<'EOF'
+def show(blocks) do
+  for b in blocks do
+    write_value([map_get(b, "address"), map_get(b, "length"), map_get(b, "ends"), map_get(b, "next"), map_get(b, "calls")])
+  end
+  print_string("")
+end
+def write_value(x) do: write_string(value_to_json(x) <> " ")
+show(code_blocks(<<0x31, 0xc0, 0x85, 0xff, 0x74, 4, 0xff, 0xc0, 0xeb, 0xf8, 0xc3>>, "x86-64"))
+show(code_blocks(<<0xa9, 1, 0x20, 0x34, 0x12, 0x60>>, "6502", 0x8000))
+show(code_blocks(<<0, 0, 0x9f, 0xe5, 0x1e, 0xff, 0x2f, 0xe1, 0, 0, 0x20, 0x20>>, "arm"))
+EOF
+)"
+
+# ---- programs and libraries ----
+# A file made by hand: 32 bits, the highest byte first, for a processor that edit can't disassemble
+assert_eq "elf_info and elf_symbols: 32 bits, big-endian" \
+  'object mips 32 big 0 "" [] [".text","",".symtab",".strtab"]|[["start",0,8,"function",0],["table",8,4,"object",0],["outside",0,0,"other",1]]|start mips 0 180 8 0x3e00008000000' "$(program <<'EOF'
+names = <<0, "start", 0, "table", 0, "outside", 0, ".text", 0, ".symtab", 0, ".strtab", 0, 0, 0, 0>>
+symbols = <<0::32, 0::32, 0::32, 0::32,  7::32, 8::32, 4::32, 0x11, 0, 1::16,  13::32, 0::32, 0::32, 0x10, 0, 0::16,  1::32, 0::32, 8::32, 0x12, 0, 1::16>>
+def section(name, type, flags, offset, size, link) do: <<name::32, type::32, flags::32, 0::32, offset::32, size::32, link::32, 1::32, 4::32, 0::32>>
+code = <<0x03, 0xe0, 0x00, 0x08, 0::32>>
+head = <<0x7f, "ELF", 1, 2, 1, 0, 0::32, 0::32,  1::16, 8::16, 1::32, 0::32, 0::32, 312::32, 0::32, 52::16, 0::16, 0::16, 40::16, 5::16, 4::16>>
+gap = <<0::32, 0::32>>
+file = head <> symbols <> names
+file = file <> <<0::32, 0::32, 0::32, 0::32>>
+while string_length(file) < 180 do: file = file <> <<0>>
+file = file <> code <> <<0::32>>
+while string_length(file) < 312 do: file = file <> <<0>>
+file = file <> section(0, 0, 0, 0, 0, 0) <> section(21, 1, 6, 180, 12, 0) <> section(0, 0, 0, 0, 0, 0)
+file = file <> section(27, 2, 0, 52, 64, 4) <> section(35, 3, 0, 116, 43, 0)
+i = elf_info(file)
+sections = list_map(map_get(i, "sections"), func s -> map_get(s, "name") end)
+print_string("#{map_get(i, "kind")} #{map_get(i, "processor")} #{map_get(i, "bits")} #{map_get(i, "byte_order")} #{map_get(i, "entry")} \"#{map_get(i, "interpreter")}\" #{value_to_json(map_get(i, "libraries"))} #{value_to_json(sections)}")
+print_string(value_to_json(list_map(elf_symbols(file), func s -> [map_get(s, "name"), map_get(s, "address"), map_get(s, "size"), map_get(s, "kind"), map_get(s, "imported")] end)))
+f = elf_function(file, "start")
+print_string("#{map_get(f, "name")} #{map_get(f, "processor")} #{map_get(f, "address")} #{map_get(f, "offset")} #{map_get(f, "size")} #{hex_to_string(byte_swap(load_word(map_get(f, "code"))) >>> 8)}")
+EOF
+)"
+assert_eq "elf: what can't be read is an error, not a crash" "5" "$({ code 'elf_info("/nosuch")'; code 'elf_symbols("README.md")'; code 'elf_info(5)'; code 'elf_function("/proc/self/exe", "nosuch")'; code 'elf_info("/")'; } |
+  grep -cE 'No such file|isn.t an ELF file|takes the path of a file|no function is called nosuch|this is a folder')"
+head -c 3000 "$(command -v "$BIN" || echo "$BIN")" > "$TMP/cut_off"
+code "try do
+  print(list_length(elf_symbols(\"$TMP/cut_off\")))
+rescue e
+  print_string(e)
+end" > "$TMP/cut_off.txt"
+assert_eq "elf: a file that was cut off" "1" "$(wc -l < "$TMP/cut_off.txt" | tr -d ' ')"
+assert_eq ":elf without a file, and with a file that isn't one" "2" "$(prompt ':elf' ':elf README.md' | grep -cE 'which file|isn.t an ELF file')"
+
+changed=7; [ "$MACHINE" = "$(uname -m)" ] || changed=error   # an emulator can't start the copy as a program of its own
+assert_eq "live_function finds a function in this running program, at the bytes the file holds" "1 1 1" "$(program <<'EOF'
+me = process_info()
+here = live_function(map_get(me, "pid"), "/proc/self/exe", "rt_builtin_maximum")
+there = elf_function("/proc/self/exe", "rt_builtin_maximum")
+memory = open("/proc/self/mem", :read)
+buffer = allocate(map_get(here, "size"))
+seek(memory, map_get(here, "address"), :start)
+read(memory, buffer, map_get(here, "size"))
+offset_matches = map_get(here, "offset") == map_get(there, "offset")
+bytes_match = string_equal(bytes_at(buffer, map_get(here, "size")), map_get(there, "code"))
+print_string("#{map_get(here, "address") > 0} #{bytes_match} #{offset_matches}")
+close(memory)
+free(buffer)
+free_all(me)
+free_all(here)
+free_all(there)
+EOF
+)"
+assert_eq "live_function: clear errors (no process, wrong program, no such function, bytes not a path)" "4" \
+  "$( { code 'live_function(999999, "/bin/ls", "main")'
+        code 'me = process_info()
+live_function(map_get(me, "pid"), "/bin/ls", "main")'
+        code 'me = process_info()
+live_function(map_get(me, "pid"), "/proc/self/exe", "no_such_function_here")'
+        code 'me = process_info()
+live_function(map_get(me, "pid"), read_file("/proc/self/exe"), "main")'; } | grep -c 'live_function')"
+
+assert_eq "example 12 (programs and libraries): a changed copy of edit" "program 5 1 $changed" \
+  "$(run 12_elf_tools.edit > "$TMP/elf.txt"; head -1 "$TMP/elf.txt" | grep -o program) $(grep -c ' bytes  ' "$TMP/elf.txt") $(grep -c '^  uses libc' "$TMP/elf.txt") $(tail -1 "$TMP/elf.txt" | grep -oE '[^ ]+$')"
+
 # ---- https: a server and a visitor, both edit, with a certificate made here ----
 if command -v openssl > /dev/null && ! code 'tls_connect("127.0.0.1", 1)' | grep -qi 'openssl'; then
   openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost -addext 'subjectAltName=DNS:localhost' -keyout "$TMP/key.pem" -out "$TMP/certificate.pem" 2> /dev/null
@@ -1626,8 +1775,72 @@ if [ -n "$CC" ] && { [ -n "${EDIT_CC:-}" ] || [ "$MACHINE" = "$(uname -m)" ]; };
   "$CC" -Wall -Wextra -Werror -shared -fPIC -O2 -o "$TMP/extend/09_c_library.so" 09_c_library.c 2>&1
   assert_eq "example 09 (functions in C)" "42 3 hahaha x = 15, y = -10 1000 -5 65" \
     "$(cp 09_c_library.edit "$TMP/extend"; "$BIN" "$TMP/extend/09_c_library.edit" 2>&1 | paste -sd' ')"
+  # a program and a .o file, made by the compiler: who calls whom, and what the code uses
+  mkdir -p "$TMP/elf"
+  cat > "$TMP/elf/t.c" <<'EOF'
+#include <stdio.h>
+int count = 3;
+__attribute__((noinline)) int twice(int x) { __asm__ volatile(""); return x * 2; }
+__attribute__((noinline)) int sum(int n) { int s = 0; for (int i = 0; i < n; i++) s += twice(i); return s; }
+int main(void) { printf("hello %d\n", sum(count)); return 0; }
+EOF
+  "$CC" -O1 -o "$TMP/elf/t" "$TMP/elf/t.c" 2> /dev/null
+  "$CC" -O1 -c -o "$TMP/elf/t.o" "$TMP/elf/t.c" 2> /dev/null
+  assert_eq "elf_symbols, elf_function and code_blocks on a program from a C compiler" "program object|function function function object|1 1 1" "$(program <<EOF
+print_string("#{map_get(elf_info("$TMP/elf/t"), "kind")} #{map_get(elf_info("$TMP/elf/t.o"), "kind")}")
+kinds = %{}
+for s in elf_symbols("$TMP/elf/t") do: map_set(kinds, map_get(s, "name"), s)
+print_string(list_join(list_map(["main", "sum", "twice", "count"], func n -> map_get(map_get(kinds, n), "kind") end), " "))
+f = elf_function("$TMP/elf/t", "sum")
+decisions = 0
+calls = 0
+back = 0
+for b in code_blocks(map_get(f, "code"), map_get(f, "processor"), map_get(f, "address")) do
+  decisions += string_equal(map_get(b, "ends"), "branch")
+  for c in map_get(b, "calls") do: calls += c == map_get(map_get(kinds, "twice"), "address")
+  for n in map_get(b, "next") do: back += n <= map_get(b, "address")
+end
+print_string("#{decisions > 0} #{calls} #{back > 0}")
+EOF
+)"
+  assert_eq ":elf shows the names and texts that the code uses, also in a .o file" "sum yes printf yes" \
+    "$(prompt ":elf $TMP/elf/t main" > "$TMP/elf/main.txt"; prompt ":elf $TMP/elf/t.o main" > "$TMP/elf/object.txt"
+       echo "$(grep -o '; sum$' "$TMP/elf/main.txt" | tr -d '; ') $(grep -q '; "hello %d\\n"' "$TMP/elf/main.txt" && echo yes) $(grep -oE '; (__)?printf(_chk)?$' "$TMP/elf/main.txt" | sed 's/; //; s/__printf_chk/printf/') $(grep -q '; sum$' "$TMP/elf/object.txt" && echo yes)")"
 else
-  echo "SKIP example 09 (no C compiler for this machine)"
+  echo "SKIP example 09 and two tests of :elf (no C compiler for this machine)"
+fi
+
+# a program that's running: find step() in it and rewrite it from x + 1 to x + 100, live
+if [ -n "$CC" ] && [ "$MACHINE" = "$(uname -m)" ] && [ "$(uname -m)" = "x86_64" ]; then
+  mkdir -p "$TMP/live"
+  cat > "$TMP/live/wait.c" <<'EOF'
+#include <stdio.h>
+__attribute__((noinline)) int step(int x) { __asm__ volatile(""); return x + 1; }
+int main(void) { char line[8]; printf("before=%d\n", step(5)); fflush(stdout); if (!fgets(line, sizeof line, stdin)) return 0; printf("after=%d\n", step(5)); fflush(stdout); return 0; }
+EOF
+  "$CC" -O1 -fno-inline -o "$TMP/live/wait" "$TMP/live/wait.c"
+  cat > "$TMP/live/patch.edit" <<'EOF'
+pid = string_to_integer(argument(0))
+f = live_function(pid, argument(1), "step")
+memory = open("/proc/#{pid}/mem", :read_write)
+seek(memory, map_get(f, "address"), :start)
+code = <<0x8d, 0x47, 0x64, 0xc3>>      # lea eax, [rdi + 0x64]; ret
+write(memory, code, string_length(code))
+close(memory)
+EOF
+  rm -f "$TMP/live/fifo"; mkfifo "$TMP/live/fifo"
+  "$TMP/live/wait" < "$TMP/live/fifo" > "$TMP/live/out.txt" 2>&1 &
+  live_child=$!
+  exec 8> "$TMP/live/fifo"
+  for _ in $(seq 1 100); do grep -q before= "$TMP/live/out.txt" && break; sleep 0.05; done
+  "$BIN" "$TMP/live/patch.edit" "$live_child" "$TMP/live/wait" > "$TMP/live/patch.out" 2>&1
+  printf '\n' >&8
+  exec 8>&-
+  wait "$live_child" 2> /dev/null
+  assert_eq "example 13 (rewriting a function in a running program)" "before=6 after=105" \
+    "$(tr '\n' ' ' < "$TMP/live/out.txt" | sed 's/ *$//')"
+else
+  echo "SKIP example 13 (live patch needs a native x86-64 compiler)"
 fi
 
 # every word of the language has a color and can be finished with Tab

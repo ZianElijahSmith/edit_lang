@@ -860,8 +860,8 @@ changed
 - :help list_reduce shows what happens step by step, and the same thing as a loop.
 
 
-2026-12-27: the hardware
-------------------------
+2026-12-27: the hardware  [7cbcc3f]
+-----------------------------------
 
 new
 - :hardware shows what the computer is made of: processor, caches, memory, temperatures, disks,
@@ -877,3 +877,35 @@ new
 tests now
 - edit: 310 (7 new), 305 for ARM64 in an emulator. melbox: 120 (5 new). prompt at a
   terminal: 45 (1 new). Not run on the phone yet.
+
+
+2026-12-27: programs, libraries and tracing
+-------------------------------------------
+
+new, with ideas from the ERESI tools
+- :elf FILE shows what's in a program, a library or a .o file: processor, libraries, sections and
+  what each is for. :elf FILE NAME shows the machine code of one function, with the names of the
+  functions it calls and the texts it uses. 32 and 64 bits, for any processor's file.
+- elf_info(path), elf_symbols(path) and elf_function(path, name) give the same to a program.
+- code_blocks(binary, processor) shows where code can go: the blocks between its jumps.
+- trace(:f) shows each call of f with its values and its result while the program runs, and
+  untrace(:f) stops that. :trace f and :untrace f do the same at the prompt.
+- 12_elf_tools.edit is an example. It also writes a copy of edit_lang with one function changed.
+- live_function(pid, path, name) finds where a function of a program that's already running
+  sits in its memory this run (it reads /proc/PID/maps and the file). open on /proc/PID/mem
+  then reads or rewrites its code in place, the way a debugger does. It's for your own
+  programs, or ones you have permission to change; the kernel allows no more.
+- 13_live_patch.edit reads and rewrites a function in a running program. melbox refuses
+  another program's /proc/PID/mem by default, like a device, and names it in the report.
+
+fixed
+- a number where a text belongs says so: "print_string: this is a number, not a text (print(x)
+  shows a number, and "#{x}" makes a text of it)". It was a segmentation fault. All functions
+  that take a text do this, and <> too.
+- json_to_value turned whole numbers that don't fit in 64 bits into decimals, which loses digits.
+  Now they become a text with all their digits.
+- on ARM64, some errors inside a C function didn't say which line they came from.
+
+tests now
+- edit: 329 (19 new), 323 for ARM64 in an emulator. melbox: 124 (4 new). prompt at a
+  terminal: 46 (1 new). Not run on the phone yet.

@@ -833,7 +833,9 @@ Network (TCP over IPv4, and https)
 
 JSON
   json_to_value(text)         lists, maps, texts and numbers. true is 1, false and null
-                              are 0. A mistake in the text is an error with its line
+                              are 0. A mistake in the text is an error with its line.
+                              A whole number that doesn't fit in 64 bits becomes a
+                              text, so that no digit is lost
   value_to_json(x)            new text, in one line
   json_true()                 is written as true, where 1 would be 1. Also
                               json_false() and json_null()
@@ -876,6 +878,9 @@ Machine code
   patch_bit(:f, offset, bit, value)
                               sets one bit to 0 or 1; gives the version
 
+  trace(:f)                   from now on, shows each call of f with its values and
+                              its result; untrace(:f) stops that
+
 Code of other machines
   disassemble(binary, processor)
                               shows its instructions; gives how many there are. The
@@ -887,6 +892,11 @@ Code of other machines
                               "data". Also with an address
   find_texts(binary)          a map from positions to the texts of 4 letters or more.
                               find_texts(binary, 8) wants 8 or more
+  code_blocks(binary, processor)
+                              where the code can go: a list of blocks that run without
+                              a choice, each a map: "address", "length", "count",
+                              "ends", "next" (the places after it) and "calls". Also
+                              with an address
 
     edit makes and runs the 64-bit code of the machine it's on. These only read:
 
@@ -902,6 +912,26 @@ Code of other machines
     "x86-64"    64 bits   PCs and servers of today, with SSE2; not AVX
     "arm64"     64 bits   phones, Raspberry Pi 3, 4 and 5; ARMv8 with atomics,
                           decimals and the common vector instructions; not SVE
+
+Programs and libraries (ELF files)
+  elf_info(path)              what it is: a new map with "kind", "processor", "bits",
+                              "byte_order", "entry", "interpreter", "libraries",
+                              "sections" and "segments"
+  elf_symbols(path)           its functions and variables: a list of maps with "name",
+                              "address", "size", "kind" and "imported"
+  elf_function(path, name)    the code of one function: a map with "code",
+                              "processor", "address", "size", "name" and "offset",
+                              its place in the file. An address works too
+
+    A binary with the whole file in it works in the place of the path. The file is
+    only read, and nothing in it is run.
+
+  live_function(pid, path, name)
+                              where that function is in a program that's running now
+                              (pid is its process number): a map with "address",
+                              "size", "offset", "processor", "name" and "pid". open
+                              /proc/PID/mem to read or change its code, as a debugger
+                              does. It needs the path, not the file's bytes
 
     - "flow" says what runs next: "next", "jump", "branch", "call", "return", "stop",
       "constant" (data that ARM code loads) or "unknown" (not an instruction).
@@ -977,6 +1007,10 @@ is the address of a text or binary that edit made, it shows that too:
   :processes               the 20 programs on this computer that use the most memory
   :processes fire          all with this in their name or command
   :processes 1234          everything about one of them
+  :trace f  :untrace f     shows each call of f while it runs; stops that
+  :elf FILE                what's in a program or a library, in tables
+  :elf FILE functions      the functions in it
+  :elf FILE NAME           the machine code of one, with the names it calls
   :hardware                what this computer is made of, in tables
   :locations               where Linux tells about the hardware, the variable for each
                            place, and whether you can read it

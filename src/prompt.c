@@ -41,7 +41,8 @@ static void start_new_line(void) {
 
 typedef enum { COMMAND_FUNCTIONS, COMMAND_VARIABLES, COMMAND_BUILTINS, COMMAND_HELP, COMMAND_QUIT, COMMAND_LOAD,
                COMMAND_SOURCE, COMMAND_ASM, COMMAND_HEX, COMMAND_BINARY, COMMAND_ALL, COMMAND_HISTORY, COMMAND_REVERT,
-               COMMAND_COLORS, COMMAND_PROCESSES, COMMAND_HARDWARE, COMMAND_LOCATIONS, COMMAND_CLEAR } Command;
+               COMMAND_COLORS, COMMAND_PROCESSES, COMMAND_HARDWARE, COMMAND_LOCATIONS, COMMAND_ELF,
+               COMMAND_TRACE, COMMAND_UNTRACE, COMMAND_CLEAR } Command;
 
 /* The first one of each kind is its name. The others are what people try, too. */
 static const struct { const char *name; Command command; } COMMANDS[] = {
@@ -62,6 +63,8 @@ static const struct { const char *name; Command command; } COMMANDS[] = {
     { "processes", COMMAND_PROCESSES }, { "process", COMMAND_PROCESSES }, { "ps", COMMAND_PROCESSES },
     { "hardware", COMMAND_HARDWARE },
     { "locations", COMMAND_LOCATIONS }, { "location", COMMAND_LOCATIONS },
+    { "elf", COMMAND_ELF },
+    { "trace", COMMAND_TRACE }, { "untrace", COMMAND_UNTRACE },
     { "clear", COMMAND_CLEAR }, { "cls", COMMAND_CLEAR },
 };
 #define COMMAND_COUNT (sizeof(COMMANDS) / sizeof(COMMANDS[0]))
@@ -370,6 +373,13 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
     }
     switch (command) {
         case COMMAND_SOURCE:  rt_builtin_inspect_ast(rt, name); break;
+        case COMMAND_TRACE:
+        case COMMAND_UNTRACE:
+            if (cell->ast->is_func) { show_error("only a function with a name of its own (def) can be traced"); break; }
+            if (command == COMMAND_TRACE) rt_builtin_trace(rt, name); else rt_builtin_untrace(rt, name);
+            if (command == COMMAND_TRACE) show_info("each call of %s is shown from now on (:untrace %s stops that)", name, name);
+            else show_info("%s isn't traced any more", name);
+            break;
         case COMMAND_ASM:     rt_builtin_inspect_asm(rt, name); break;
         case COMMAND_HEX:     rt_builtin_inspect_hex(rt, name); break;
         case COMMAND_BINARY:  rt_builtin_inspect_binary(rt, name); break;
@@ -412,6 +422,20 @@ static void choose_colors(const char *theme) {
 static void show_running(const char *search) {
     char error[256];
     if (!show_processes(search, error, sizeof(error))) show_error(error);
+}
+
+/* ":elf /bin/ls main", also with quotes around the path */
+static void show_file(char *argument) {
+    char full[4096], error[600];
+    bool quoted = *argument == '"';
+    char *path = argument + quoted, *what = path + strcspn(path, quoted ? "\"" : " \t");
+    if (*what) *what++ = '\0';
+    what += strspn(what, " \t");
+    if (!*path) { show_error("which file? For example :elf /bin/ls, or :elf ls"); return; }
+    const char *home = getenv("HOME");
+    bool in_home = path[0] == '~' && path[1] == '/' && home;
+    snprintf(full, sizeof(full), "%s%s", in_home ? home : "", in_home ? path + 1 : path);
+    if (!show_elf(full, what, error, sizeof(error))) show_error(error);
 }
 
 /* The cursor to the top, then the window empty, then the lines that were scrolled out of it. (Ctrl+L keeps those.) */
@@ -503,6 +527,7 @@ static CommandResult run_command(Runtime *rt, const char *input) {
             case COMMAND_PROCESSES: show_running(line.argument); break;
             case COMMAND_HARDWARE:  show_hardware(); break;
             case COMMAND_LOCATIONS: show_locations(); break;
+            case COMMAND_ELF:       show_file(line.argument); break;
             case COMMAND_CLEAR:     clear_window(); break;
             case COMMAND_QUIT:      result = COMMAND_LEAVE; break;
             default:                run_function_command(rt, line.command, line.argument); break;

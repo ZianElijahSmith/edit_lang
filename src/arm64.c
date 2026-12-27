@@ -1630,6 +1630,7 @@ static void bind_captures(Emitter *e, const FnDef *fn, const int *slots) {
 }
 
 void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
+    if (cell->traced && target != cell->undefined_stub) target = cell->trace_stub;
     uint8_t stub[EDIT_TRAMPOLINE_SIZE];
     put_u32(stub, arm64_ldr_literal(ARM64_X16, 8));
     put_u32(stub + 4, arm64_br(ARM64_X16));
@@ -1662,6 +1663,29 @@ bool codegen_install_undefined_stub(Runtime *rt, CodeCell *cell) {
     arena_write_end(rt, &rt->code, executable, sizeof(stub));
     cell->undefined_stub = executable;
     codegen_patch_trampoline(rt, cell, executable);
+    return true;
+}
+
+/* rt_traced_call(the 6 values, the function): the values are where they were, and the 7th goes into x6. */
+bool codegen_install_trace_stub(Runtime *rt, CodeCell *cell) {
+    uint8_t stub[48];
+    put_u32(stub + 0,  ARM64_PUSH_FRAME);
+    put_u32(stub + 4,  ARM64_SET_FRAME);
+    put_u32(stub + 8,  arm64_ldr_literal(6, 24));             /* ldr x6, cell */
+    put_u32(stub + 12, arm64_ldr_literal(ARM64_X16, 28));     /* ldr x16, rt_traced_call */
+    put_u32(stub + 16, ARM64_BLR_X16);
+    put_u32(stub + 20, ARM64_POP_FRAME);
+    put_u32(stub + 24, ARM64_RET);
+    put_u32(stub + 28, ARM64_NOP);
+    put_u64(stub + 32, (uint64_t)(uintptr_t)cell);
+    put_u64(stub + 40, (uint64_t)(uintptr_t)rt_traced_call);
+
+    uint8_t *executable = NULL, *writable = NULL;
+    if (!arena_take(rt, &rt->code, sizeof(stub), &executable, &writable)) return false;
+    arena_write_begin(rt, &rt->code, executable, sizeof(stub));
+    memcpy(writable, stub, sizeof(stub));
+    arena_write_end(rt, &rt->code, executable, sizeof(stub));
+    cell->trace_stub = executable;
     return true;
 }
 

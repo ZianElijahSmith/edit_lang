@@ -215,6 +215,16 @@ On my phone 51 tests failed that passed everywhere else, also on ARM64 in the em
 - **Some builtins have no code of their own.** `load_word`, `store_byte` and `byte_swap` become an instruction in the function that uses them, and `inspect_asm(:load_word)` says so.
 - **Checked against** `objdump` and the symbol table: all of them, on x86-64 and ARM64, every instruction.
 
+## Programs, libraries and tracing
+
+The ideas come from ERESI, a set of tools for ELF files, debugging and tracing. Edit has the parts of it that fit a language: reading a program, finding a function, seeing where its code can go, changing a copy, and watching calls.
+
+- **`src/elf.c` believes nothing in the file.** Every number is read by one function and every name by another, and both stay inside the file. 15,400 damaged programs went through it with AddressSanitizer without a problem. Its symbols, sections and libraries are the same as `readelf`'s for programs, libraries and `.o` files, and its library jumps the same as `objdump`'s.
+- **The names behind the `;`** in `:elf FILE NAME` come from the symbol table, the relocations, and the jumps to libraries (`.plt`, on x86 and ARM64). In a `.o` file the addresses are still 0, and the relocations say what belongs there.
+- **`trace(:f)` uses the trampoline** that every call goes through anyway. While `f` is traced, its trampoline goes to a small stub, which calls C with the same values, and that calls the code. A function that isn't traced costs nothing extra, and `alter` keeps working, because the code is looked up at each call.
+- **A running program you own.** `live_function(pid, path, name)` finds where a function of a program that's already running sits in its memory this run (it reads `/proc/PID/maps` and the file; the load address differs every time). `open` on `/proc/PID/mem` then reads or rewrites its code in place — live patching, the way a debugger works. The kernel allows it only for your own programs, or as root. It goes by the function's offset in the file, so it's the same arithmetic for a fixed-address program and one loaded anywhere.
+- **Left out on purpose:** reaching into a program you don't own or the kernel, and hiding a change from the program or from the tools that look at it. Edit changes itself, its own files, and programs you run or are allowed to.
+
 ## Known Gaps and Open Questions
 
 - **Error locations after tail calls:** "called from" names the caller's caller because a tail jump doesn't push a new return address.

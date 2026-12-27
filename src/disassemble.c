@@ -1,7 +1,9 @@
 /* disassemble, instructions and find_texts: reading programs of other machines. edit itself only makes and runs 64-bit
  * code for the machine it's on; here the code is just bytes, in a <<...>> or from read_file, and nothing of it is run. */
 #include "edit.h"
+#include "colors.h"
 #include "disassemble.h"
+#include "table.h"
 
 #include <stdarg.h>
 #include <stdlib.h>
@@ -111,11 +113,14 @@ static bool walk_next(Walk *walk) {
     return true;
 }
 
-static Walk walk_start(const Processor *processor, int64_t code, int64_t address) {
-    Walk walk = { .processor = processor, .bytes = (const uint8_t *)(uintptr_t)code, .length = rt_text_length((const char *)(uintptr_t)code), .start = (uint64_t)address };
+static Walk walk_bytes(const Processor *processor, const uint8_t *bytes, size_t length, uint64_t address) {
+    Walk walk = { .processor = processor, .bytes = bytes, .length = length, .start = address };
     walk.constants = rt_take_memory(walk.length + 1);
     memset(walk.constants, 0, walk.length + 1);
     return walk;
+}
+static Walk walk_start(const Processor *processor, int64_t code, int64_t address) {
+    return walk_bytes(processor, (const uint8_t *)(uintptr_t)code, rt_text_length((const char *)(uintptr_t)code), (uint64_t)address);
 }
 
 /* What a load from the code itself gets: the number at now->target, if it's in these bytes */
@@ -129,10 +134,10 @@ static bool constant_of(const Walk *walk, uint64_t *number) {
     return true;
 }
 
-static int64_t show_code(Runtime *rt, void *caller, int64_t code, int64_t name, int64_t address) {
-    const Processor *processor = check(rt, caller, "disassemble", code, name, address);
-    if (!processor) return 0;
-    Walk walk = walk_start(processor, code, address);
+static int64_t show_walk(Walk walk, NoteMaker make_note, void *context) {
+    const Processor *processor = walk.processor;
+    uint64_t pages[32] = { 0 };
+    bool is_arm64 = processor->decode == decode_arm64;
     int digits = processor->bits <= 16 ? 4 : processor->bits <= 22 ? 5 : processor->bits <= 32 ? 8 : 12, room = processor->bits == 16 ? 4 : processor->step == 1 ? (processor->bits > 32 ? 10 : 7) : 4;
     int64_t count = 0;
     while (walk_next(&walk)) {
@@ -140,7 +145,18 @@ static int64_t show_code(Runtime *rt, void *caller, int64_t code, int64_t name, 
         printf("0x%0*llx: ", digits, (unsigned long long)now->address);
         for (size_t i = 0; i < walk.now_length || i < (size_t)room; i++) if (i < walk.now_length) printf("%02x ", now->bytes[i]); else printf("   ");
         uint64_t number;
-        if (constant_of(&walk, &number)) printf(" %-30s ; 0x%llx\n", now->text, (unsigned long long)number);
+        if (make_note) {
+            char note[200] = "", line[420];
+            uint64_t made = is_arm64 && !walk.is_constant && walk.now_length == 4 ? arm64_second_step(pages, now) : 0;
+            if (made) make_note(context, now, made, note, sizeof(note));
+            else if (constant_of(&walk, &number)) make_note(context, now, number, note, sizeof(note));
+            else if (!walk.is_constant) make_note(context, now, now->target >= 0 ? (uint64_t)now->target : 0, note, sizeof(note));
+            clean_text(note);
+            snprintf(line, sizeof(line), *note ? "%-34s ; %s" : "%s%s", now->text, note);
+            putchar(' ');
+            show_instruction(stdout, line);
+            putchar('\n');
+        } else if (constant_of(&walk, &number)) printf(" %-30s ; 0x%llx\n", now->text, (unsigned long long)number);
         else if (now->flow == FLOW_DATA && processor->bits == 32 && strstr(now->text, "pc")) printf(" %-30s ; 0x%llx\n", now->text, (unsigned long long)now->target);
         else printf(" %s\n", now->text);
         if (!walk.is_constant && now->flow != FLOW_UNKNOWN) count++;
@@ -149,6 +165,91 @@ static int64_t show_code(Runtime *rt, void *caller, int64_t code, int64_t name, 
     fflush(stdout);
     return count;
 }
+
+static int64_t show_instructions(Runtime *rt, void *caller, int64_t code, int64_t name, int64_t address) {
+    const Processor *processor = check(rt, caller, "disassemble", code, name, address);
+    return processor ? show_walk(walk_start(processor, code, address), NULL, NULL) : 0;
+}
+
+bool disassemble_with_notes(const char *name, const uint8_t *bytes, size_t length, uint64_t address, NoteMaker make_note, void *context) {
+    for (size_t i = 0; i < PROCESSOR_COUNT; i++) {
+        if (strcmp(PROCESSORS[i].name, name) != 0) continue;
+        show_walk(walk_bytes(&PROCESSORS[i], bytes, length, address), make_note, context);
+        return true;
+    }
+    return false;
+}
+
+/* ---------- code_blocks: where code can go ---------- */
+
+/* A block runs from its first instruction to its last without a choice. A new one starts where a jump goes to, and after
+ * anything that can leave. */
+typedef struct { uint64_t address; size_t length; Flow flow; int64_t target; bool starts, code; } Step;
+
+static bool is_leaving(Flow flow) { return flow == FLOW_JUMP || flow == FLOW_BRANCH || flow == FLOW_RETURN || flow == FLOW_STOP; }
+
+/* The step at this address, or count. They're in order. */
+static size_t step_at(const Step *steps, size_t count, uint64_t address) {
+    size_t low = 0, high = count;
+    while (low < high) {
+        size_t middle = (low + high) / 2;
+        if (steps[middle].address < address) low = middle + 1; else high = middle;
+    }
+    return low < count && steps[low].address == address ? low : count;
+}
+
+static int64_t blocks_of(Runtime *rt, void *caller, int64_t code, int64_t name, int64_t address) {
+    static const char *const ENDS[] = { "next", "jump", "branch", "next", "return", "next", "stop", "unknown" };
+    const Processor *processor = check(rt, caller, "code_blocks", code, name, address);
+    if (!processor) return 0;
+    Walk walk = walk_start(processor, code, address);
+    size_t count = 0, size = 256;
+    Step *steps = rt_take_memory(size * sizeof(*steps));
+    while (walk_next(&walk)) {
+        if (count == size) {
+            Step *bigger = rt_take_memory(size * 2 * sizeof(*steps));
+            memcpy(bigger, steps, size * sizeof(*steps));
+            free(steps);
+            steps = bigger;
+            size *= 2;
+        }
+        bool is_code = !walk.is_constant && walk.now.flow != FLOW_UNKNOWN;
+        steps[count] = (Step){ .address = walk.now.address, .length = walk.now_length, .flow = walk.now.flow, .target = walk.now.target, .code = is_code };
+        steps[count].starts = count == 0 || is_leaving(steps[count - 1].flow) || steps[count - 1].code != is_code;
+        count++;
+    }
+    free(walk.constants);
+    for (size_t i = 0; i < count; i++) {
+        if (!steps[i].code || (steps[i].flow != FLOW_JUMP && steps[i].flow != FLOW_BRANCH) || steps[i].target < 0) continue;
+        size_t there = step_at(steps, count, (uint64_t)steps[i].target);
+        if (there < count) steps[there].starts = true;
+    }
+    int64_t list = rt_list_new();
+    for (size_t i = 0; i < count;) {
+        size_t end = i + 1;
+        while (end < count && !steps[end].starts) end++;
+        if (steps[i].code) {
+            const Step *last = &steps[end - 1];
+            int64_t map = rt_map_new(), next = rt_list_new(), calls = rt_list_new();
+            for (size_t k = i; k < end; k++) if (steps[k].flow == FLOW_CALL && steps[k].target >= 0) rt_builtin_list_add(rt, calls, steps[k].target);
+            if ((last->flow == FLOW_JUMP || last->flow == FLOW_BRANCH) && last->target >= 0) rt_builtin_list_add(rt, next, last->target);
+            bool goes_on = last->flow != FLOW_JUMP && last->flow != FLOW_RETURN && last->flow != FLOW_STOP;
+            if (goes_on && end < count && steps[end].code && steps[end].address != (uint64_t)last->target) rt_builtin_list_add(rt, next, (int64_t)steps[end].address);
+            rt_map_put(rt, map, "address", (int64_t)steps[i].address);
+            rt_map_put(rt, map, "length", (int64_t)(last->address + last->length - steps[i].address));
+            rt_map_put(rt, map, "count", (int64_t)(end - i));
+            rt_map_put(rt, map, "ends", rt_literal(ENDS[last->flow]));
+            rt_map_put(rt, map, "next", next);
+            rt_map_put(rt, map, "calls", calls);
+            rt_builtin_list_add(rt, list, map);
+        }
+        i = end;
+    }
+    free(steps);
+    return list;
+}
+int64_t rt_builtin_code_blocks(Runtime *rt, int64_t code, int64_t name)                     { return blocks_of(rt, CALLER, code, name, 0); }
+int64_t rt_builtin_code_blocks_at(Runtime *rt, int64_t code, int64_t name, int64_t address) { return blocks_of(rt, CALLER, code, name, address); }
 
 static int64_t list_code(Runtime *rt, void *caller, int64_t code, int64_t name, int64_t address) {
     static const char *const FLOWS[] = { "next", "jump", "branch", "call", "return", "next", "stop", "unknown" };
@@ -170,8 +271,8 @@ static int64_t list_code(Runtime *rt, void *caller, int64_t code, int64_t name, 
     return list;
 }
 
-int64_t rt_builtin_disassemble(Runtime *rt, int64_t code, int64_t name)                     { return show_code(rt, CALLER, code, name, 0); }
-int64_t rt_builtin_disassemble_at(Runtime *rt, int64_t code, int64_t name, int64_t address) { return show_code(rt, CALLER, code, name, address); }
+int64_t rt_builtin_disassemble(Runtime *rt, int64_t code, int64_t name)                     { return show_instructions(rt, CALLER, code, name, 0); }
+int64_t rt_builtin_disassemble_at(Runtime *rt, int64_t code, int64_t name, int64_t address) { return show_instructions(rt, CALLER, code, name, address); }
 int64_t rt_builtin_instructions(Runtime *rt, int64_t code, int64_t name)                    { return list_code(rt, CALLER, code, name, 0); }
 int64_t rt_builtin_instructions_at(Runtime *rt, int64_t code, int64_t name, int64_t address) { return list_code(rt, CALLER, code, name, address); }
 

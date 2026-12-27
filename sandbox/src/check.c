@@ -67,6 +67,10 @@ static const Rule RULES[] = {
     { "process_list", KIND_FILES, "looks at the programs that run on this computer" },
     { "process_info", KIND_FILES, "looks at a program that runs on this computer" },
     { "hardware_info", KIND_FILES, "looks at what this computer is made of" },
+    { "elf_info",    KIND_FILES, "reads what kind of program a file is" },
+    { "elf_symbols", KIND_FILES, "reads the names in a program file" },
+    { "elf_function", KIND_FILES, "reads the code of a function in a program file" },
+    { "live_function", KIND_FILES, "finds a function in a running program (reads its /proc/PID/maps and the file)" },
     { "run_command", KIND_PROGRAMS, "runs a shell command" },
     { "command_output", KIND_PROGRAMS, "runs a shell command and reads what it prints" },
     { "environment", KIND_PROGRAMS, "reads a setting of your shell" },
@@ -247,12 +251,14 @@ static void describe_call(Checker *checker, const Expr *expr) {
             snprintf(detail, sizeof(detail), "system_call(a number decided while running, ...)");
         }
     } else if (rule->kind == KIND_FILES || rule->kind == KIND_NETWORK || rule->kind == KIND_PROGRAMS || rule->kind == KIND_LIBRARIES) {
-        const char *text = args->count > 0 ? text_of(checker, args->items[0]) : NULL;
+        size_t path_at = strcmp(name, "live_function") == 0 ? 1 : 0;
+        const Expr *path_arg = args->count > path_at ? args->items[path_at] : NULL;
+        const char *text = path_arg ? text_of(checker, path_arg) : NULL;
         bool takes_path = strcmp(name, "open") == 0 || strcmp(name, "file_size") == 0 || strcmp(name, "read_file") == 0 ||
                           strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0 || strcmp(name, "load_file") == 0 ||
                           strcmp(name, "append_file") == 0 || strcmp(name, "delete_file") == 0 || strcmp(name, "rename_file") == 0 || strcmp(name, "make_folder") == 0 ||
-                          strcmp(name, "file_exists") == 0 || strcmp(name, "http_get") == 0 || strcmp(name, "list_folder") == 0 || strcmp(name, "library_open") == 0;
-        const char *start = !text && takes_path && rule->kind != KIND_NETWORK && args->count > 0 ? start_of(checker, args->items[0]) : NULL;
+                          strcmp(name, "file_exists") == 0 || strcmp(name, "http_get") == 0 || strcmp(name, "list_folder") == 0 || strcmp(name, "library_open") == 0 || strncmp(name, "elf_", 4) == 0 || strcmp(name, "live_function") == 0;
+        const char *start = !text && takes_path && rule->kind != KIND_NETWORK && path_arg ? start_of(checker, path_arg) : NULL;
         bool takes_command = rule->kind == KIND_PROGRAMS;
         bool takes_host = strcmp(name, "tcp_connect") == 0 || strcmp(name, "tcp_listen") == 0 || strcmp(name, "tls_connect") == 0;
         if (takes_command && text) {

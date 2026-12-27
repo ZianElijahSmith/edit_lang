@@ -72,6 +72,7 @@ static volatile int            g_crash_signal = 0;
 static volatile uintptr_t      g_crash_rip = 0;
 static volatile uintptr_t      g_crash_rsp = 0;
 static volatile uintptr_t      g_crash_rbp = 0;
+static volatile uintptr_t      g_crash_link = 0;   /* ARM64: x30, where the last call goes back to; 0 on x86-64 */
 static uintptr_t               g_crash_address;   /* the address it was about */
 #if defined(__aarch64__)
 static uintptr_t               g_crash_return;    /* x30: where the last call would go back to */
@@ -87,6 +88,7 @@ typedef struct TryFrame {
     TopCode         *top;        /* what was running, to go back to: an error may jump out of load_file */
     SourceFile      *source;
     struct TryFrame *outer;
+    size_t           trace_depth;
 } TryFrame;
 static TryFrame *g_try = NULL;
 static char     *g_raised = NULL;   /* the text given to raise, while that error is on its way */
@@ -99,6 +101,7 @@ static void forget_tries(void) {
     }
     free(g_raised);
     g_raised = NULL;
+    trace_set_depth(0);
 }
 static uint8_t                 g_altstack_buffer[65536];
 
@@ -233,6 +236,7 @@ static void edit_signal_handler(int signal_number, siginfo_t *info, void *contex
     g_crash_rip = (uintptr_t)user_context->uc_mcontext.pc;        /* ARM64: pc, sp, and the frame pointer x29 */
     g_crash_rsp = (uintptr_t)user_context->uc_mcontext.sp;
     g_crash_rbp = (uintptr_t)user_context->uc_mcontext.regs[29];
+    g_crash_link = (uintptr_t)user_context->uc_mcontext.regs[30];
     g_crash_return = (uintptr_t)user_context->uc_mcontext.regs[30];
 #else
     g_crash_rip = (uintptr_t)user_context->uc_mcontext.gregs[REG_RIP];
@@ -366,6 +370,15 @@ static bool read_crash_stack(uintptr_t address, uintptr_t *value_out) {
     return true;
 }
 
+/* ARM64 keeps the way back in a register, and a function that calls nothing never writes it to the stack: strlen, which a
+ * builtin can also jump to as its last step. Then this is the only place that says which edit code it came from. */
+static bool describe_from_link(Runtime *rt, char *buffer, size_t size) {
+    uint32_t call;
+    if (g_crash_link < 4 || !describe_code_address(rt, g_crash_link - 1, buffer, size)) return false;
+    memcpy(&call, (const void *)(g_crash_link - 4), sizeof(call));
+    return call == 0xd63f0200u;   /* blr x16 */
+}
+
 /* A crash inside a builtin or libc: walk the frame-pointer chain back to edit code. */
 static bool describe_from_frames(Runtime *rt, uintptr_t frame, char *buffer, size_t size) {
     for (int depth = 0; depth < 64; depth++) {
@@ -399,12 +412,16 @@ static bool describe_from_stack_scan(Runtime *rt, char *buffer, size_t size) {
 
 /* The builtin that the call in g_last_place goes to: "print_string", or "a builtin". The backends write
  * the name of the C function after the call: "call r10  ; rt_builtin_print_string". */
-static void describe_builtin(char *buffer, size_t size) {
+static void describe_builtin(char *buffer, size_t size, int *arity) {
     static const char prefix[] = "; rt_builtin_";
+    *arity = 0;
     const char *label = g_last_place ? strstr(g_last_place->nasm, prefix) : NULL;
     bool address = g_last_place && !label && strstr(g_last_place->nasm, "  ; an address");
     if (address && rt_describe_c_address(g_crash_rip, buffer, size)) return;   /* a function of a C library */
     snprintf(buffer, size, "%s", label ? label + sizeof(prefix) - 1 : "a builtin");
+    if (label && strstr(label, "  ; <>")) { snprintf(buffer, size, "<>"); *arity = 2; return; }
+    const Builtin *builtin = label ? find_builtin_label(label + 2) : NULL;   /* in C, format_time(seconds, format) is rt_builtin_format_time_as */
+    if (builtin) { snprintf(buffer, size, "%s", builtin->name); *arity = (int)builtin->arity; }
     if (strcmp(buffer, "alter_apply") == 0) snprintf(buffer, size, "alter");
 }
 
@@ -443,6 +460,20 @@ static void pop_top_code(Runtime *rt, TopCode *until) {
     }
 }
 
+/* print_string(5): the function read at address 5, where nothing is. Someone who's learning should hear what that means. */
+static bool describe_not_a_text(const char *builtin, int arity, const char *caller, char *error, size_t error_size) {
+    if ((g_crash_signal != SIGSEGV && g_crash_signal != SIGBUS) || !help_takes_text(builtin, arity)) return false;
+    bool prints = strcmp(builtin, "print_string") == 0 || strcmp(builtin, "write_string") == 0;
+    const char *shows = prints ? "print(x) shows a number, and \"#{x}\" makes a text of it" : "\"#{x}\" makes a text of a number";
+    /* Programs never have memory at the first 64 KB, and x86-64 says 0 for what can't be an address at all */
+    if (g_crash_address < 65536 || !rt_could_be_address((int64_t)g_crash_address))
+        snprintf(error, error_size, "%s: %s a number, not a text (%s), called from %s", builtin, arity == 1 ? "this is" : "one of these is", shows, caller);
+    else
+        snprintf(error, error_size, "%s: there's no text at %s. It's a number (%s), or a text that was freed, called from %s",
+                 builtin, arity == 1 ? "this address" : "one of these addresses", shows, caller);
+    return true;
+}
+
 /* What went wrong, in words. jumped is what setjmp gave: 2 for an error of a builtin, 1 for a signal. */
 static void describe_error(Runtime *rt, int jumped, char *error, size_t error_size) {
     if (jumped == 2 && g_runtime_error[0] != '\0') { snprintf(error, error_size, "%s", g_runtime_error); return; }
@@ -452,10 +483,12 @@ static void describe_error(Runtime *rt, int jumped, char *error, size_t error_si
     if (!describe_code_address(rt, g_crash_rip, where, sizeof(where))) {
         char caller[160];
         g_last_place = NULL;
-        if (describe_from_frames(rt, g_crash_rbp, caller, sizeof(caller)) ||
+        if (describe_from_link(rt, caller, sizeof(caller)) || describe_from_frames(rt, g_crash_rbp, caller, sizeof(caller)) ||
             describe_from_stack_scan(rt, caller, sizeof(caller))) {
             char builtin[96];
-            describe_builtin(builtin, sizeof(builtin));
+            int arity;
+            describe_builtin(builtin, sizeof(builtin), &arity);
+            if (describe_not_a_text(builtin, arity, caller, error, error_size)) return;
             snprintf(where, sizeof(where), "%.60s, called from %s", builtin, caller);
         } else {
             snprintf(where, sizeof(where), "0x%llx", (unsigned long long)g_crash_rip);
@@ -1644,6 +1677,7 @@ void *rt_try_begin(Runtime *rt) {
     frame->top = rt->top;
     frame->source = rt->source;
     frame->outer = g_try;
+    frame->trace_depth = trace_depth();
     g_try = frame;
     return frame->jump;
 }
@@ -1664,6 +1698,7 @@ int64_t rt_try_caught(Runtime *rt, int jumped) {
     describe_error(rt, jumped, error, sizeof(error));
     pop_top_code(rt, frame->top);
     rt->source = frame->source;
+    trace_set_depth(frame->trace_depth);
     free(frame);
     rt_set_debug(rt, error);
     char *message = g_raised ? g_raised : copy_string(error);   /* raise("x"): "x" itself, without the place */
@@ -2331,6 +2366,20 @@ int64_t rt_builtin_versions(Runtime *rt, const char *name) {
     if (!cell) return 0;
     return (int64_t)(cell->history_count + (cell->code ? 1 : 0));
 }
+
+static int64_t set_traced(Runtime *rt, void *caller, const char *who, const char *name, bool traced) {
+    char why[320];
+    CodeCell *cell = rt_resolve_cell(rt, name, NULL, why, sizeof(why));
+    if (!cell || !cell->code) { rt_error(rt, caller, "%s: %s", who, cell ? "this function has no code yet" : why); return 0; }
+    if (cell->ast && cell->ast->is_func) { rt_error(rt, caller, "%s takes a function with a name of its own (def), and this is a func", who); return 0; }
+    if (traced && !cell->trace_stub && !codegen_install_trace_stub(rt, cell)) { rt_error(rt, caller, "%s: cannot map memory for it", who); return 0; }
+    bool was = cell->traced;
+    cell->traced = traced;
+    codegen_patch_trampoline(rt, cell, cell->code);
+    return was != traced;
+}
+int64_t rt_builtin_trace(Runtime *rt, const char *name)   { return set_traced(rt, __builtin_return_address(0), "trace", name, true); }
+int64_t rt_builtin_untrace(Runtime *rt, const char *name) { return set_traced(rt, __builtin_return_address(0), "untrace", name, false); }
 
 int64_t rt_builtin_revert(Runtime *rt, const char *name) {
     char error[320];

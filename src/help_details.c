@@ -1545,6 +1545,21 @@ const HelpDetail HELP_DETAILS[] = {
       "print(map_get(me, \"pid\"))           # (its number)\n"
       "free_all(me)\n",
       "process_list process_info free_all" },
+    { "elf",
+      "Shows what's in a program, a library or a .o file. ELF is the kind of file that Linux and Android "
+      "keep programs in. The file is only read: nothing in it is run.\n"
+      ":elf /bin/ls shows what processor it's for, which libraries it uses, and its sections, with what each is for. "
+      ":elf ls finds it too, as the shell would.\n"
+      ":elf FILE functions lists the functions in it.\n"
+      ":elf FILE NAME shows the machine code of one, with the names of the functions it calls and the texts it uses. If "
+      "no function has that name, you get all names with it in them. An address like 0x1139 works too.\n"
+      "Many programs have no names inside, because the command strip took them out. Then only the names they "
+      "share with libraries are left.\n"
+      "In your own program, elf_info, elf_symbols and elf_function give the same as maps and lists.",
+      "f = elf_function(\"/proc/self/exe\", \"main\")   # (like :elf /proc/self/exe main)\n"
+      "print_string(map_get(f, \"name\"))   # main\n"
+      "free_all(f)\n",
+      "elf_info elf_symbols elf_function disassemble" },
     { "hardware",
       "Shows what this computer is made of: its processor, caches, memory, temperatures and disks, and the "
       "devices on PCI and USB with their names. Nothing is changed, and it needs no root. Serial numbers are "
@@ -1745,6 +1760,8 @@ const HelpDetail HELP_DETAILS[] = {
     { "json_to_value",
       "Reads a JSON text. An object becomes a map, an array a list, a string a text, and a number a word. A "
       "number with a point or an e becomes a decimal. true is 1, and false and null are 0.\n"
+      "A whole number that doesn't fit in 64 bits (above 9223372036854775807) becomes a text, so that no digit "
+      "is lost. Some websites number their messages and users like that.\n"
       "A mistake in the text is an error that says what's wrong and on which line. Everything it makes is "
       "new: free_all gives it back.",
       "person = json_to_value(\"{\\\"name\\\": \\\"Ada\\\", \\\"born\\\": [1815, 12, 10]}\")\n"
@@ -1797,6 +1814,29 @@ const HelpDetail HELP_DETAILS[] = {
       "revert(:f)\n"
       "print(f(0))                         # 1\n",
       "versions alter patch_hex" },
+    { "trace",
+      "Shows each call of a function from now on: the values that go in, and with => what comes out. A call "
+      "inside a call is indented, so you can watch a function that calls itself. The program runs as usual, "
+      "only slower while there's something to show. untrace(:f) stops it.\n"
+      "It works for functions made with def. One that's changed by alter while it's traced stays traced, and if a call "
+      "changed its own function, the line says which version it has now.\n"
+      ":trace f does the same at the prompt.",
+      "def fact(0) do: 1\n"
+      "def fact(n) do: n * fact(n - 1)\n"
+      "trace(:fact)\n"
+      "fact(2)                             # (6 lines: fact(2), fact(1), fact(0), and => 1, => 1, => 2)\n"
+      "untrace(:fact)\n"
+      "print(fact(5))                      # 120\n",
+      "untrace versions inspect_asm" },
+    { "untrace",
+      "Stops showing the calls of a function that trace started. It gives 1, or 0 if it wasn't traced. "
+      ":untrace f does the same at the prompt.",
+      "def twice(x) do: x * 2\n"
+      "trace(:twice)\n"
+      "twice(4)                            # (shows twice(4) and => 8)\n"
+      "untrace(:twice)\n"
+      "print(twice(4))                     # 8\n",
+      "trace" },
     { "versions",
       "How many versions a function has: 1 for a new one, and one more with each alter, rewrite or patch. "
       ":history f shows them all at the prompt.",
@@ -1998,6 +2038,77 @@ const HelpDetail HELP_DETAILS[] = {
       "  print_string(map_get(i, \"text\"))  # jsr 0x1234, rts\n"
       "end\n",
       "disassemble find_texts map_has for" },
+    { "code_blocks",
+      "Cuts machine code into blocks, to see where it can go. A block runs from its first instruction to its "
+      "last without a choice. The arguments are those of disassemble.\n"
+      "Each block is a map: \"address\", \"length\" in bytes, and \"count\", how many instructions it has. \"ends\" says how it "
+      "ends: \"jump\", \"branch\" (a decision), \"return\", \"stop\", or \"next\" if it just goes on into the "
+      "next block. \"next\" is a list of the addresses where it can go from there, and \"calls\" a list of the "
+      "functions it calls. A place that's only known while the code runs isn't in them.\n"
+      "Two places in \"next\" are an if, and one that goes back to an earlier address is a loop.\n"
+      "free_all gives everything back.",
+      "# dex, bne back to dex, rts: counts down to 0\n"
+      "code = <<0xca, 0xd0, 0xfd, 0x60>>\n"
+      "for b in code_blocks(code, \"6502\", 0x8000) do\n"
+      "  print_value(map_get(b, \"next\"))   # [32768, 32771], []\n"
+      "end\n",
+      "instructions disassemble elf_function" },
+    { "elf_info",
+      "What kind of file a program, a library or a .o file is, as a new map. It takes the path, or a binary with the "
+      "whole file in it. Nothing in the file is run.\n"
+      "\"kind\" is \"program\", \"library\", \"object\" (a .o file) or \"core\". \"processor\" is named as disassemble "
+      "names it, \"bits\" is 32 or 64, and \"byte_order\" \"little\" or \"big\". \"entry\" is the address where it "
+      "starts, \"interpreter\" the program that loads it, and \"libraries\" a list of the libraries it uses.\n"
+      "\"sections\" is a list of maps with \"name\", \"address\", \"offset\" (where it is in the file), \"size\" and "
+      "\"flags\" (r, w and x: read, write, run). \"segments\" says what's loaded into memory, in the same way.\n"
+      ":elf FILE shows it at the prompt.",
+      "info = elf_info(\"/proc/self/exe\")   # (/proc/self/exe is the program that runs: edit itself)\n"
+      "print_string(map_get(info, \"kind\"))  # program\n"
+      "print(map_get(info, \"bits\"))        # 64\n"
+      "free_all(info)\n",
+      "elf elf_symbols elf_function map_file" },
+    { "elf_symbols",
+      "The names in a program, a library or a .o file: its functions and variables, as a list of maps. It takes the "
+      "path, or a binary with the whole file in it.\n"
+      "Each has \"name\", \"address\", \"size\" in bytes, and \"kind\": \"function\", \"object\" (a variable) or "
+      "\"other\". \"imported\" is 1 for a name that comes from a library. Its address is then the small jump "
+      "that calls of it go through, or 0.\n"
+      "They're in the order of their addresses, the imported ones last. If strip took the names out of a program, only those that it "
+      "shares with libraries are left.",
+      "count = 0\n"
+      "for s in elf_symbols(\"/proc/self/exe\") do\n"
+      "  if string_equal(map_get(s, \"name\"), \"main\") do: count += 1\n"
+      "end\n"
+      "print(count)                        # 1\n",
+      "elf elf_info elf_function" },
+    { "elf_function",
+      "The machine code of one function in a program, a library or a .o file, as a new map. It takes the path (or a "
+      "binary with the whole file in it), and the name of the function or an address.\n"
+      "\"code\" is a binary, for disassemble, instructions and code_blocks. They also need \"processor\" and "
+      "\"address\". \"size\" is its length in bytes, and \"offset\" where it starts in the file: change the "
+      "bytes there in a copy of the file, and you have a changed program. 12_elf_tools.edit does that.\n"
+      "It stops with an error if the function isn't in the file, comes from a library, or has no name any more.",
+      "f = elf_function(\"/proc/self/exe\", \"main\")\n"
+      "code = map_get(f, \"code\")\n"
+      "print(string_length(code) == map_get(f, \"size\"))   # 1\n"
+      "all = instructions(code, map_get(f, \"processor\"), map_get(f, \"address\"))\n"
+      "print(list_length(all) > 10)        # 1\n",
+      "elf elf_symbols disassemble code_blocks" },
+    { "live_function",
+      "Where a function of a program that's already running sits in its memory right now, as a new map. It takes the "
+      "program's process id (its pid), the path of the file it runs, and a function name or an address. The address is "
+      "different each time a program starts; this reads /proc/PID/maps and the file to work out this run's.\n"
+      "The map has \"address\" (where it is in that program now), \"size\", \"offset\" (where it is in the file), "
+      "\"processor\", \"name\" and \"pid\". Read or change the code with open on /proc/PID/mem, then seek and read or "
+      "write, the way a debugger does. 13_live_patch.edit shows it.\n"
+      "It has to be the same user as the program (or root), and on some systems /proc/sys/kernel/yama/ptrace_scope set "
+      "to 0. Do it to your own programs, or ones you have permission to change: a wrong byte can crash the program.",
+      "me = process_info()\n"
+      "here = live_function(map_get(me, \"pid\"), \"/proc/self/exe\", \"rt_builtin_maximum\")   # (a function of edit itself)\n"
+      "print(map_get(here, \"address\") > 0)   # 1\n"
+      "free_all(me)\n"
+      "free_all(here)\n",
+      "elf_function process_info disassemble patch_hex" },
     { "find_texts",
       "Looks for readable texts in a binary, as the command strings does: every run of 4 or more letters, "
       "digits, signs and spaces. The second argument is another shortest length. It gives a map from the "

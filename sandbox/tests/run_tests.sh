@@ -110,6 +110,14 @@ has "check: how a path starts" 'read_file("/dev/i2c-" and more, decided while ru
 has "check: ... also with <>" 'read_file("/sys/devices/system/cpu" and more' "$out"
 has "check: hardware_info is listed" "looks at what this computer is made of" "$out"
 has "check: it notes the devices" "it names a path in /dev, /sys or /proc" "$out"
+f=$(edit_file elf 'print_value(elf_info("/bin/ls"))
+print(list_length(elf_symbols("/etc/hostname")))')
+has "check: the files of elf_info are listed" "elf_info(\"/bin/ls\")" "$("$BIN" check "$f")"
+has "run: elf_symbols can't read a file outside either" "open read: /etc/hostname  (outside" "$(run "$f")"
+f=$(edit_file live 'live_function(1234, "/bin/ls", "main")')
+has "check: live_function is listed" "finds a function in a running program" "$("$BIN" check "$f")"
+f=$(edit_file reach 'print(open("/proc/1/mem", :read_write))')
+has "run: reaching into another running program is refused" "/proc/1/mem (through /proc)  (outside" "$(run "$f")"
 f=$(edit_file processes 'print(list_length(process_list()))')
 has "check: process_list is listed" "looks at the programs that run" "$("$BIN" check "$f")"
 

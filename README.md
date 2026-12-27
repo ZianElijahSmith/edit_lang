@@ -58,7 +58,9 @@ That makes Edit_lang a good fit for:
 
 - **Code of other machines, from 8-bit to 64-bit:** Edit_lang itself is 64-bit raw machine code, and it can read the code of other machines: `disassemble(read_file("kernel7.img"), "arm", 0x8000)` shows the kernel of a Raspberry Pi 2 Model B V1.1 as instructions. It knows the 6502, Z80, Game Boy, AVR (Arduino Uno), 8086, 80386, x86-64, 32-bit ARM, Thumb and ARM64. `instructions` gives the same as a list of maps, so your own program can follow the jumps and calls, and `find_texts` finds the texts in a ROM. [11_other_machines.edit](11_other_machines.edit) does it for a Pi, DOS and a Commodore 64.
 
-- **Security research, CTFs and cracking:** The same raw reading works on a compiled program's own machine code. Find a function in the ELF symbol table, read its instructions byte by byte with `load_byte`, `load_32` and `load_word`, and pull constants straight out of them: an XOR key, a length check, the file offset of some hidden data. Then read the whole binary with `read_file`, change the bytes you want with `store_byte` / `store_32`, and write it back with `write_file`, for example rewriting a password check to always pass. The demo video does this to a small password-checking program: it recovers the password out of the bytes of the check (which `strings` can't show, because they're stored scrambled), then writes a copy that opens with any password. It's a quick way to work a capture-the-flag challenge, study a piece of malware, or see how well your own program hides a secret. Do this only on programs you wrote, or that you have permission to test.
+- **Looking inside programs and libraries:** `:elf /bin/ls` shows what a program is made of, and `:elf FILE NAME` the machine code of one of its functions, with the names of the functions it calls and the texts it uses. `elf_info`, `elf_symbols` and `elf_function` give the same to your own program, `code_blocks` shows where the code can go, and `trace(:f)` shows the calls of your own functions while they run. `live_function` goes one step further: it finds where a function sits in a program that is **already running**, so with `open` on `/proc/PID/mem` you can read or rewrite its code in place, the way a debugger or a live patch does (your own programs, or ones you have permission to change). [12_elf_tools.edit](12_elf_tools.edit) rewrites one function in a copy of Edit on disk, and [13_live_patch.edit](13_live_patch.edit) rewrites one in a running program. The ideas come from the [ERESI](https://github.com/thorkill/eresi) tools.
+
+- **Security research, CTFs and cracking:** The same raw reading works on a compiled program's own machine code. Find a function with `elf_function`, read its instructions with `disassemble`, or byte by byte with `load_byte`, `load_32` and `load_word`, and pull constants straight out of them: an XOR key, a length check, the file offset of some hidden data. Then read the whole binary with `read_file`, change the bytes you want with `store_byte` / `store_32`, and write it back with `write_file`, for example rewriting a password check to always pass. The demo video does this to a small password-checking program: it recovers the password out of the bytes of the check (which `strings` can't show, because they're stored scrambled), then writes a copy that opens with any password. It's a quick way to work a capture-the-flag challenge, study a piece of malware, or see how well your own program hides a secret. Do this only on programs you wrote, or that you have permission to test.
 
 - **Hardware development from a Linux machine:** Linux exposes hardware as device files: serial adapters (`/dev/ttyUSB0`), SPI (`/dev/spidev*`), I2C (`/dev/i2c-*`), GPIO, and UIO devices. Edit_lang can `open` them, `read` and `write` them, send `ioctl` control requests, and `map_file` device memory, so you can poke a register, read it back, and try again instantly, the way machine-code monitors and Forth were used for hardware bring-up. Debug probes are reachable too, through OpenOCD's TCP port and Edit's `tcp_*` builtins.
 
@@ -233,10 +235,11 @@ list_reduce([1, 2, 3], 0, func sum, n -> sum + n end)   # 6
 | Numbers | `absolute(x)`, `minimum(a, b)`, `maximum(a, b)` |
 | Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `string_find`, `string_replace`, `string_split`, `string_upper`, `string_lower`, `string_trim`, `string_pad(text, width)`, `string_pad_left`, `string_repeat(text, times)`, `string_starts(text, part)`, `string_ends`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
 | Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)`. All but `inspect_ast` and the patches work on Edit's own functions too: `inspect_asm(:print)`, with the colon |
-| Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)` |
+| Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)`, `trace(:f)`, `untrace(:f)` |
 | Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close`, `http_get(url)`, `http_request(method, url, headers, body)`, `tls_connect(host, port)`, `tls_accept(fd, certificate, key)` |
 | JSON | `json_to_value(text)`, `value_to_json(x)`, `json_true()`, `json_false()`, `json_null()` |
-| Code of other machines | `disassemble(binary, processor, address)`, `instructions(binary, processor, address)`, `find_texts(binary, shortest)` |
+| Code of other machines | `disassemble(binary, processor, address)`, `instructions(binary, processor, address)`, `find_texts(binary, shortest)`, `code_blocks(binary, processor, address)` |
+| Programs and libraries | `elf_info(path)`, `elf_symbols(path)`, `elf_function(path, name)`, `live_function(pid, path, name)` |
 
 `:f` names a function. If you have both `f/1` and `f/2`, say which one you mean: `revert(:f/2)`, `patch_hex(:f/2, ...)`, or `:revert f/2` at the prompt. A plain `:f` is then an error, so the wrong one never gets changed.
 
@@ -428,6 +431,8 @@ It works like [Eli](https://github.com/ZianElijahSmith/Eli):
 - **Earlier inputs** are kept between sessions, in `~/.local/share/edit_lang/history` (`EDIT_HISTORY=FILE` for another place, `EDIT_HISTORY=` for none). Type a few letters and press Up to see only what starts with them, or search with Ctrl+R. An input that starts with one space isn't kept.
 - **What there is:** `:functions` lists Edit's own functions, and `:variables` the special names and reserved words. `:history functions` and `:history variables` list yours, and `:history f` shows every version of `f`.
 - **Programs that run:** `:processes` shows the 20 that use the most memory, `:processes fire` searches, and `:processes 1234` shows one. `process_list` and `process_info` give the same to your program, as maps.
+- **Watching a function:** `:trace f` shows each call of `f` with its values and its result, and `:untrace f` stops that.
+- **Programs and libraries:** `:elf FILE` shows what's in one, and `:elf FILE NAME` the code of a function in it.
 - **Hardware:** `:hardware` shows what the computer is made of, and `:locations` where Linux tells it.
 - **`:clear`** empties the window.
 - **A paste** is one input, and nothing of it runs before Enter. Ctrl+_ undoes a change, and Ctrl+Y puts back what Ctrl+K, Ctrl+U or Ctrl+W took out.
@@ -488,6 +493,8 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `09_c_library.edit`, `09_c_library.c` | Calls functions written in C: numbers, texts, memory, a struct, and C calling back into Edit (build the C half first: `cc -shared -fPIC -O2 -o 09_c_library.so 09_c_library.c`) |
 | `10_decimals.edit` | Numbers with a point: an average, rounding, a sensor's 32-bit floats, and the C functions `pow` and `sin` |
 | `11_other_machines.edit` | Reads machine code of a Raspberry Pi 2 (32-bit), DOS (16-bit) and a Commodore 64 (8-bit), and finds the functions, texts and hardware in it; or a file of yours |
+| `12_elf_tools.edit` | Looks inside a program or library: its largest functions, and where one can go. Then writes a copy of Edit with one function changed |
+| `13_live_patch.edit` | Reads and rewrites a function in a program that is already running, through `/proc/PID/mem` (`./edit_lang 13_live_patch.edit PID [NAME [HEXBYTES]]`) |
 
 ## Project layout
 
@@ -501,14 +508,17 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/library.c` | Lists, maps, and the builtins for text, time and other programs |
-| `src/hardware.c` | What the computer is made of: `hardware_info`, `:hardware`, `:locations`, and the tables they print |
+| `src/hardware.c` | What the computer is made of: `hardware_info`, `:hardware`, `:locations` |
+| `src/table.c`, `src/table.h` | Tables with lines around them, at the prompt |
+| `src/elf.c` | Programs and libraries: `elf_info`, `elf_symbols`, `elf_function`, `:elf` |
+| `src/trace.c` | `trace(:f)`: shows the calls of a function |
 | `src/locations.c` | The special names for the hardware, like `__pci__`, with their paths; melbox uses the list too |
 | `src/processes.c` | The programs that run, from `/proc`: `process_list`, `process_info`, `:processes` |
 | `src/functions.c` | `func` values, and C libraries |
 | `src/decimals.c` | The functions for decimals: showing, rounding, converting |
 | `src/json.c` | JSON to values, and back |
 | `src/web.c`, `src/web.h` | https: OpenSSL, opened when a program asks for it, and HTTP |
-| `src/disassemble.c`, `src/disassemble.h` | Reading code of other processors: `disassemble`, `instructions`, `find_texts` |
+| `src/disassemble.c`, `src/disassemble.h` | Reading code of other processors: `disassemble`, `instructions`, `find_texts`, `code_blocks` |
 | `src/disassemble_8bit.c`, `src/disassemble_x86.c`, `src/disassemble_arm.c` | 6502, Z80, Game Boy and AVR; 8086, 80386 and x86-64; ARM and Thumb |
 | `src/disassemble_arm64.c` | 64-bit ARM |
 | `src/own_code.c`, `src/own_code.h` | Finds and shows the machine code of Edit's own functions: `inspect_asm(:print)` |

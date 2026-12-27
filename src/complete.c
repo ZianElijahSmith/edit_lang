@@ -99,7 +99,7 @@ static void offer_files(Offer *to, bool only_code) {
 
 /* These have nothing to do with functions, so there's none to offer after them. */
 static bool about_the_computer(const char *command) {
-    static const char *const COMMANDS[] = { "clear", "cls", "processes", "process", "ps", "hardware", "locations", "location" };
+    static const char *const COMMANDS[] = { "clear", "cls", "processes", "process", "ps", "hardware", "locations", "location", "elf" };
     for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) if (strcmp(COMMANDS[i], command) == 0) return true;
     return false;
 }
@@ -157,11 +157,12 @@ void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices
     free(colors);
 
     bool a_function = false;   /* the word is one that can be called */
-    if (argument && strcmp(command, "load") == 0) {
+    bool first_word = argument && !strpbrk(text + argument, " \t");
+    if (argument && (strcmp(command, "load") == 0 || (strcmp(command, "elf") == 0 && first_word))) {
         start = argument + (text[argument] == '"');
         if (start > cursor) start = cursor;
         to.typed = text + start; to.length = cursor - start;
-        offer_files(&to, true);
+        offer_files(&to, strcmp(command, "load") == 0);
     } else if (quote < cursor) {
         start = quote + 1;
         to.typed = text + start; to.length = cursor - start;

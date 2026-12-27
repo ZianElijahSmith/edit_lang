@@ -1,0 +1,87 @@
+# 13: reading and changing a function in a program that's already running.
+#
+#   ./edit_lang 13_live_patch.edit PID                 the functions you can reach in it
+#   ./edit_lang 13_live_patch.edit PID NAME            that function's code, as it runs now
+#   ./edit_lang 13_live_patch.edit PID NAME HEXBYTES   writes those bytes over its start
+#
+# Linux lets one program see and change another's memory through two files: /proc/PID/maps
+# says where each part of it is, and /proc/PID/mem is the memory itself. live_function uses
+# the maps and the program file to work out where a function sits right now (the address is
+# different every run), and then open/seek/read and write reach the memory.
+#
+# This is how a debugger and a live patch work. Do it to your own programs, or to ones you
+# have permission to change: a wrong byte can crash the program. 08_memory_scan.edit reads
+# another program's data this way; this one reads and changes its code.
+
+# The program a process is running: the first file in its memory that holds code.
+def program_of(pid) do
+  for line in string_split(read_file("/proc/#{pid}/maps"), "\n") do
+    words = string_split(line, " ")
+    name = list_get(words, list_length(words) - 1)
+    if string_contains(line, "r-xp") and string_starts(name, "/") do: return name
+  end
+  raise("couldn't tell what program process #{pid} is running")
+end
+
+# HEXBYTES like "8d476403c3" as a binary of those bytes
+def bytes_from_hex(text) do
+  length = string_length(text) / 2
+  buffer = allocate(length)
+  for i in range(length) do: store_byte(buffer + i, string_to_integer("0x" <> string_slice(text, i * 2, 2)))
+  made = bytes_at(buffer, length)
+  free(buffer)
+  made
+end
+
+# Reads the function's bytes out of the running program.
+def live_code(pid, where) do
+  memory = open("/proc/#{pid}/mem", :read)
+  buffer = allocate(map_get(where, "size"))
+  seek(memory, map_get(where, "address"), :start)
+  read(memory, buffer, map_get(where, "size"))
+  code = bytes_at(buffer, map_get(where, "size"))
+  free(buffer)
+  close(memory)
+  code
+end
+
+pid = string_to_integer(argument(0))
+file = program_of(pid)
+print_string("process #{pid} is running #{file}")
+
+if argument_count() < 2 do
+  # No function named: show the biggest ones, so you can pick.
+  functions = []
+  for s in elf_symbols(file) do
+    if string_equal(map_get(s, "kind"), "function") and map_get(s, "size") > 0 do: list_add(functions, s)
+  end
+  list_sort(functions, func a, b -> map_get(a, "size") > map_get(b, "size") end)
+  print_string("functions you can reach (name it to see its code):")
+  for s in list_slice(functions, 0, 12) do: print_string("  #{string_pad_left("#{map_get(s, "size")}", 6)} bytes  #{map_get(s, "name")}")
+  exit(0)
+end
+
+name = argument(1)
+where = live_function(pid, file, name)
+print_string("#{name} is at #{hex_to_string(map_get(where, "address"))} now, #{map_get(where, "size")} bytes")
+
+code = live_code(pid, where)
+on_disk = map_get(elf_function(file, name), "code")
+if string_equal(code, on_disk) do
+  print_string("it's the same as in the file")
+else
+  print_string("it's different from the file (something changed it since it started)")
+end
+
+print_string("as it runs now:")
+disassemble(code, map_get(where, "processor"), map_get(where, "address"))
+
+if argument_count() >= 3 do
+  new_code = bytes_from_hex(argument(2))
+  if string_length(new_code) > map_get(where, "size") do: raise("#{string_length(new_code)} bytes is longer than #{name}")
+  memory = open("/proc/#{pid}/mem", :read_write)
+  seek(memory, map_get(where, "address"), :start)
+  written = write(memory, new_code, string_length(new_code))
+  close(memory)
+  print_string("wrote #{written} bytes into #{name} of process #{pid}")
+end

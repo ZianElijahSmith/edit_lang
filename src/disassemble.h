@@ -47,5 +47,11 @@ size_t decode_x86_64(Instruction *out);
 size_t decode_arm(Instruction *out);
 size_t decode_thumb(Instruction *out);
 size_t decode_arm64(Instruction *out);
+uint64_t arm64_second_step(uint64_t *pages, const Instruction *now);
+
+/* For :elf: shows this code, and what "note" says about the address an instruction goes to or uses (nothing if it leaves
+ * the note empty). False: edit doesn't know the processor. */
+typedef void (*NoteMaker)(void *context, const Instruction *now, uint64_t address, char *note, size_t size);
+bool disassemble_with_notes(const char *processor, const uint8_t *bytes, size_t length, uint64_t address, NoteMaker make_note, void *context);
 
 #endif

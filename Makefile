@@ -13,7 +13,7 @@ else
 $(error edit makes x86-64 or ARM64 machine code; this machine is $(MACHINE) (a 32-bit OS on a Raspberry Pi says armv7l: install the 64-bit one))
 endif
 
-SOURCES := src/ast.c src/locations.c src/syntax_elixir.c src/builtins.c $(BACKEND) src/runtime.c src/library.c src/processes.c src/hardware.c src/functions.c src/decimals.c src/json.c src/web.c src/disassemble.c src/disassemble_8bit.c src/disassemble_x86.c src/disassemble_arm.c src/disassemble_arm64.c src/own_code.c src/help.c src/help_details.c src/colors.c src/history.c src/complete.c src/line_editor.c src/prompt.c src/main.c
+SOURCES := src/ast.c src/locations.c src/syntax_elixir.c src/builtins.c $(BACKEND) src/runtime.c src/library.c src/processes.c src/hardware.c src/table.c src/elf.c src/trace.c src/functions.c src/decimals.c src/json.c src/web.c src/disassemble.c src/disassemble_8bit.c src/disassemble_x86.c src/disassemble_arm.c src/disassemble_arm64.c src/own_code.c src/help.c src/help_details.c src/colors.c src/history.c src/complete.c src/line_editor.c src/prompt.c src/main.c
 OBJECTS := $(SOURCES:.c=.o)
 TARGET := edit_lang
 

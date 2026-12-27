@@ -204,6 +204,14 @@ def tables_fit_the_window():
 
 
 @session
+def files_for_elf(s):
+    """Tab finishes any file after :elf, and :load only those of edit."""
+    s.typed(":elf src/disassemble_a\t", ["In [1]: :elf src/disassemble_arm"])
+    s.typed("6\t", ["In [1]: :elf src/disassemble_arm64."])
+    s.line("\x03", "")
+
+
+@session
 def leaving_an_unfinished_block(s):
     s.typed("def f(x) do\r", ["In [1]: def f(x) do", "   ...:"])
     s.typed(":quit\r", ["In [1]: def f(x) do", "   ...:   :quit", "   ...:", "that's now a line of the unfinished code above. Ctrl+C drops all of it"])
@@ -620,7 +628,7 @@ def ctrl_c_at_random_moments(body, seed, count=60):
 
 
 def main():
-    tests = [(f.__name__, f, ()) for f in (arrow_keys, clear_empties_the_window, tables_fit_the_window, leaving_an_unfinished_block, the_program_gets_a_normal_terminal, ctrl_c_while_it_waits, ctrl_c_gets_past_a_rescue, a_try_while_typing, ctrl_c_right_after_enter,
+    tests = [(f.__name__, f, ()) for f in (arrow_keys, clear_empties_the_window, tables_fit_the_window, files_for_elf, leaving_an_unfinished_block, the_program_gets_a_normal_terminal, ctrl_c_while_it_waits, ctrl_c_gets_past_a_rescue, a_try_while_typing, ctrl_c_right_after_enter,
              output_without_a_new_line, blocks, numbers, undo_and_yank, finding_earlier_ones, tab, tab_in_modules_and_long_texts, tab_and_files, history_is_kept, colors,
              funcs_and_long_lines, another_window_size, a_paste_of_many_lines, a_long_paste, stopped_from_outside, a_terminal_without_cursor_keys)]
     tests += [(f"typing at random, {columns} columns, {height} rows", typing, (columns, height, SEED + columns + height)) for columns, height in ((11, 24), (20, 24), (80, 24), (20, 4), (11, 2), (60, 5))]

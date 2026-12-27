@@ -145,6 +145,12 @@ static const Builtin BUILTINS[] = {
     BUILTIN("disassemble",       3, true,  rt_builtin_disassemble_at),
     BUILTIN("instructions",      2, true,  rt_builtin_instructions),
     BUILTIN("instructions",      3, true,  rt_builtin_instructions_at),
+    BUILTIN("code_blocks",       2, true,  rt_builtin_code_blocks),
+    BUILTIN("code_blocks",       3, true,  rt_builtin_code_blocks_at),
+    BUILTIN("elf_info",          1, true,  rt_builtin_elf_info),
+    BUILTIN("elf_symbols",       1, true,  rt_builtin_elf_symbols),
+    BUILTIN("elf_function",      2, true,  rt_builtin_elf_function),
+    BUILTIN("live_function",     3, true,  rt_builtin_live_function),
     BUILTIN("find_texts",        1, true,  rt_builtin_find_texts),
     BUILTIN("find_texts",        2, true,  rt_builtin_find_texts_from),
     BUILTIN("tcp_listen",        2, false, rt_builtin_tcp_listen),
@@ -167,6 +173,8 @@ static const Builtin BUILTINS[] = {
     BUILTIN("rename",            3, true,  rt_builtin_rename),
     BUILTIN("versions",          1, true,  rt_builtin_versions),
     BUILTIN("revert",            1, true,  rt_builtin_revert),
+    BUILTIN("trace",             1, true,  rt_builtin_trace),
+    BUILTIN("untrace",           1, true,  rt_builtin_untrace),
     BUILTIN("code_length",       1, true,  rt_builtin_code_length),
     BUILTIN("code_address",      1, true,  rt_builtin_code_address),
     BUILTIN("read_byte",         2, true,  rt_builtin_read_byte),
@@ -224,6 +232,11 @@ const Builtin *find_builtin_call(const char *name, size_t argument_count) {
     for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) {
         if (BUILTINS[i].arity == argument_count && strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
     }
+    return NULL;
+}
+
+const Builtin *find_builtin_label(const char *label) {
+    for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) if (strcmp(label, BUILTINS[i].label) == 0) return &BUILTINS[i];
     return NULL;
 }
 

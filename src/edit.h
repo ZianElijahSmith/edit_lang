@@ -407,6 +407,8 @@ typedef struct {
     uint8_t  *trampoline;          /* executable address every call jumps through */
     uint8_t  *trampoline_writable; /* the same bytes, writable */
     uint8_t  *undefined_stub;      /* where the trampoline points until the function exists */
+    uint8_t  *trace_stub;          /* where it points while the function is traced; NULL if it never was */
+    bool      traced;
     uint8_t  *code;
     size_t    code_length;
     uint64_t  version;
@@ -568,6 +570,7 @@ void      rt_forget_attr_sites(Runtime *rt, const uint8_t *writable_start, size_
 int64_t   rt_intern_string(Runtime *rt, const char *source);
 int64_t   rt_special_value(Runtime *rt, const char *name, const char *path, const char *function, int line);   /* __file__ or __loaded__, in code from this path */
 int64_t   rt_current_folder(Runtime *rt);                                      /* __pwd__ */
+bool      help_takes_text(const char *name, int arity);                        /* is one of the values this builtin takes a text? */
 int64_t   rt_builtins_text(Runtime *rt);                                       /* __builtins__ */
 int64_t   rt_debug_text(Runtime *rt);                                          /* __debug__ */
 void      rt_set_debug(Runtime *rt, const char *text);   /* remember an error for __debug__ */
@@ -591,6 +594,10 @@ bool      codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, siz
  * that of the first argument), and it jumps to target. */
 void      codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument);
 void      codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target);
+bool      codegen_install_trace_stub(Runtime *rt, CodeCell *cell);   /* fills in cell->trace_stub */
+int64_t   rt_traced_call(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, CodeCell *cell);   /* trace.c */
+size_t    trace_depth(void);                                         /* how many traced calls haven't come back */
+void      trace_set_depth(size_t depth);                             /* after an error jumped out of some */
 bool      codegen_install_undefined_stub(Runtime *rt, CodeCell *cell);
 bool      codegen_patch_bytes(Runtime *rt, CodeCell *cell, size_t offset, const uint8_t *bytes, size_t count, const char *note, char *error, size_t error_size);
 const char *codegen_full_name(const char *short_name);
@@ -796,6 +803,14 @@ int64_t rt_builtin_process_list_with(Runtime *rt, int64_t text);
 int64_t rt_builtin_process_info(Runtime *rt, int64_t pid);
 int64_t rt_builtin_process_info_own(Runtime *rt);
 int64_t rt_builtin_hardware_info(Runtime *rt);
+int64_t rt_builtin_elf_info(Runtime *rt, int64_t file);
+int64_t rt_builtin_elf_symbols(Runtime *rt, int64_t file);
+int64_t rt_builtin_elf_function(Runtime *rt, int64_t file, int64_t which);
+int64_t rt_builtin_live_function(Runtime *rt, int64_t pid, int64_t file, int64_t which);
+int64_t rt_builtin_code_blocks(Runtime *rt, int64_t code, int64_t name);
+int64_t rt_builtin_code_blocks_at(Runtime *rt, int64_t code, int64_t name, int64_t address);
+int64_t rt_builtin_trace(Runtime *rt, const char *name);
+int64_t rt_builtin_untrace(Runtime *rt, const char *name);
 int64_t rt_literal(const char *word);      /* a text that's part of edit itself */
 int64_t rt_new_text(const char *text);     /* a copy, for the program */
 void    rt_map_put(Runtime *rt, int64_t map, const char *key, int64_t value);   /* key: a literal */

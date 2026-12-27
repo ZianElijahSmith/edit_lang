@@ -1,0 +1,97 @@
+# 12: looking inside programs and libraries, and changing a copy of one.
+#
+#   ./edit_lang 12_elf_tools.edit                  edit_lang itself, and a changed copy of it
+#   ./edit_lang 12_elf_tools.edit FILE             a program, a library or a .o file
+#   ./edit_lang 12_elf_tools.edit FILE FUNCTION    one function in it, and where it can go
+#
+# Linux keeps programs in ELF files. elf_info says what kind of file it is, elf_symbols lists
+# the functions and variables in it, and elf_function gives the machine code of one function.
+# The file is only read: nothing in it is run. At the prompt, :elf FILE and :elf FILE FUNCTION
+# show much of this without a program of your own.
+
+# ---------- What's in it ----------
+
+def show_file(path) do
+  info = elf_info(path)
+  print_string("#{path}: #{map_get(info, "kind")}, #{map_get(info, "processor")}, #{map_get(info, "bits")} bits")
+  for library in map_get(info, "libraries") do: print_string("  uses #{library}")
+  free_all(info)
+end
+
+def is_larger(a, b) do: map_get(a, "size") > map_get(b, "size")
+
+def show_largest(path, count) do
+  functions = []
+  for s in elf_symbols(path) do
+    if string_equal(map_get(s, "kind"), "function") do: list_add(functions, s)
+  end
+  list_sort(functions, func a, b -> is_larger(a, b) end)
+  print_string("its largest functions:")
+  for s in list_slice(functions, 0, count) do
+    print_string("  #{string_pad_left("#{map_get(s, "size")}", 6)} bytes  #{map_get(s, "name")}")
+  end
+end
+
+# ---------- Where a function can go ----------
+
+# A map from each address to the name there, to say who is called
+def names_in(path) do
+  names = %{}
+  for s in elf_symbols(path) do: map_set(names, map_get(s, "address"), map_get(s, "name"))
+  names
+end
+
+# code_blocks cuts the code into pieces that run from their first instruction to their last.
+# "next" has the places where it can go from there: two of them mean that it's a decision.
+def show_ways(path, name) do
+  function = elf_function(path, name)
+  start = map_get(function, "address")
+  names = names_in(path)
+  print_string("#{name}, #{map_get(function, "size")} bytes:")
+  for block in code_blocks(map_get(function, "code"), map_get(function, "processor"), start) do
+    line = "  #{map_get(block, "address") - start}: #{map_get(block, "length")} bytes"
+    for place in map_get(block, "calls") do
+      called = if map_has(names, place) do: map_get(names, place) else: hex_to_string(place)
+      line = "#{line}, calls #{called}"
+    end
+    line = "#{line}, #{map_get(block, "ends")}"
+    for place in map_get(block, "next") do: line = "#{line} -> #{place - start}"
+    print_string(line)
+  end
+end
+
+# ---------- Changing a copy ----------
+
+# Writes a copy of a program in which one function has other machine code. "offset" is where
+# its code is in the file, so that's where the new bytes go. The program itself stays as it is.
+# Do this with your own programs, or with those you have permission to change.
+def write_changed_copy(path, copy, name, new_code) do
+  function = elf_function(path, name)
+  length = string_length(new_code)
+  if length > map_get(function, "size") do: raise("the new code is too long for #{name}")
+  program = read_file(path)
+  place = program + map_get(function, "offset")
+  for i in range(length) do: store_byte(place + i, string_byte(new_code, i))
+  write_file(copy, program)
+  free(program)
+  free_all(function)
+end
+
+if argument_count() > 0 do
+  show_file(argument(0))
+  if argument_count() > 1 do: show_ways(argument(0), argument(1)) else: show_largest(argument(0), 10)
+  exit(0)
+end
+
+me = "/proc/self/exe"     # on Linux, this is always the program that runs now: edit_lang
+show_file(me)
+show_largest(me, 5)
+show_ways(me, "rt_builtin_maximum")
+
+# In edit_lang, minimum(a, b) is the C function rt_builtin_minimum. In this copy it gets the
+# machine code of maximum. That works because both are short, and call nothing.
+code = map_get(elf_function(me, "rt_builtin_maximum"), "code")
+write_changed_copy(me, "changed_edit", "rt_builtin_minimum", code)
+print_string("minimum(2, 7) is #{minimum(2, 7)} here, and in the changed copy it's:")
+run_command("chmod +x changed_edit && ./changed_edit -e 'print(minimum(2, 7))'")
+delete_file("changed_edit")

@@ -282,21 +282,6 @@ OwnAnswer own_code_find(const char *name, OwnCode *own, char *error, size_t erro
 #if defined(__aarch64__)
 #define DECODE decode_arm64
 #define SMALLEST 4
-
-/* ARM64 makes an address in two steps: adrp x0, page, and then add x0, x0, #rest, or a load from [x0, #rest]. pages: what an
- * adrp put into each register, or 0. The answer: the address that this instruction makes, or 0. */
-static uintptr_t second_step(uintptr_t *pages, const Instruction *now) {
-    uint32_t w = (uint32_t)number_at(now->bytes);
-    unsigned to = w & 31, from = w >> 5 & 31;
-    uintptr_t made = 0;
-    if ((w & 0xffc00000) == 0x91000000 && pages[from]) made = pages[from] + (w >> 10 & 0xfff);
-    else if ((w & 0x3f000000) == 0x39000000 && pages[from]) made = pages[from] + ((uintptr_t)(w >> 10 & 0xfff) << (w >> 30));
-    if (now->flow == FLOW_CALL) memset(pages, 0, 19 * sizeof(*pages));   /* a call may change these */
-    if ((w & 0x9f000000) == 0x90000000) { pages[to] = (uintptr_t)now->target; return 0; }
-    pages[to] = 0;   /* most instructions write the register that's named first; for the others this only loses a note */
-    if ((w & 0x3a000000) == 0x28000000) pages[w >> 10 & 31] = 0;
-    return made;
-}
 #else
 #define DECODE decode_x86_64
 #define SMALLEST 1
@@ -307,7 +292,7 @@ void own_code_show(const OwnCode *own) {
            own->builtin->label, own->length, (const void *)own->code, color_end());
     uintptr_t start = (uintptr_t)own->code;
 #if defined(__aarch64__)
-    uintptr_t pages[32] = { 0 };
+    uint64_t pages[32] = { 0 };
 #endif
     for (size_t at = 0, length; at < own->length && !rt_stop_wanted(); at += length) {
         Instruction now = { .bytes = own->code + at, .left = own->length - at, .address = start + at, .target = -1 };
@@ -318,7 +303,7 @@ void own_code_show(const OwnCode *own) {
         uintptr_t target = now.target < 0 ? 0 : (uintptr_t)now.target;
         Purpose purpose = now.flow != FLOW_DATA ? GOES_THERE : strncmp(text, "lea ", 4) == 0 ? MAKES_THE_ADDRESS : USES_WHAT_IS_THERE;
 #if defined(__aarch64__)
-        uintptr_t made = second_step(pages, &now);
+        uintptr_t made = (uintptr_t)arm64_second_step(pages, &now);
         if (made) { target = made; purpose = now.bytes[3] == 0x91 ? MAKES_THE_ADDRESS : USES_WHAT_IS_THERE; }
         else if (purpose != GOES_THERE && (now.bytes[3] & 0x9f) == 0x90) target = 0;     /* only half of an address */
         else if (purpose != GOES_THERE && (now.bytes[3] & 0x9f) == 0x10) purpose = MAKES_THE_ADDRESS;   /* adr */

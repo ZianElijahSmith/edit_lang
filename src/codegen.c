@@ -1688,6 +1688,7 @@ static void bind_captures(Emitter *e, const FnDef *fn, const int *slots) {
 }
 
 void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
+    if (cell->traced && target != cell->undefined_stub) target = cell->trace_stub;
     uint8_t stub[EDIT_TRAMPOLINE_SIZE];
     stub[0] = 0x49; stub[1] = 0xbb;                     /* mov r11, target */
     put_u64(stub + 2, (uint64_t)(uintptr_t)target);
@@ -1721,6 +1722,29 @@ bool codegen_install_undefined_stub(Runtime *rt, CodeCell *cell) {
     arena_write_end(rt, &rt->code, executable, at);
     cell->undefined_stub = executable;
     codegen_patch_trampoline(rt, cell, executable);
+    return true;
+}
+
+/* rt_traced_call(the 6 values, the function): the values are where they were, and a 7th one goes on the stack. */
+bool codegen_install_trace_stub(Runtime *rt, CodeCell *cell) {
+    uint8_t stub[48];
+    size_t at = 0;
+    stub[at++] = 0x55;                                                                               /* push rbp */
+    stub[at++] = 0x48; stub[at++] = 0x89; stub[at++] = 0xe5;                                         /* mov rbp, rsp */
+    stub[at++] = 0x48; stub[at++] = 0x83; stub[at++] = 0xec; stub[at++] = 0x08;                     /* sub rsp, 8 (align) */
+    stub[at++] = 0x49; stub[at++] = 0xbb; put_u64(stub + at, (uint64_t)(uintptr_t)cell); at += 8; /* mov r11, cell */
+    stub[at++] = 0x41; stub[at++] = 0x53;                                                            /* push r11 */
+    stub[at++] = 0x49; stub[at++] = 0xba;
+    put_u64(stub + at, (uint64_t)(uintptr_t)rt_traced_call); at += 8;                                /* mov r10, rt_traced_call */
+    stub[at++] = 0x41; stub[at++] = 0xff; stub[at++] = 0xd2;                                         /* call r10 */
+    stub[at++] = 0xc9; stub[at++] = 0xc3;                                                            /* leave; ret */
+
+    uint8_t *executable = NULL, *writable = NULL;
+    if (!arena_take(rt, &rt->code, at, &executable, &writable)) return false;
+    arena_write_begin(rt, &rt->code, executable, at);
+    memcpy(writable, stub, at);
+    arena_write_end(rt, &rt->code, executable, at);
+    cell->trace_stub = executable;
     return true;
 }
 

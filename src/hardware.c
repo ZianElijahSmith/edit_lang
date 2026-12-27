@@ -4,6 +4,7 @@
 #include "edit.h"
 #include "colors.h"
 #include "prompt.h"
+#include "table.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -14,112 +15,6 @@
 #if defined(__ANDROID__)
 #include <sys/system_properties.h>
 #endif
-
-/* ---------- Tables ---------- */
-
-typedef struct { char **cells; size_t count, size; } Table;   /* row after row */
-
-/* Names come from devices, and a device can say anything. Codes for the terminal become "?". */
-static void clean(char *text) {
-    for (unsigned char *c = (unsigned char *)text; *c; c++) {
-        if (*c < 0x20 || *c == 0x7f) *c = '?';
-        else if (*c == 0xc2 && c[1] >= 0x80 && c[1] < 0xa0) { c[0] = '?'; c[1] = '?'; }
-    }
-}
-
-__attribute__((format(printf, 2, 3)))
-static void add_cell(Table *table, const char *format, ...) {
-    char text[1024];
-    va_list values;
-    va_start(values, format);
-    vsnprintf(text, sizeof(text), format, values);
-    va_end(values);
-    clean(text);
-    if (table->count == table->size) {
-        table->size = table->size ? table->size * 2 : 64;
-        char **bigger = realloc(table->cells, table->size * sizeof(*bigger));
-        if (!bigger) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-        table->cells = bigger;
-    }
-    table->cells[table->count++] = copy_string(text);
-}
-
-static void free_table(Table *table) {
-    for (size_t i = 0; i < table->count; i++) free(table->cells[i]);
-    free(table->cells);
-    *table = (Table){ 0 };
-}
-
-static size_t letters_in(const char *text, size_t bytes) {
-    size_t letters = 0;
-    for (size_t i = 0; i < bytes; i++) letters += ((unsigned char)text[i] & 0xc0) != 0x80;
-    return letters;
-}
-
-/* How many bytes of the text go on a line with this much room: whole words, if one fits. */
-static size_t line_length(const char *text, size_t room) {
-    size_t bytes = 0, letters = 0, space = 0;
-    for (; text[bytes]; bytes++) {
-        if (((unsigned char)text[bytes] & 0xc0) == 0x80) continue;
-        if (letters++ == room) return text[bytes] == ' ' || !space ? bytes : space;
-        if (text[bytes] == ' ') space = bytes;
-    }
-    return bytes;
-}
-
-static void print_line(const char *left, const char *middle, const char *right, const size_t *widths, size_t columns) {
-    fputs(left, stdout);
-    for (size_t c = 0; c < columns; c++) {
-        for (size_t i = 0; i < widths[c] + 2; i++) fputs("─", stdout);
-        fputs(c + 1 < columns ? middle : right, stdout);
-    }
-    putchar('\n');
-}
-
-#define MOST_COLUMNS 3
-#define NARROWEST 18   /* a last column with less than this isn't nice to read */
-
-/* The last column gets what's left of the window, and goes on on the next line if that's too little. In a window
- * that's too narrow for a table, like a phone's, the last column goes below the others. */
-static void print_table(const char *const *heads, size_t columns, const Table *table) {
-    size_t widths[MOST_COLUMNS] = { 0 }, others = 1, last = columns - 1;
-    for (size_t c = 0; c < columns; c++) widths[c] = letters_in(heads[c], strlen(heads[c]));
-    for (size_t i = 0; i < table->count; i++) {
-        size_t letters = letters_in(table->cells[i], strlen(table->cells[i]));
-        if (letters > widths[i % columns]) widths[i % columns] = letters;
-    }
-    for (size_t c = 0; c < last; c++) others += widths[c] + 3;
-    size_t window = isatty(STDOUT_FILENO) ? screen_columns() : SIZE_MAX;
-    bool narrow = window < others + 3 + (widths[last] < NARROWEST ? widths[last] : NARROWEST);
-    if (!narrow && window - others - 3 < widths[last]) widths[last] = window - others - 3;
-
-    if (!narrow) {
-        print_line("┌", "┬", "┐", widths, columns);
-        for (size_t c = 0; c < columns; c++) {
-            printf("│ %s%s%s%*s ", color(COLOR_INFO), heads[c], color_end(), (int)(widths[c] - letters_in(heads[c], strlen(heads[c]))), "");
-        }
-        printf("│\n");
-        print_line("├", "┼", "┤", widths, columns);
-    }
-    for (size_t i = 0; i + last < table->count && !rt_stop_wanted(); i += columns) {
-        const char *rest = table->cells[i + last];
-        for (size_t line = 0; line == 0 || *rest; line++) {
-            for (size_t c = 0; c < last; c++) {
-                const char *cell = line == 0 ? table->cells[i + c] : "";
-                size_t space = narrow ? 0 : widths[c] - letters_in(cell, strlen(cell));
-                if (narrow && line == 0) printf("%s%s%s%s", c ? "  " : "", c ? "" : color(COLOR_INFO), cell, c ? "" : color_end());
-                else if (!narrow) printf("│ %s%*s ", cell, (int)space, "");
-            }
-            if (narrow && line == 0) putchar('\n');
-            size_t room = narrow ? (window > 12 ? window - 5 : 8) : widths[last], bytes = line_length(rest, room);
-            if (narrow) printf("    %.*s\n", (int)bytes, rest);
-            else printf("│ %.*s%*s │\n", (int)bytes, rest, (int)(widths[last] - letters_in(rest, bytes)), "");
-            rest += bytes;
-            rest += strspn(rest, " ");
-        }
-    }
-    if (!narrow) print_line("└", "┴", "┘", widths, columns);
-}
 
 /* ---------- Reading ---------- */
 
@@ -169,7 +64,7 @@ static bool read_small(char *buffer, size_t size, const char *format, ...) {
     while (length > 0 && isspace((unsigned char)buffer[length - 1])) buffer[--length] = '\0';
     size_t start = strspn(buffer, " \t\n");
     memmove(buffer, buffer + start, length - start + 1);
-    clean(buffer);
+    clean_text(buffer);
     return fine;
 }
 #define READ(buffer, ...) read_small(buffer, sizeof(buffer), __VA_ARGS__)
@@ -255,7 +150,7 @@ static void read_computer(Hardware *all) {
 #endif
     bool twice = strncasecmp(model, maker, strlen(maker)) == 0;   /* "Raspberry Pi ..." of the maker "Raspberry Pi" */
     snprintf(all->computer, sizeof(all->computer), "%s%s%s", twice ? "" : maker, twice || !*maker || !*model ? "" : " ", model);
-    clean(all->computer);
+    clean_text(all->computer);
 }
 
 /* ARM processors only tell a number. A phone has two or three kinds in it. */
@@ -308,7 +203,7 @@ static void read_processor(Hardware *all) {
             else used += (size_t)snprintf(all->processor + used, sizeof(all->processor) - used, "ARM part 0x%x", kinds[k].part);
         }
     }
-    clean(all->processor);
+    clean_text(all->processor);
 
     long there = sysconf(_SC_NPROCESSORS_CONF);
     all->threads = sysconf(_SC_NPROCESSORS_ONLN);
@@ -405,7 +300,7 @@ static void read_disks(Hardware *all) {
 
 static void join_names(char *buffer, size_t size, const char *maker, const char *name) {
     snprintf(buffer, size, "%s%s%s", maker, *maker && *name ? " " : "", name);
-    clean(buffer);
+    clean_text(buffer);
 }
 
 static void read_devices(Hardware *all) {
@@ -428,7 +323,7 @@ static void read_devices(Hardware *all) {
         snprintf(number, sizeof(number), "%02x", kind >> 8 & 0xff);
         find_names(ids, vendor, number, maker, sizeof(maker), name, sizeof(name));
         snprintf(device->kind, sizeof(device->kind), "%.127s", *name ? name : maker);
-        clean(device->kind);
+        clean_text(device->kind);
         snprintf(vendor, sizeof(vendor), "%04x", device->vendor);
         snprintf(number, sizeof(number), "%04x", device->device);
         find_names(ids, vendor, number, maker, sizeof(maker), name, sizeof(name));
@@ -551,13 +446,13 @@ static void show_devices(const char *title, const Device *devices, size_t count)
     Table table = { 0 };
     for (size_t i = 0; i < count; i++) {
         const Device *device = &devices[i];
-        add_cell(&table, "%s", device->place);
-        add_cell(&table, "%04x:%04x", device->vendor, device->device);
-        add_cell(&table, "%s%s%s", device->kind, *device->kind && *device->name ? ": " : "", *device->name || *device->kind ? device->name : "(no name)");
+        table_add(&table, "%s", device->place);
+        table_add(&table, "%04x:%04x", device->vendor, device->device);
+        table_add(&table, "%s%s%s", device->kind, *device->kind && *device->name ? ": " : "", *device->name || *device->kind ? device->name : "(no name)");
     }
     printf("\n%s\n", title);
-    print_table(HEADS, 3, &table);
-    free_table(&table);
+    table_print(HEADS, 3, &table);
+    table_free(&table);
 }
 
 /* :hardware */
@@ -567,7 +462,7 @@ void show_hardware(void) {
     Table table = { 0 };
     char size[40], other[40], line[600];
     read_hardware(&all);
-#define ROW(what, ...) (add_cell(&table, "%s", what), add_cell(&table, __VA_ARGS__))
+#define ROW(what, ...) (table_add(&table, "%s", what), table_add(&table, __VA_ARGS__))
     if (*all.computer) ROW("Computer", "%s", all.computer);
     if (*all.processor) ROW("Processor", "%s", all.processor);
     ROW("Cores", "%lld core%s, %lld thread%s", all.cores, all.cores == 1 ? "" : "s", all.threads, all.threads == 1 ? "" : "s");
@@ -587,8 +482,8 @@ void show_hardware(void) {
         ROW("Disk", "%s: %s, %s%s%s", disk->name, size_text(disk->size, size, sizeof(size)), disk->kind, *disk->model ? ", " : "", disk->model);
     }
 #undef ROW
-    print_table(HEADS, 2, &table);
-    free_table(&table);
+    table_print(HEADS, 2, &table);
+    table_free(&table);
     show_devices("PCI devices (built in)", all.pci, all.pci_count);
     show_devices("USB devices", all.usb, all.usb_count);
     printf("%s(hardware_info() gives this to a program; :locations shows where it comes from)%s\n", color(COLOR_INFO), color_end());
@@ -606,16 +501,16 @@ void show_locations(void) {
         for (size_t i = 0; (location = location_at(i)); i++) {
             char who[100];
             if (location_state(location, who, sizeof(who)) != state) continue;
-            add_cell(&table, "%s", location->name);
-            add_cell(&table, "%s%s", location_path(location), location->flags & LOCATION_NUMBERED ? "0, 1, ..." : "");
-            if (state == LOCATION_CLOSED) add_cell(&table, "%s (%s)", location->text, who);
-            else add_cell(&table, "%s", location->text);
+            table_add(&table, "%s", location->name);
+            table_add(&table, "%s%s", location_path(location), location->flags & LOCATION_NUMBERED ? "0, 1, ..." : "");
+            if (state == LOCATION_CLOSED) table_add(&table, "%s (%s)", location->text, who);
+            else table_add(&table, "%s", location->text);
         }
         if (table.count) {
             printf("%s%s\n", state == LOCATION_READABLE ? "" : "\n", TITLES[state]);
-            print_table(HEADS, 3, &table);
+            table_print(HEADS, 3, &table);
         }
-        free_table(&table);
+        table_free(&table);
     }
     printf("%s", color(COLOR_INFO));
     printf("Careful as root: writing to physical memory, ports, msr or a disk can stop the computer or destroy data.\n");

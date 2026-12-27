@@ -242,6 +242,8 @@ static const HelpEntry ENTRIES[] = {
     { "change", "revert(:f)",              NULL, "back to the version before" },
     { "change", "versions(:f)",            NULL, "how many versions it has" },
     { "change", "rename(:f, :old, :new)",  NULL, "renames a variable inside it" },
+    { "change", "trace(:f)",               NULL, "from now on, shows each call of f with its values and its result" },
+    { "change", "untrace(:f)",             NULL, "stops that" },
     { "change", "snapshot(path)",          NULL, "writes the program as it is now to a file" },
 
     { "library", "library_open(path)",     NULL, "opens one, like \"libm.so.6\" or \"./mine.so\"; \"\" is the C library that's always there" },
@@ -264,6 +266,12 @@ static const HelpEntry ENTRIES[] = {
     { "reverse", "disassemble(binary, processor, address)", NULL, "the same for code that starts at this address in its own machine" },
     { "reverse", "instructions(binary, processor)", NULL, "a list of them; each is a map with its address, length, text, flow and target" },
     { "reverse", "instructions(binary, processor, address)", NULL, "the same for code that starts at this address" },
+    { "reverse", "code_blocks(binary, processor)", NULL, "the pieces that run without a choice, and where each one can go next" },
+    { "reverse", "code_blocks(binary, processor, address)", NULL, "the same for code that starts at this address" },
+    { "reverse", "elf_info(path)", NULL, "what kind of program or library a file is, as a map; :elf shows it" },
+    { "reverse", "elf_symbols(path)", NULL, "a list of the functions and variables in it, each a map" },
+    { "reverse", "elf_function(path, name)", NULL, "the machine code of one, as a map with \"code\", \"processor\" and \"address\"" },
+    { "reverse", "live_function(pid, path, name)", NULL, "where that function is in a running program, to read or change it in place" },
     { "reverse", "find_texts(binary)", NULL, "the texts of 4 letters or more in it: a map from the position to the text" },
     { "reverse", "find_texts(binary, shortest)", NULL, "the same with your own shortest length" },
 };
@@ -338,6 +346,31 @@ void help_each_name(void (*visit)(void *context, const char *name), void *contex
             word += strspn(word, " ");
         }
     }
+}
+
+bool help_takes_text(const char *name, int arity) {
+    static const char *const TEXTS[] = { "text", "part", "old", "new", "separator", "filler", "path", "new_path", "name", "command",
+                                         "format", "host", "address", "method", "url", "headers", "body", "certificate", "key", "processor" };
+    if (strcmp(name, "<>") == 0) return true;
+    if (strncmp(name, "map_", 4) == 0) return false;               /* a key of a map can be a number */
+    bool about_texts = strncmp(name, "string_", 7) == 0;            /* string_equal(a, b) */
+    bool to_network = strcmp(name, "tcp_listen") == 0;              /* everywhere else, an address is a number */
+    for (size_t i = 0; i < ENTRY_COUNT; i++) {
+        size_t length = strcspn(ENTRIES[i].usage, "(");
+        if (strncmp(ENTRIES[i].usage, name, length) != 0 || name[length] || !ENTRIES[i].usage[length]) continue;
+        int count = 0;
+        bool found = false;
+        for (const char *at = ENTRIES[i].usage + length + 1; *at && *at != ')'; at += strspn(at, ", ")) {
+            size_t size = strcspn(at, ",)");
+            for (size_t t = 0; t < sizeof(TEXTS) / sizeof(TEXTS[0]); t++)
+                if (strlen(TEXTS[t]) == size && strncmp(TEXTS[t], at, size) == 0 && (to_network || *at != 'a')) found = true;
+            if (about_texts && size == 1 && (*at == 'a' || *at == 'b')) found = true;
+            count++;
+            at += size;
+        }
+        if (found && count == arity) return true;
+    }
+    return false;
 }
 
 bool help_describe(const char *name, char *buffer, size_t size) {
@@ -610,6 +643,8 @@ static const char *const COMMAND_LINES[] = {
     "  :asm f           its instructions; :hex f its bytes, :binary f its bits, :all f everything",
     "  :history f       all versions of f; :revert f goes back to the one before",
     "  :load FILE       runs a file here, like :load tools.edit; its functions stay",
+    "  :trace f         shows each call of f while it runs; :untrace f stops that",
+    "  :elf FILE        what's in a program or library; :elf FILE NAME shows the code of a function",
     "  :processes NAME  the programs that run now, with this in their name; :processes PID shows one",
     "  :hardware        this computer: processor, memory, temperatures, disks, PCI and USB devices",
     "  :locations       where Linux tells about the hardware, and the variable for each place",

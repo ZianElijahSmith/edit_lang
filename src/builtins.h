@@ -19,6 +19,7 @@ typedef struct { const char *name; bool is_load; int size; } MemoryAccess;
 
 const Builtin      *find_builtin(const char *name);
 const Builtin      *find_builtin_call(const char *name, size_t argument_count);   /* range(5) and range(0, 5) are two of them */
+const Builtin      *find_builtin_label(const char *label);   /* by its name in C: "rt_builtin_print" */
 const MemoryAccess *find_memory_access(const char *name);
 bool                is_patch_name(const char *name);       /* patch_hex, patch_byte, poke */
 bool                is_memory_name(const char *name);      /* load_* / store_* */
