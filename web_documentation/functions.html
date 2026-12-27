@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Functions - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html" aria-current="page">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">5.</span> Functions</h1>
+
+<h2 id="defining-a-function"><span class="number">5.1</span> Defining a function</h2>
+
+<pre><code class="edit"># prints the Fibonacci series up to n
+def fibonacci(n) do
+  a = 0
+  b = 1
+  while a &lt; n do
+    write_string("#{a} ")
+    [a, b] = [b, a + b]
+  end
+  print_string("")
+end
+
+fibonacci(2000)</code></pre>
+<pre class="output"><samp>0 1 1 2 3 5 8 13 21 34 55 89 144 233 377 610 987 1597 </samp></pre>
+
+<p>A function gives its last value. There's no need to write <code>return</code>:</p>
+
+<pre><code class="edit">def add(x, y) do
+  x + y
+end
+
+def square(x) do: x * x
+
+print(add(2, 3))
+print(square(12))</code></pre>
+<pre class="output"><samp>5
+144</samp></pre>
+
+<p class="like"><strong>Elixir, Ruby, Python</strong>Like Elixir and Ruby, the last value is the result. In Python, a function without <code>return</code> gives <code>None</code>.</p>
+
+<p>When you want to leave earlier, or you simply like to see it, <code>return</code> is there:</p>
+
+<pre><code class="edit">def total(numbers) do
+  sum = 0
+  for each in numbers do
+    sum += each
+  end
+  return sum
+end
+
+def first_even(numbers) do
+  for n in numbers do
+    if n % 2 == 0 do: return n
+  end
+  -1
+end
+
+print(total([1, 2, 3]))
+print(first_even([3, 7, 8, 10]))</code></pre>
+<pre class="output"><samp>6
+8</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>Like Python's <code>return</code>. Elixir doesn't have one.</p>
+
+<p>A file's functions are all defined before its first line runs. So a function can use another one that stands further down.</p>
+
+<h2 id="several-clauses"><span class="number">5.2</span> Several clauses</h2>
+
+<p>A function can have more than one definition. Edit tries them from top to bottom:</p>
+
+<pre><code class="edit">def describe(0) do: "zero"
+def describe(n) when n &lt; 0 do: "negative"
+def describe(n) do: "positive"
+
+print_string(describe(0))
+print_string(describe(-5))
+print_string(describe(5))</code></pre>
+<pre class="output"><samp>zero
+negative
+positive</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong>This is Elixir's way to write functions, with the same <code>when</code>. In Python you'd write one function with an <code>if</code> inside.</p>
+
+<p><code>f</code> with one parameter and <code>f</code> with two are two separate functions. Edit writes them as <code>f/1</code> and <code>f/2</code>, and so does Elixir. That's also how you make a default value:</p>
+
+<pre><code class="edit">def greet(name) do: greet(name, "Hello")
+def greet(name, greeting) do: print_string("#{greeting}, #{name}!")
+
+greet("Ada")
+greet("Mel", "Good evening")</code></pre>
+<pre class="output"><samp>Hello, Ada!
+Good evening, Mel!</samp></pre>
+
+<p class="like"><strong>Python</strong>Python has <code>def greet(name, greeting="Hello")</code>. Edit has no default values, no <code>*args</code> and no named arguments, and a function takes at most 6 arguments. If you need more, give it a list or a map.</p>
+
+<h2 id="functions-that-call-themselves"><span class="number">5.3</span> Functions that call themselves</h2>
+
+<pre><code class="edit">def factorial(0) do: 1
+def factorial(n) when n &gt; 0 do: n * factorial(n - 1)
+
+print(factorial(5))
+print(factorial(20))</code></pre>
+<pre class="output"><samp>120
+2432902008176640000</samp></pre>
+
+<p class="note"><strong>Note</strong> <code>factorial(21)</code> doesn't fit in 64 bits, so it wraps around to a wrong number. In Python and Elixir it's right.</p>
+
+<p>When the call is the very last thing that a function does, it takes no extra memory, however often it happens:</p>
+
+<pre><code class="edit">def count_down(0) do: "done"
+def count_down(n) do: count_down(n - 1)
+
+print_string(count_down(10000000))</code></pre>
+<pre class="output"><samp>done</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong>Like Elixir, a last call is free. Python stops after about 1000 levels.</p>
+
+<h2 id="the-pipe"><span class="number">5.4</span> The pipe</h2>
+
+<p><code>x |&gt; f(y)</code> is another way to write <code>f(x, y)</code>. It turns calls inside calls into steps that you read from left to right:</p>
+
+<pre><code class="edit">def add(x, y) do: x + y
+def double(x) do: x * 2
+
+print(double(add(5, 1)))
+5 |&gt; add(1) |&gt; double |&gt; print
+
+"  Hello World  " |&gt; string_trim |&gt; string_upper |&gt; print_string</code></pre>
+<pre class="output"><samp>12
+12
+HELLO WORLD</samp></pre>
+
+<p class="like"><strong>Elixir</strong>Like Elixir's pipe. The shell's <code>|</code> is the same idea.</p>
+
+<h2 id="functions-without-a-name"><span class="number">5.5</span> Functions without a name</h2>
+
+<p><code>func</code> makes a function that is a value. You can put it in a variable, or give it to another function:</p>
+
+<pre><code class="edit">double = func x -&gt; x * 2 end
+print(double.(21))
+
+print_value(list_map([1, 2, 3], func x -&gt; x * 10 end))</code></pre>
+<pre class="output"><samp>42
+[10, 20, 30]</samp></pre>
+
+<p>There's a dot in <code>double.(21)</code>. It calls the function that a variable holds. Without the dot, <code>double(21)</code> calls a function whose name is double.</p>
+
+<p class="like"><strong>Elixir, Python</strong>Like Elixir's <code>fn x -&gt; x * 2 end</code>, with the same dot. If your fingers type Python, <code>lambda x -&gt; x * 2 end</code> is the same thing in edit. Python's own <code>lambda</code> can hold only one expression; edit's can hold several lines.</p>
+
+<p>A <code>func</code> can use the variables around it. It keeps a copy of their values:</p>
+
+<pre><code class="edit">def adder(n) do
+  func x -&gt; x + n end
+end
+
+add_five = adder(5)
+print(add_five.(1))
+print(add_five.(100))</code></pre>
+<pre class="output"><samp>6
+105</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong>Elixir copies the values too. Python's functions look at the variable itself, so they see it when it changes later.</p>
+
+<p>To hand over a function that has a name, put a colon in front:</p>
+
+<pre><code class="edit">def square(x) do: x * x
+print_value(list_map([1, 2, 3], :square))</code></pre>
+<pre class="output"><samp>[1, 4, 9]</samp></pre>
+
+<p class="like"><strong>Elixir, Python, C</strong>Like <code>&amp;square/1</code> in Elixir. In Python and C the bare name is enough.</p>
+
+<h2 id="variables-belong-to-their-function"><span class="number">5.6</span> Variables belong to their function</h2>
+
+<p>A function doesn't see the variables outside it:</p>
+
+<pre><code class="edit">limit = 10
+def under(x) do: x &lt; limit
+print(under(5))</code></pre>
+<pre class="output"><samp>edit: example.edit: line 2: undefined variable 'limit'</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>Python functions can read the variables of the file they're in. In edit they can't, and Elixir's can't either.</p>
+
+<p>Give the function a parameter, or use an attribute. An attribute starts with <code>@</code>, and the whole program shares it:</p>
+
+<pre><code class="edit">@limit = 10
+def under(x) do: x &lt; @limit
+
+print(under(10))
+@limit = 11
+print(under(10))</code></pre>
+<pre class="output"><samp>0
+1</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong>Attributes look like Elixir's <code>@limit 10</code>, with an <code>=</code>. Elixir's are fixed when the module is compiled. You can change edit's while the program runs, like a global variable in Python.</p>
+
+<p>Edit keeps the value of <code>@limit</code> inside the machine code of <code>under</code>. Setting it rewrites those 8 bytes. <a href="self_rewriting.html">Chapter 11</a> is about tricks like that.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="control_flow.html"><span>Previous</span> Choosing and looping</a>
+      <a rel="next" href="data_structures.html"><span>Next</span> Lists, maps and binaries</a>
+    </nav>
+  </main>
+</body>
+</html>

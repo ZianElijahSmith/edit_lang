@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Using the prompt - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html" aria-current="page">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">2.</span> Using the prompt</h1>
+
+<h2 id="installing-edit-lang"><span class="number">2.1</span> Installing edit_lang</h2>
+
+<p>Edit needs Linux on x86-64 or ARM64 (a 64-bit Raspberry Pi OS, or Termux on an Android phone), with <code>gcc</code> or <code>clang</code>, and <code>make</code>. In the edit_lang folder:</p>
+
+<pre><code class="other">make            # builds edit_lang and the sandbox, melbox
+make install    # runs all the tests, then copies them to ~/.local/bin</code></pre>
+
+<h2 id="starting-it"><span class="number">2.2</span> Starting it</h2>
+
+<p>There are four ways to run edit code:</p>
+
+<div class="wide"><table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>edit_lang</code></td><td>opens the prompt</td></tr>
+<tr><td><code>edit_lang FILE.edit</code></td><td>runs a file</td></tr>
+<tr><td><code>edit_lang -i FILE.edit</code></td><td>runs a file, then opens the prompt with everything the file made</td></tr>
+<tr><td><code>edit_lang -e 'CODE'</code></td><td>runs code from the command line</td></tr>
+</tbody></table></div>
+
+<p class="like"><strong>Python</strong>Like Python, which has the same four: <code>python3</code>, <code>python3 FILE.py</code>, <code>python3 -i FILE.py</code> and <code>python3 -c 'CODE'</code>.</p>
+
+<h2 id="the-prompt"><span class="number">2.3</span> The prompt</h2>
+
+<p>Type <code>edit_lang</code>, and then some code. It shows the value of what you type, and it keeps your variables and functions:</p>
+
+<pre class="session"><b>In [1]: </b><code>2 + 2</code>
+<samp>Out[1]: 4</samp>
+<b>In [2]: </b><code>width = 20</code>
+<samp>Out[2]: 20</samp>
+<b>In [3]: </b><code>width * 3</code>
+<samp>Out[3]: 60</samp>
+<b>In [4]: </b><code>def double(x) do: x * 2</code>
+<samp>double(x) is defined</samp>
+<b>In [5]: </b><code>double(width)</code>
+<samp>Out[5]: 40</samp></pre>
+
+<p class="like"><strong>IPython, Elixir</strong>Like IPython and Elixir's <code>iex</code>, the prompt numbers what goes in, and shows the value of every line.</p>
+
+<p>A block that isn't finished goes on in the next line:</p>
+
+<pre class="session"><b>In [1]: </b><code>def describe(n) do</code>
+<b>   ...: </b><code>  if n &gt; 100 do</code>
+<b>   ...: </b><code>    "big"</code>
+<b>   ...: </b><code>  else</code>
+<b>   ...: </b><code>    "small"</code>
+<b>   ...: </b><code>  end</code>
+<b>   ...: </b><code>end</code>
+<samp>describe(n) is defined</samp>
+<b>In [2]: </b><code>describe(7)</code>
+<samp>Out[2]: 93951470107664  "small"</samp></pre>
+
+<p><code>describe</code> gave a text. A text in edit is the address of its letters, so the prompt shows you the address, and then the text that it found there.</p>
+
+<p class="like"><strong>Python, Elixir</strong>Python and Elixir have a variable for the last value (<code>_</code> in Python, <code>v()</code> in iex). Edit doesn't. Press the Up key and put a name in front instead.</p>
+
+<h2 id="commands-of-the-prompt"><span class="number">2.4</span> Commands of the prompt</h2>
+
+<p>A command starts with a colon. You can leave the colon out, unless a variable has that name.</p>
+
+<div class="wide"><table>
+<thead><tr><th>Command</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>:help</code></td><td>how the prompt works</td></tr>
+<tr><td><code>:help list_map</code></td><td>one function or word, explained, with an example</td></tr>
+<tr><td><code>:help text</code></td><td>all the functions for text (or <code>lists</code>, <code>memory</code>, <code>files</code>, ...)</td></tr>
+<tr><td><code>:builtins</code></td><td>every keyword, function and variable of edit</td></tr>
+<tr><td><code>:history functions</code></td><td>the functions you made; <code>:history variables</code> your variables</td></tr>
+<tr><td><code>:source f</code></td><td>the source of your function <code>f</code></td></tr>
+<tr><td><code>:asm f</code></td><td>its machine code</td></tr>
+<tr><td><code>:load FILE</code></td><td>runs a file</td></tr>
+<tr><td><code>:clear</code></td><td>empties the window</td></tr>
+<tr><td><code>:quit</code></td><td>leaves (<code>quit()</code> and Ctrl+D too)</td></tr>
+</tbody></table></div>
+
+<p class="like"><strong>Python</strong>Like <code>help(len)</code> in Python and <code>h Enum.map</code> in iex, <code>:help list_map</code> explains one function without leaving the prompt.</p>
+
+<p>These keys help the most:</p>
+
+<ul>
+  <li>Tab finishes a name, or shows which ones there are.</li>
+  <li>Up and Down bring back what you typed before. Type a few letters first, and you get only the lines that start with them.</li>
+  <li>Ctrl+R searches in everything you typed before.</li>
+  <li>Ctrl+C stops a program that's running, or drops what you're typing.</li>
+</ul>
+
+<h2 id="your-first-file"><span class="number">2.5</span> Your first file</h2>
+
+<p>Put this in a file named <code>hello.edit</code>:</p>
+
+<p class="file">hello.edit</p>
+<pre><code class="edit"># My first program
+print_string("Hello, world!")</code></pre>
+
+<p>Then run it in your shell:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang hello.edit</code>
+<samp>Hello, world!</samp></pre>
+
+<p>A comment starts with <code>#</code> and goes to the end of the line, as in Python, Elixir and the shell. A new line ends a statement. There are no semicolons to forget, though you can put one between two statements on the same line.</p>
+
+<h2 id="arguments"><span class="number">2.6</span> Arguments</h2>
+
+<p>Words after the file name go to your program:</p>
+
+<p class="file">greet.edit</p>
+<pre><code class="edit">if argument_count() == 0 do
+  print_string("usage: edit_lang greet.edit NAME...")
+  exit(2)
+end
+
+for i in range(argument_count()) do
+  print_string("Hello, #{argument(i)}!")
+end</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang greet.edit Ada Mel</code>
+<samp>Hello, Ada!
+Hello, Mel!</samp>
+<b>$ </b><code class="sh">edit_lang greet.edit</code>
+<samp>usage: edit_lang greet.edit NAME...</samp>
+<b>$ </b><code class="sh">echo "exit code: $?"</code>
+<samp>exit code: 2</samp></pre>
+
+<p><code>argument(0)</code> is the first word after the file name.</p>
+
+<p class="like"><strong>Python, C, Elixir</strong>Python and C count the program itself as number 0: <code>sys.argv[0]</code> and <code>argv[0]</code>. In edit, number 0 is the first real argument, as in Elixir's <code>System.argv()</code>.</p>
+
+<p>An argument is always a text. <code>string_to_integer(argument(0))</code> makes a number of it.</p>
+
+<p>To run a file as a command of its own, make <code>#!/usr/bin/env edit_lang</code> its first line, and make it executable with <code>chmod +x</code>.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="appetite.html"><span>Previous</span> Whetting your appetite</a>
+      <a rel="next" href="introduction.html"><span>Next</span> An informal introduction to edit</a>
+    </nav>
+  </main>
+</body>
+</html>

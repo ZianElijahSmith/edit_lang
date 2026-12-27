@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Decimals: what to expect - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html" aria-current="page">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">15.</span> Decimals: what to expect</h1>
+
+<h2 id="almost-but-not-quite"><span class="number">15.1</span> Almost, but not quite</h2>
+
+<pre class="session"><b>In [1]: </b><code>0.1 +. 0.2</code>
+<samp>Out[1]: 0.30000000000000004</samp>
+<b>In [2]: </b><code>0.1 +. 0.2 ==. 0.3</code>
+<samp>Out[2]: 0</samp></pre>
+
+<p>This isn't a bug in edit. A decimal is stored in 64 bits, as a sum of halves, quarters, eighths and so on. 0.1 isn't such a sum, just as 1/3 can't be written with a few digits in base 10. So the closest one is used.</p>
+
+<p class="like"><strong>Python, Elixir, C</strong>Exactly the same in Python, Elixir, C, and nearly every other language: they all use the 64-bit numbers of the IEEE 754 standard. <code>0.1 + 0.2</code> in Python gives the same digits.</p>
+
+<p>You can see the bits, because a decimal in edit is just a word:</p>
+
+<pre><code class="edit">print_hex(1.0)
+print_hex(0.5)
+print_hex(0.1)</code></pre>
+<pre class="output"><samp>0x3ff0000000000000
+0x3fe0000000000000
+0x3fb999999999999a</samp></pre>
+
+<p>The endless <code>999...</code> in the last one is the decimal version of 0.333..., cut off and rounded.</p>
+
+<h2 id="living-with-it"><span class="number">15.2</span> Living with it</h2>
+
+<ul>
+  <li>To compare, ask whether two decimals are close:</li>
+</ul>
+
+<pre><code class="edit">def nearly(a, b) do: float_absolute(a -. b) &lt;. 0.000001
+print(nearly(0.1 +. 0.2, 0.3))</code></pre>
+<pre class="output"><samp>1</samp></pre>
+
+<ul>
+  <li>To show one, choose how many digits:</li>
+</ul>
+
+<pre><code class="edit">print_string(float_to_string(0.1 +. 0.2, 2))
+print_float(float_round(2.675, 1))</code></pre>
+<pre class="output"><samp>0.30
+2.7</samp></pre>
+
+<ul>
+  <li>For money, count whole cents, and put the point in when you print:</li>
+</ul>
+
+<pre><code class="edit">def dollars(cents) do: "$#{cents / 100}.#{string_pad_left("#{cents % 100}", 2, "0")}"
+print_string(dollars(1999 * 3))
+print_string(dollars(1005))</code></pre>
+<pre class="output"><samp>$59.97
+$10.05</samp></pre>
+
+<h2 id="mixing-with-whole-numbers"><span class="number">15.3</span> Mixing with whole numbers</h2>
+
+<p>A whole number and a decimal don't go together. Change one of them first:</p>
+
+<pre><code class="edit">count = 3
+print_float(2.5 *. integer_to_float(count))
+print(float_to_integer(7.9))
+print_float(string_to_float("2.5 kg"))</code></pre>
+<pre class="output"><samp>7.5
+7
+2.5</samp></pre>
+
+<p>Edit catches the mix-ups that it can see, such as <code>1.5 + 2</code>. It can't see through a variable:</p>
+
+<pre><code class="edit">x = 1.5
+print(x + 1)
+print_float(x +. 1.0)</code></pre>
+<pre class="output"><samp>4609434218613702657
+2.5</samp></pre>
+
+<p>The first answer is the bits of 1.5, read as a whole number, plus 1. When a strange number of 19 digits shows up, look for a missing point.</p>
+
+<p class="like"><strong>C, Python, Elixir, OCaml</strong>C knows the type of a variable, so it changes a whole number into a decimal when you mix them. Python and Elixir do so while the program runs. OCaml is as strict as edit, but it can see through the variables.</p>
+
+<h2 id="infinity-and-nan"><span class="number">15.4</span> Infinity and nan</h2>
+
+<pre><code class="edit">print_float(1.0 /. 0.0)
+nan = 0.0 /. 0.0
+print_float(nan)
+print(nan ==. nan)</code></pre>
+<pre class="output"><samp>infinity
+nan
+0</samp></pre>
+
+<p><code>nan</code> is "not a number". It isn't even the same as itself, and that's how you find one: <code>x !=. x</code> is true only for nan.</p>
+
+<p class="like"><strong>C, Python, Elixir</strong>C does this too. Python stops with a <code>ZeroDivisionError</code> when you divide by 0.0, and Elixir with an <code>ArithmeticError</code>.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="other_code.html"><span>Previous</span> Programs, other machines, and the sandbox</a>
+      <a rel="next" href="comparison.html"><span>Next</span> Edit next to Python, Elixir and C</a>
+    </nav>
+  </main>
+</body>
+</html>

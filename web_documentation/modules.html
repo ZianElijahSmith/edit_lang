@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Modules and more than one file - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html" aria-current="page">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">7.</span> Modules and more than one file</h1>
+
+<h2 id="grouping-functions"><span class="number">7.1</span> Grouping functions</h2>
+
+<p>A module is a group of functions with a name in front:</p>
+
+<pre><code class="edit">defmodule Money do
+  @tax = 20
+  def tax(x) do: x * @tax / 100
+  def total(x) do: x + tax(x)
+end
+
+print(Money.total(50))
+print(@Money.tax)</code></pre>
+<pre class="output"><samp>60
+20</samp></pre>
+
+<ul>
+  <li>Inside the module, its functions and attributes have their short names.</li>
+  <li>Outside, the module's name goes in front: <code>Money.total</code>.</li>
+  <li>So two modules can both have a <code>total</code>. The name starts with a capital letter.</li>
+</ul>
+
+<p class="like"><strong>Elixir, Python</strong><code>defmodule</code> and the dot are Elixir's. In Python, every file is a module. In edit, a file can have several modules, or none.</p>
+
+<p>A module can stand inside another one:</p>
+
+<pre><code class="edit">defmodule Shop do
+  defmodule Money do
+    def total(x) do: x * 120 / 100
+  end
+  def bill(x) do: print_string("That's #{Money.total(x)} dollars, please.")
+end
+
+Shop.bill(50)
+print(Shop.Money.total(100))</code></pre>
+<pre class="output"><samp>That's 60 dollars, please.
+120</samp></pre>
+
+<h2 id="using-another-file"><span class="number">7.2</span> Using another file</h2>
+
+<p><code>load_file</code> runs another file, and then you can use its functions. This is <code>shapes.edit</code>:</p>
+
+<p class="file">shapes.edit</p>
+<pre><code class="edit">defmodule Shapes do
+  def square(side) do: side * side
+  def rectangle(width, height) do: width * height
+end</code></pre>
+
+<p>And this is <code>garden.edit</code>, in the same folder:</p>
+
+<p class="file">garden.edit</p>
+<pre><code class="edit">load_file("shapes.edit")
+
+print(Shapes.square(4))
+print(Shapes.rectangle(3, 5))</code></pre>
+<pre class="output"><samp>16
+15</samp></pre>
+
+<p>A relative path starts from the folder of the file that's running, so <code>garden.edit</code> works from every folder.</p>
+
+<p class="like"><strong>Ruby, Python</strong>Like <code>load</code> in Ruby. Python's <code>import shapes</code> runs a file only once. <code>load_file</code> runs it every time: its functions are replaced, and the old versions are kept.</p>
+
+<p>Files share functions and <code>@attributes</code>. They don't share variables. <code>load_file</code> gives the last value of the file, so a settings file can end with a map:</p>
+
+<p class="file">settings.edit</p>
+<pre><code class="edit">%{:color =&gt; "green", :size =&gt; 12}</code></pre>
+
+<p class="file">app.edit</p>
+<pre><code class="edit">settings = load_file("settings.edit")
+print_string(map_get(settings, :color))</code></pre>
+<pre class="output"><samp>green</samp></pre>
+
+<h2 id="names-that-edit-fills-in"><span class="number">7.3</span> Names that edit fills in</h2>
+
+<p>Like Python, edit has predefined variables with two underscores on both sides, like <code>__file__</code>. Edit gives them their value, and you can use them everywhere:</p>
+
+<p class="file">names.edit</p>
+<pre><code class="edit">print_string(__file__)
+print(__line__)
+print_string(__version__)
+print_string(__machine__)
+print_string(__pwd__)
+
+def where_am_i() do: print_string(__function__)
+where_am_i()</code></pre>
+<pre class="output"><samp>/home/ada/edit/names.edit
+2
+0.9.0
+x86-64
+/home/ada/edit
+where_am_i</samp></pre>
+
+<div class="wide"><table>
+<thead><tr><th>edit</th><th>What it is</th><th>Something like it</th></tr></thead>
+<tbody>
+<tr><td><code>__file__</code></td><td>the path of the file the code is in</td><td>Python <code>__file__</code>, Elixir <code>__ENV__.file</code></td></tr>
+<tr><td><code>__line__</code></td><td>the number of the line</td><td>C <code>__LINE__</code>, Elixir <code>__ENV__.line</code></td></tr>
+<tr><td><code>__function__</code></td><td>the name of the function</td><td>C <code>__func__</code></td></tr>
+<tr><td><code>__version__</code></td><td>the version of edit_lang</td><td>Python <code>sys.version</code>, Elixir <code>System.version()</code></td></tr>
+<tr><td><code>__machine__</code></td><td>the machine code edit makes: <code>x86-64</code> or <code>ARM64</code></td><td>Python <code>platform.machine()</code></td></tr>
+<tr><td><code>__pwd__</code></td><td>the folder you're in</td><td>Python <code>os.getcwd()</code>, Elixir <code>File.cwd!()</code></td></tr>
+<tr><td><code>__loaded__</code></td><td>true in a program run with <code>edit_lang FILE</code></td><td>Python <code>__name__ == "__main__"</code></td></tr>
+<tr><td><code>__builtins__</code></td><td>a text with every builtin name</td><td>Python <code>__builtins__</code></td></tr>
+<tr><td><code>__debug__</code></td><td>the last error, as text</td><td>nothing: Python's <code>__debug__</code> is True or False</td></tr>
+</tbody></table></div>
+
+<p>There are 25 more for places where Linux tells about the hardware, such as <code>__cpu__</code>, <code>__usb__</code> and <code>__serial_usb__</code>. <code>:locations</code> at the prompt shows them all, and which ones you can read.</p>
+
+<h2 id="a-program-that-s-also-a-library"><span class="number">7.4</span> A program that's also a library</h2>
+
+<p>A file that has only functions runs <code>main()</code>, if there is one:</p>
+
+<p class="file">clock.edit</p>
+<pre><code class="edit">def seconds(hours, minutes) do: (hours * 60 + minutes) * 60
+
+def main() do
+  print(seconds(1, 30))
+end</code></pre>
+<pre class="output"><samp>5400</samp></pre>
+
+<p>If the file has other top-level code, call it yourself, and only when the file runs as a program:</p>
+
+<pre><code class="edit">def main() do: print_string("running as a program")
+
+if __loaded__ do: main()</code></pre>
+<pre class="output"><samp>running as a program</samp></pre>
+
+<p>At the prompt, <code>edit_lang -i FILE</code> and <code>:load FILE</code> then give you the functions without running <code>main()</code>.</p>
+
+<p class="like"><strong>Python</strong>The same idea as Python's <code>if __name__ == "__main__":</code>. One thing differs: <code>__loaded__</code> is also true in the files that a program loads.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="data_structures.html"><span>Previous</span> Lists, maps and binaries</a>
+      <a rel="next" href="input_output.html"><span>Next</span> Input, output and files</a>
+    </nav>
+  </main>
+</body>
+</html>

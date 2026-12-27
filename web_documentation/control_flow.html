@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Choosing and looping - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html" aria-current="page">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">4.</span> Choosing and looping</h1>
+
+<p>Every block in this chapter works the same way: it starts with <code>do</code> and stops with <code>end</code>.</p>
+
+<h2 id="if-and-unless"><span class="number">4.1</span> if and unless</h2>
+
+<pre><code class="edit">x = 42
+
+if x &lt; 0 do
+  print_string("below zero")
+else
+  if x == 0 do
+    print_string("zero")
+  else
+    print_string("above zero")
+  end
+end
+
+unless x == 0 do
+  print_string("not zero")
+end</code></pre>
+<pre class="output"><samp>above zero
+not zero</samp></pre>
+
+<p><code>unless</code> is "if not". When a block is one expression, <code>do:</code> makes it short, and then it has no <code>end</code>:</p>
+
+<pre><code class="edit">x = 42
+if x &gt; 10 do: print_string("more than ten")
+size = if x &gt; 100 do: "big" else: "small"
+print_string(size)</code></pre>
+<pre class="output"><samp>more than ten
+small</samp></pre>
+
+<p class="like"><strong>Elixir, Python, C</strong>Like Elixir, <code>if</code> gives a value, so you can put it behind an <code>=</code>. Python writes that as <code>size = "big" if x &gt; 100 else "small"</code>, and C as <code>x &gt; 100 ? "big" : "small"</code>.</p>
+
+<p class="like"><strong>Elixir</strong>Elixir wants a comma: <code>if x &gt; 10, do: ...</code>. Edit doesn't, and there's no <code>elif</code>. Use <code>cond</code>.</p>
+
+<h2 id="cond"><span class="number">4.2</span> cond</h2>
+
+<p><code>cond</code> tries its conditions from top to bottom, and takes the first one that's true:</p>
+
+<pre><code class="edit">def grade(points) do
+  cond do
+    points &gt;= 90 -&gt; "A"
+    points &gt;= 80 -&gt; "B"
+    points &gt;= 70 -&gt; "C"
+    true -&gt; "try again"
+  end
+end
+
+print_string(grade(85))
+print_string(grade(12))</code></pre>
+<pre class="output"><samp>B
+try again</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong>Like Elixir's <code>cond</code>, down to the <code>true -&gt;</code> at the end. In Python this is <code>if</code>, <code>elif</code>, <code>elif</code>, <code>else</code>. If nothing fits, Elixir raises an error, and edit gives 0.</p>
+
+<h2 id="case"><span class="number">4.3</span> case</h2>
+
+<p><code>case</code> compares one value with patterns:</p>
+
+<pre><code class="edit">def status(code) do
+  case code do
+    200 -&gt; "fine"
+    404 -&gt; "not found"
+    n when n &gt;= 500 -&gt; "the server has a problem"
+    _ -&gt; "something else"
+  end
+end
+
+print_string(status(404))
+print_string(status(503))
+print_string(status(302))</code></pre>
+<pre class="output"><samp>not found
+the server has a problem
+something else</samp></pre>
+
+<ul>
+  <li><code>_</code> fits everything.</li>
+  <li>A name fits everything too, and you can use it after that.</li>
+  <li><code>when</code> adds a condition.</li>
+</ul>
+
+<p class="note careful"><strong>Careful</strong> Inside a function, a name that already has a value fits only that value. Use a new name to catch anything. In Elixir it's the other way round: a name is set again, and <code>^name</code> asks for the value it has.</p>
+
+<p class="like"><strong>Elixir, Python, C</strong>Like <code>case</code> in Elixir and <code>match</code> in Python. Nothing "falls through" to the next one as it does in C's <code>switch</code>.</p>
+
+<p>Patterns can look inside a value. A list fits when its parts fit:</p>
+
+<pre><code class="edit">def area(shape) do
+  case shape do
+    [:square, side] -&gt; side * side
+    [:rectangle, width, height] -&gt; width * height
+    _ -&gt; 0
+  end
+end
+
+print(area([:square, 5]))
+print(area([:rectangle, 3, 4]))</code></pre>
+<pre class="output"><samp>25
+12</samp></pre>
+
+<p><code>:square</code> is an atom: a name that stands only for itself.</p>
+
+<p class="like"><strong>Elixir, Erlang, Ruby, Python</strong>Atoms come from Elixir, which got them from Erlang. Ruby calls them symbols, and in Python you'd use an <code>Enum</code> or a short text.</p>
+
+<h2 id="while"><span class="number">4.4</span> while</h2>
+
+<pre><code class="edit">n = 3
+while n &gt; 0 do
+  print(n)
+  n -= 1
+end
+print_string("lift off")</code></pre>
+<pre class="output"><samp>3
+2
+1
+lift off</samp></pre>
+
+<p class="like"><strong>Python, C, Elixir</strong>Python and C have <code>while</code>. Elixir doesn't: there, a function calls itself. That works in edit too, as <a href="functions.html#functions-that-call-themselves">the next chapter</a> shows.</p>
+
+<h2 id="for"><span class="number">4.5</span> for</h2>
+
+<p><code>for</code> goes through the items of a list:</p>
+
+<pre><code class="edit">for word in ["cat", "window", "defenestrate"] do
+  print_string("#{word} has #{string_length(word)} letters")
+end</code></pre>
+<pre class="output"><samp>cat has 3 letters
+window has 6 letters
+defenestrate has 12 letters</samp></pre>
+
+<p>With two names you get the position too:</p>
+
+<pre><code class="edit">for i, word in ["mary", "had", "a", "lamb"] do
+  print_string("#{i}: #{word}")
+end</code></pre>
+<pre class="output"><samp>0: mary
+1: had
+2: a
+3: lamb</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>Like Python's <code>for</code>, with <code>enumerate</code> built in. Elixir's <code>for</code> looks the same but makes a new list; in edit, <code>list_map</code> does that.</p>
+
+<p>The <code>for</code> also goes through what's added to its list while it runs. To change a list while you go through it, go through a copy: <code>for x in list_concat(list, []) do</code>.</p>
+
+<h2 id="range"><span class="number">4.6</span> range</h2>
+
+<p><code>range</code> counts:</p>
+
+<pre><code class="edit">for i in range(4) do: write_string("#{i} ")
+print_string("")
+
+for i in range(5, 10) do: write_string("#{i} ")
+print_string("")
+
+for i in range(10, 0, -3) do: write_string("#{i} ")
+print_string("")</code></pre>
+<pre class="output"><samp>0 1 2 3 
+5 6 7 8 9 
+10 7 4 1 </samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>Like Python's <code>range</code>, in every way: it starts at 0, it stops before the end, and the third number is the step. Elixir's <code>1..5</code> does include the 5.</p>
+
+<p>In a <code>for</code>, <code>range</code> only counts and takes no memory. Anywhere else, it makes a list:</p>
+
+<pre class="session"><b>In [1]: </b><code>range(5)</code>
+<samp>Out[1]: 93985651647488  [0, 1, 2, 3, 4]</samp>
+<b>In [2]: </b><code>total = 0</code>
+<samp>Out[2]: 0</samp>
+<b>In [3]: </b><code>for i in range(1, 101) do: total += i</code>
+<b>In [4]: </b><code>total</code>
+<samp>Out[4]: 5050</samp></pre>
+
+<h2 id="break-and-continue"><span class="number">4.7</span> break and continue</h2>
+
+<p><code>break</code> leaves the loop. <code>continue</code> goes on with the next round:</p>
+
+<pre><code class="edit">for n in range(2, 10) do
+  prime = true
+  for x in range(2, n) do
+    if n % x == 0 do
+      prime = false
+      break
+    end
+  end
+  if not prime do: continue
+  print_string("#{n} is a prime number")
+end</code></pre>
+<pre class="output"><samp>2 is a prime number
+3 is a prime number
+5 is a prime number
+7 is a prime number</samp></pre>
+
+<p class="like"><strong>Python, C, Elixir</strong>Like Python and C. Elixir has neither. Python's <code>else</code> behind a loop isn't in edit; a variable like <code>prime</code> does the job.</p>
+
+<h2 id="and-or-not"><span class="number">4.8</span> and, or, not</h2>
+
+<pre class="session"><b>In [1]: </b><code>3 &gt; 2 and 2 &gt; 1</code>
+<samp>Out[1]: 1</samp>
+<b>In [2]: </b><code>not true</code>
+<samp>Out[2]: 0</samp>
+<b>In [3]: </b><code>0 or 8</code>
+<samp>Out[3]: 8</samp>
+<b>In [4]: </b><code>5 and 8</code>
+<samp>Out[4]: 8</samp></pre>
+
+<p><code>and</code> and <code>or</code> stop as soon as the answer is known, and give the value that decided it. So <code>name or "nobody"</code> is a name, or a replacement when it's 0.</p>
+
+<p class="like"><strong>Python, Elixir, C</strong>Like <code>and</code> and <code>or</code> in Python. <code>&amp;&amp;</code> and <code>||</code> work too, for fingers that know Elixir's or C's.</p>
+
+<p class="note careful"><strong>Careful</strong> <code>&amp;</code> and <code>|</code> without a twin work on bits, and they're looser than <code>==</code>, as in C. Write <code>(x &amp; 3) == 2</code> with parentheses.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="introduction.html"><span>Previous</span> An informal introduction to edit</a>
+      <a rel="next" href="functions.html"><span>Next</span> Functions</a>
+    </nav>
+  </main>
+</body>
+</html>

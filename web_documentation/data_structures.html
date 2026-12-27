@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Lists, maps and binaries - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html" aria-current="page">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">6.</span> Lists, maps and binaries</h1>
+
+<h2 id="more-about-lists"><span class="number">6.1</span> More about lists</h2>
+
+<p>These are the functions you'll use most. <code>:help lists</code> shows all of them.</p>
+
+<div class="wide"><table>
+<thead><tr><th>edit</th><th>Python</th><th>What it does</th></tr></thead>
+<tbody>
+<tr><td><code>list_get(x, 0)</code></td><td><code>x[0]</code></td><td>item 0</td></tr>
+<tr><td><code>list_set(x, 0, 5)</code></td><td><code>x[0] = 5</code></td><td>replaces item 0</td></tr>
+<tr><td><code>list_add(x, 5)</code></td><td><code>x.append(5)</code></td><td>adds to the end</td></tr>
+<tr><td><code>list_insert(x, 0, 5)</code></td><td><code>x.insert(0, 5)</code></td><td>puts it at place 0</td></tr>
+<tr><td><code>list_remove(x, 0)</code></td><td><code>x.pop(0)</code></td><td>takes item 0 out, and gives it</td></tr>
+<tr><td><code>list_length(x)</code></td><td><code>len(x)</code></td><td>how many items</td></tr>
+<tr><td><code>list_find(x, 5)</code></td><td><code>x.index(5)</code></td><td>where the 5 is, or -1</td></tr>
+<tr><td><code>list_slice(x, 1, 2)</code></td><td><code>x[1:3]</code></td><td>a new list of 2 items from place 1</td></tr>
+<tr><td><code>list_concat(x, y)</code></td><td><code>x + y</code></td><td>a new list of both</td></tr>
+<tr><td><code>list_sort(x)</code></td><td><code>x.sort()</code></td><td>sorts the list itself</td></tr>
+<tr><td><code>list_reverse(x)</code></td><td><code>x.reverse()</code></td><td>turns the list itself around</td></tr>
+<tr><td><code>list_join(x, ", ")</code></td><td><code>", ".join(x)</code></td><td>one text</td></tr>
+<tr><td><code>list_equal(x, y)</code></td><td><code>x == y</code></td><td>1 if the items are the same</td></tr>
+</tbody></table></div>
+
+<pre><code class="edit">fruits = ["orange", "apple", "pear", "banana"]
+list_add(fruits, "grape")
+print(list_find(fruits, "pear"))
+print(list_find(fruits, "kiwi"))
+print_value(list_sort(fruits))
+print_string(list_remove(fruits, 0))
+print_string(list_join(fruits, ", "))</code></pre>
+<pre class="output"><samp>2
+-1
+["apple", "banana", "grape", "orange", "pear"]
+apple
+banana, grape, orange, pear</samp></pre>
+
+<p>A list as a stack, last in, first out:</p>
+
+<pre><code class="edit">stack = [3, 4, 5]
+list_add(stack, 6)
+list_add(stack, 7)
+print(list_remove(stack, list_length(stack) - 1))
+print(list_remove(stack, list_length(stack) - 1))
+print_value(stack)</code></pre>
+<pre class="output"><samp>7
+6
+[3, 4, 5]</samp></pre>
+
+<p class="like"><strong>Python</strong>Python counts from the end with <code>stack[-1]</code>. Edit doesn't: a place below 0 is an error.</p>
+
+<p>A list is an address, so two names can lead to the same list:</p>
+
+<pre><code class="edit">a = [1, 2, 3]
+b = a
+list_add(b, 4)
+print_value(a)
+
+c = list_concat(a, [])     # a copy
+list_add(c, 5)
+print_value(a)</code></pre>
+<pre class="output"><samp>[1, 2, 3, 4]
+[1, 2, 3, 4]</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>Exactly what happens in Python, where <code>c = a[:]</code> makes the copy. In Elixir no list ever changes, so the question doesn't come up.</p>
+
+<h2 id="map-filter-and-reduce"><span class="number">6.2</span> map, filter and reduce</h2>
+
+<pre><code class="edit">numbers = [1, 2, 3, 4, 5, 6]
+
+print_value(list_map(numbers, func n -&gt; n * n end))
+print_value(list_filter(numbers, func n -&gt; n % 2 == 0 end))
+print(list_reduce(numbers, 0, func sum, n -&gt; sum + n end))</code></pre>
+<pre class="output"><samp>[1, 4, 9, 16, 25, 36]
+[2, 4, 6]
+21</samp></pre>
+
+<ul>
+  <li><code>list_map</code> makes a new list with the function's answer for each item.</li>
+  <li><code>list_filter</code> makes a new list of the items for which the function gives true.</li>
+  <li><code>list_reduce</code> starts with 0, and calls the function once for each item with the sum so far. A <code>for</code> loop does the same, and is often easier to read.</li>
+</ul>
+
+<p class="like"><strong>Elixir, Python</strong><code>Enum.map</code>, <code>Enum.filter</code> and <code>Enum.reduce</code> in Elixir. Where Python has <code>[n * n for n in numbers if n % 2 == 0]</code>, edit uses a filter and then a map.</p>
+
+<p><code>list_sort</code> takes a function too. It gets two items, and says whether the first one goes first:</p>
+
+<pre><code class="edit">words = ["window", "cat", "defenestrate"]
+list_sort(words, func a, b -&gt; string_length(a) &lt; string_length(b) end)
+print_value(words)</code></pre>
+<pre class="output"><samp>["cat", "window", "defenestrate"]</samp></pre>
+
+<h2 id="taking-a-list-apart"><span class="number">6.3</span> Taking a list apart</h2>
+
+<p>A list on the left of <code>=</code> gives names to the parts:</p>
+
+<pre><code class="edit">[x, y] = [3, 4]
+print_string("x is #{x}, y is #{y}")
+
+[first | rest] = [1, 2, 3, 4]
+print(first)
+print_value(rest)
+
+[_, [inner, _]] = [1, [2, 3]]
+print(inner)</code></pre>
+<pre class="output"><samp>x is 3, y is 4
+1
+[2, 3, 4]
+2</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong><code>[first | rest]</code> comes from Elixir. In Python it's <code>first, *rest = [1, 2, 3, 4]</code>.</p>
+
+<p class="note"><strong>Note</strong> In Elixir, <code>rest</code> costs nothing. In edit it's a new list with a copy of the items. To walk through a long list, <code>for</code> is the better way.</p>
+
+<p>If the list doesn't fit, it's an error:</p>
+
+<pre><code class="edit">[x, y] = [1, 2, 3]</code></pre>
+<pre class="output"><samp>edit: example.edit: [x, y] = x doesn't fit: the list has 3 items, and the pattern takes 2, called from top level, line 1</samp></pre>
+
+<h2 id="maps"><span class="number">6.4</span> Maps</h2>
+
+<p>A map finds a value by its key:</p>
+
+<pre><code class="edit">ages = %{"Ada" =&gt; 36, "Mel" =&gt; 40}
+
+print(map_get(ages, "Ada"))
+map_set(ages, "Grace", 85)
+map_remove(ages, "Mel")
+print_value(ages)
+
+print(map_has(ages, "Grace"))
+print(map_has(ages, "Mel"))
+
+for name, age in ages do
+  print_string("#{name} is #{age}")
+end</code></pre>
+<pre class="output"><samp>36
+%{"Ada" =&gt; 36, "Grace" =&gt; 85}
+1
+0
+Ada is 36
+Grace is 85</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong>Written like a map in Elixir, <code>%{"Ada" =&gt; 36}</code>, and used like a <code>dict</code> in Python: it changes in place, and it keeps the order in which the keys came in.</p>
+
+<p><code>map_get</code> gives 0 for a key that isn't there. If 0 can also be a real value, ask with <code>map_has</code> first.</p>
+
+<p>Counting is the classic use:</p>
+
+<pre><code class="edit">text = "the cat and the dog and the bird"
+counts = %{}
+for word in string_split(text, " ") do
+  map_set(counts, word, map_get(counts, word) + 1)
+end
+print_value(counts)</code></pre>
+<pre class="output"><samp>%{"the" =&gt; 3, "cat" =&gt; 1, "and" =&gt; 2, "dog" =&gt; 1, "bird" =&gt; 1}</samp></pre>
+
+<p>Atoms make good keys, and maps can hold maps:</p>
+
+<pre><code class="edit">person = %{:name =&gt; "Ada", :address =&gt; %{:city =&gt; "London", :country =&gt; "England"}}
+print_string(map_get(person, :name))
+print_string(map_get(map_get(person, :address), :city))</code></pre>
+<pre class="output"><samp>Ada
+London</samp></pre>
+
+<p class="like"><strong>Python</strong>Python would use a class or a dataclass here. Edit has no classes and no objects. A map, a list, or your own bytes in memory do the job.</p>
+
+<h2 id="binaries"><span class="number">6.5</span> Binaries</h2>
+
+<p>A binary is a row of bytes, written between <code>&lt;&lt;</code> and <code>&gt;&gt;</code>:</p>
+
+<pre><code class="edit">data = &lt;&lt;1, 0, 255, "Hi"&gt;&gt;
+print(string_length(data))
+print(string_byte(data, 2))
+print_value(data)</code></pre>
+<pre class="output"><samp>5
+255
+&lt;&lt;1, 0, 255, 72, 105&gt;&gt;</samp></pre>
+
+<p class="like"><strong>Elixir, Python, C</strong>Elixir's binaries, with the same signs. Python has <code>bytes</code>, and C an array of <code>uint8_t</code>.</p>
+
+<p>You say how many bits a number gets. The highest byte goes first, unless you say <code>little</code>:</p>
+
+<pre><code class="edit">print_value(&lt;&lt;258::16&gt;&gt;)
+print_value(&lt;&lt;258::16-little&gt;&gt;)
+print_value(&lt;&lt;1::1, 0::3, 5::4&gt;&gt;)</code></pre>
+<pre class="output"><samp>&lt;&lt;1, 2&gt;&gt;
+&lt;&lt;2, 1&gt;&gt;
+&lt;&lt;133&gt;&gt;</samp></pre>
+
+<p>The best part is taking one apart. This is a made-up network packet: a 16-bit magic number, a version, a length, a name of that length, and then the rest:</p>
+
+<pre><code class="edit">packet = &lt;&lt;0xcafe::16, 2, 5, "hello", 9, 9&gt;&gt;
+
+&lt;&lt;magic::16, version, size, name::binary-size(size), rest::binary&gt;&gt; = packet
+
+print_hex(magic)
+print(version)
+print_string(name)
+print(string_length(rest))</code></pre>
+<pre class="output"><samp>0xcafe
+2
+hello
+2</samp></pre>
+
+<p class="like"><strong>Elixir, Python, C</strong>Elixir can do this too, and it's one of the best things about it. In Python you'd reach for <code>struct.unpack</code>, and in C for a struct and <code>ntohs</code>.</p>
+
+<p>It works in <code>case</code> as well. This tells what kind of file some bytes come from:</p>
+
+<pre><code class="edit">def kind(bytes) do
+  case bytes do
+    &lt;&lt;0x7f, "ELF", _::binary&gt;&gt; -&gt; "a Linux program"
+    &lt;&lt;0x89, "PNG", _::binary&gt;&gt; -&gt; "a PNG picture"
+    &lt;&lt;"%PDF", _::binary&gt;&gt; -&gt; "a PDF"
+    _ -&gt; "no idea"
+  end
+end
+
+print_string(kind(&lt;&lt;0x89, "PNG", 13, 10&gt;&gt;))
+print_string(kind(read_file("/proc/self/exe")))
+print_string(kind("hello"))</code></pre>
+<pre class="output"><samp>a PNG picture
+a Linux program
+no idea</samp></pre>
+
+<p><code>LANGUAGE.txt</code>, section 2, lists everything that can stand between <code>&lt;&lt;</code> and <code>&gt;&gt;</code>.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="functions.html"><span>Previous</span> Functions</a>
+      <a rel="next" href="modules.html"><span>Next</span> Modules and more than one file</a>
+    </nav>
+  </main>
+</body>
+</html>

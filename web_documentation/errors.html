@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Errors - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html" aria-current="page">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">9.</span> Errors</h1>
+
+<h2 id="two-kinds-of-errors"><span class="number">9.1</span> Two kinds of errors</h2>
+
+<p>Edit finds some mistakes before the program starts. Those have a line number, and often a hint:</p>
+
+<pre><code class="edit">print_string('hello')</code></pre>
+<pre class="output"><samp>edit: example.edit: line 1:14: unexpected character ''' (a text goes in double quotes)</samp></pre>
+
+<pre><code class="edit">name = "Ada"
+print(name + 1.5)</code></pre>
+<pre class="output"><samp>edit: example.edit: line 2:12: + is for whole numbers, and one side is a decimal: use +.</samp></pre>
+
+<p>The others happen while the program runs:</p>
+
+<pre><code class="edit">def divide(a, b) do: a / b
+
+print(divide(10, 5))
+print(divide(10, 0))</code></pre>
+<pre class="output"><samp>2
+edit: example.edit: arithmetic fault (division by zero, or the smallest integer divided by -1) in divide/2, line 1</samp></pre>
+
+<pre><code class="edit">def area(width, height) do: width * height
+
+print(area(3))</code></pre>
+<pre class="output"><samp>edit: example.edit: undefined function area/1, called from top level, line 3 (defined: area/2)</samp></pre>
+
+<p>An error ends the program with exit code 1. At the prompt it only stops what you just typed.</p>
+
+<p class="note"><strong>Note</strong> Edit has no types to check, so <code>name + 1</code> with a text in <code>name</code> is no error: it's the address plus 1. C lets you do that too. Python and Elixir would stop you.</p>
+
+<h2 id="catching-an-error"><span class="number">9.2</span> Catching an error</h2>
+
+<pre><code class="edit">def half(n) do
+  if n % 2 == 1 do: raise("#{n} is odd")
+  n / 2
+end
+
+try do
+  print(half(8))
+  print(half(7))
+  print_string("never printed")
+rescue problem
+  print_string("sorry: #{problem}")
+end
+
+print_string("and on we go")</code></pre>
+<pre class="output"><samp>4
+sorry: 7 is odd
+and on we go</samp></pre>
+
+<ul>
+  <li><code>raise</code> stops with your own error.</li>
+  <li>When an error happens in the <code>try</code>, the rest of it is skipped, and the part after <code>rescue</code> runs.</li>
+  <li>The name after <code>rescue</code> holds the message, as a text. You can leave it out.</li>
+</ul>
+
+<p class="like"><strong>Elixir, Python</strong>Elixir's words, <code>raise</code> and <code>rescue</code>. Python says <code>raise</code> and <code>except</code>. There are no kinds of errors to choose from as in <code>except ValueError</code>: an error in edit is a text.</p>
+
+<p><code>try</code> gives a value, and it has a short form. That's handy for "this, or else that":</p>
+
+<pre><code class="edit">def number_of_lines(path) do
+  try do: list_length(string_split(read_file(path), "\n")) rescue: 0
+end
+
+print(number_of_lines("/no/such/file"))</code></pre>
+<pre class="output"><samp>0</samp></pre>
+
+<p>It even catches errors that would end a C program for good, like using a wrong address:</p>
+
+<pre><code class="edit">print(try do: load_word(8) rescue: -1)</code></pre>
+<pre class="output"><samp>-1</samp></pre>
+
+<p class="note careful"><strong>Careful</strong> If a program wrote over memory that wasn't its own, <code>rescue</code> can't undo that.</p>
+
+<p>There's no <code>finally</code> as in Python or <code>after</code> as in Elixir. Put the clean-up behind the <code>try</code>, because the program goes on there in both cases.</p>
+
+<h2 id="assert"><span class="number">9.3</span> assert</h2>
+
+<p><code>assert</code> stops with an error when something isn't true. For a comparison, it shows both sides:</p>
+
+<pre><code class="edit">def double(x) do: x + 2
+
+assert(double(2) == 4)
+assert(double(5) == 10, "double is wrong")</code></pre>
+<pre class="output"><samp>edit: example.edit: assert failed: double is wrong, called from top level, line 4</samp></pre>
+
+<pre><code class="edit">def double(x) do: x + 2
+
+assert(double(5) == 10)</code></pre>
+<pre class="output"><samp>edit: example.edit: assert failed: double(5) == 10; the left side is 7, the right side 10, called from top level, line 3</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>Like <code>assert</code> in Python and in Elixir's ExUnit, which also shows both sides. The same trap as always: <code>double(2)</code> is 4 even with the bug, so try more than one number.</p>
+
+<p>A few lines with <code>assert</code> at the end of a file are all you need to test a small program.</p>
+
+<h2 id="finding-a-mistake"><span class="number">9.4</span> Finding a mistake</h2>
+
+<p><code>trace</code> shows every call of a function, with what goes in and what comes out:</p>
+
+<pre><code class="edit">def factorial(0) do: 1
+def factorial(n) do: n * factorial(n - 1)
+
+trace(:factorial)
+factorial(3)
+untrace(:factorial)</code></pre>
+<pre class="output"><samp>factorial(3)
+  factorial(2)
+    factorial(1)
+      factorial(0)
+      =&gt; 1
+    =&gt; 1
+  =&gt; 2
+=&gt; 6</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong>Elixir can do this with <code>:dbg</code> or <code>dbg()</code>. In Python you'd write a decorator, or add prints.</p>
+
+<p>At the prompt, <code>__debug__</code> keeps the last error, together with what you typed:</p>
+
+<pre class="session"><b>In [1]: </b><code>5 / 0</code>
+<samp>error: arithmetic fault (division by zero, or the smallest integer divided by -1) in top level, line 1</samp>
+<b>In [2]: </b><code>print_string(__debug__)</code>
+<samp>input: 5 / 0
+last error: arithmetic fault (division by zero, or the smallest integer divided by -1) in top level, line 1</samp></pre>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="input_output.html"><span>Previous</span> Input, output and files</a>
+      <a rel="next" href="memory.html"><span>Next</span> Memory</a>
+    </nav>
+  </main>
+</body>
+</html>

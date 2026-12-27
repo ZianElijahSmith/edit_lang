@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Code that rewrites itself - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html" aria-current="page">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">11.</span> Code that rewrites itself</h1>
+
+<p>This is what edit was made for. A program can look at its own functions, replace them, and go back.</p>
+
+<h2 id="alter"><span class="number">11.1</span> alter</h2>
+
+<p><code>alter</code> replaces a function while the program runs:</p>
+
+<pre><code class="edit">def greet() do: print_string("hello")
+
+greet()
+alter greet() do print_string("good evening") end
+greet()
+revert(:greet)
+greet()</code></pre>
+<pre class="output"><samp>hello
+good evening
+hello</samp></pre>
+
+<ul>
+  <li>It compiles the new code right there. From then on, every call runs the new code.</li>
+  <li>A call that's already running finishes in the old code.</li>
+  <li>The old version is kept, up to 256 of them. <code>revert</code> goes back to the one before.</li>
+</ul>
+
+<p><code>:greet</code>, with a colon, is the function itself. <code>greet()</code> would call it.</p>
+
+<p class="like"><strong>Python, Elixir</strong>In Python you can write <code>greet = other_function</code>, and Elixir can load a new version of a whole module while the system runs. In edit, it's a normal thing for a single function to do, and the old version stays within reach.</p>
+
+<h2 id="bake"><span class="number">11.2</span> bake</h2>
+
+<p>The code inside <code>alter</code> can't see the variables around it. <code>bake</code> puts the value of one into the new code:</p>
+
+<pre><code class="edit">def price(x) do: x
+
+fee = 5
+alter price(x) do x + bake(fee) end
+fee = 1000
+
+print(price(100))
+write_string(source(:price))
+print(versions(:price))</code></pre>
+<pre class="output"><samp>105
+def price(x) do
+  (x + 5)
+end
+2</samp></pre>
+
+<p>The new <code>price</code> doesn't contain the name <code>fee</code>. It contains the number 5, as it was when the program got there.</p>
+
+<p class="like"><strong>Elixir, Lisp</strong>Elixir's <code>unquote</code> does this inside a <code>quote</code>, while the program is compiled. Lisp has the comma inside a backquote. In edit it happens while the program runs.</p>
+
+<h2 id="a-function-that-remembers"><span class="number">11.3</span> A function that remembers</h2>
+
+<p>Here's the function from <a href="appetite.html">chapter 1</a> again, in a more useful shape. It does its slow work once:</p>
+
+<pre><code class="edit">def settings() do
+  print_string("(reading the file)")
+  size = file_size("/bin/ls")
+  alter settings() do bake(size) end
+  size
+end
+
+print(settings() == settings())
+print(settings() == file_size("/bin/ls"))</code></pre>
+<pre class="output"><samp>(reading the file)
+1
+1</samp></pre>
+
+<p><code>(reading the file)</code> appears once. The later calls don't look anything up, and don't even ask "did I do this already?". They're a function that gives a number.</p>
+
+<p class="like"><strong>Python</strong>Python has <code>@functools.cache</code> for this, which looks up the answer in a dictionary at every call.</p>
+
+<p>This makes a special version of a function for a number that you only learn while the program runs:</p>
+
+<pre><code class="edit">def scale(x) do: x
+
+def set_scale(times, plus) do
+  alter scale(x) do
+    x * bake(times) + bake(plus)
+  end
+end
+
+set_scale(9, 32)
+print(scale(10))
+set_scale(2, 1)
+print(scale(10))
+write_string(source(:scale))</code></pre>
+<pre class="output"><samp>122
+21
+def scale(x) do
+  ((x * 2) + 1)
+end</samp></pre>
+
+<h2 id="once"><span class="number">11.4</span> once</h2>
+
+<p><code>once</code> runs its block one time, and then the program jumps over it:</p>
+
+<pre><code class="edit">def visit() do
+  once do
+    print_string("welcome")
+  end
+  print_string("hello")
+end
+
+visit()
+visit()</code></pre>
+<pre class="output"><samp>welcome
+hello
+hello</samp></pre>
+
+<p>There's no variable behind it that says "done". The machine code changes its own jump.</p>
+
+<p class="like"><strong>Other languages</strong>Go has <code>sync.Once</code>, and C++ has <code>std::call_once</code>. Those look at a flag each time.</p>
+
+<h2 id="attributes-live-in-the-code"><span class="number">11.5</span> Attributes live in the code</h2>
+
+<pre><code class="edit">@limit = 10
+def limit() do: @limit
+
+print(limit())
+@limit = 99
+print(limit())
+print(versions(:limit))</code></pre>
+<pre class="output"><samp>10
+99
+1</samp></pre>
+
+<p>The value of <code>@limit</code> stands in the machine code of every function that uses it. Setting it writes the new value there. It's not a new version of the function, so <code>versions</code> still says 1.</p>
+
+<h2 id="writing-code-as-text"><span class="number">11.6</span> Writing code as text</h2>
+
+<p><code>source</code> gives a function's source as a text, and <code>rewrite</code> compiles a text. In between, you can do anything with it that you can do with a text:</p>
+
+<pre><code class="edit">def f(x) do: x + 1
+print(f(10))
+
+rewrite(string_replace(source(:f), "+", "*"))
+print(f(10))
+
+rewrite("def f(x) do: x * 100")
+print(f(10))</code></pre>
+<pre class="output"><samp>11
+10
+1000</samp></pre>
+
+<p>You can make new functions this way too:</p>
+
+<pre><code class="edit">for name, number in %{"double" =&gt; 2, "triple" =&gt; 3} do
+  rewrite("def #{name}(x) do: x * #{number}")
+end
+
+print(triple(14))
+write_string(source(:double))</code></pre>
+<pre class="output"><samp>42
+def double(x) do
+  (x * 2)
+end</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong><code>exec</code> in Python and <code>Code.eval_string</code> in Elixir do this. In edit the result is machine code, just as fast as what you wrote yourself.</p>
+
+<p class="note careful"><strong>Careful</strong> Never <code>rewrite</code> a text from someone you don't trust. It can do anything that you can do.</p>
+
+<p>If the text has a mistake, <code>rewrite</code> gives 0, and everything stays as it was.</p>
+
+<h2 id="keeping-the-changes"><span class="number">11.7</span> Keeping the changes</h2>
+
+<p><code>snapshot</code> writes the program as it is now to a file, with all the changes to its functions:</p>
+
+<p class="file">learn.edit</p>
+<pre><code class="edit">def answer() do: 0
+alter answer() do 42 end
+snapshot("learned.edit")</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">cat learned.edit</code>
+<samp># edit snapshot: the program as it is right now
+
+# answer/0 (version 2, 23 bytes of x86-64)
+def answer() do
+  42
+end</samp>
+<b>$ </b><code class="sh">edit_lang -i learned.edit &lt;&lt;&lt; 'answer()'</code>
+<samp>=&gt; 42</samp></pre>
+
+<p>So a program can change itself, save itself, and go on tomorrow where it was.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="memory.html"><span>Previous</span> Memory</a>
+      <a rel="next" href="machine_code.html"><span>Next</span> Looking at machine code, and changing it</a>
+    </nav>
+  </main>
+</body>
+</html>

@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html" aria-current="page">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1>The edit_lang tutorial</h1>
+
+<p>Edit is a small programming language with raw 64-bit words, Elixir-like syntax, and one unusual talent: a program can change its own code while it runs. It compiles straight to machine code for x86-64 and ARM64 Linux.</p>
+
+<p>This tutorial starts at the beginning and ends with patching live machine code. The first nine chapters are enough for everyday programs. The chapters after that show what edit is really for: memory, binaries, machine code, and code that rewrites itself.</p>
+
+<p>If you know Python, Elixir or C, you know part of edit already. Green boxes like this one say which part:</p>
+
+<p class="like"><strong>Elixir</strong>Like Elixir, edit joins two texts with <code>&lt;&gt;</code>: <code>"hello " &lt;&gt; "world"</code>.</p>
+
+<p>The examples were run with edit_lang 0.9.0 on an x86-64 computer, and what you see under an example is what it printed. (Only the one for a serial port wasn't: it needs a board.) Addresses, times and process numbers will be different on your computer.</p>
+
+<p>These pages are files. They work without a network connection, and they need no web server. To look something up, <code>LANGUAGE.txt</code> in the edit_lang folder is the reference, and <code>:help NAME</code> at the prompt explains one function.</p>
+
+<h2 id="contents">Contents</h2>
+
+<ol class="contents">
+  <li><a href="appetite.html">Whetting your appetite</a>
+    <ul><li><a href="appetite.html#a-first-taste">A first taste</a></li><li><a href="appetite.html#what-edit-is-good-at">What edit is good at</a></li><li><a href="appetite.html#what-s-different-from-what-you-know">What's different from what you know</a></li><li><a href="appetite.html#who-was-mel">Who was Mel?</a></li></ul></li>
+  <li><a href="prompt.html">Using the prompt</a>
+    <ul><li><a href="prompt.html#installing-edit-lang">Installing edit_lang</a></li><li><a href="prompt.html#starting-it">Starting it</a></li><li><a href="prompt.html#the-prompt">The prompt</a></li><li><a href="prompt.html#commands-of-the-prompt">Commands of the prompt</a></li><li><a href="prompt.html#your-first-file">Your first file</a></li><li><a href="prompt.html#arguments">Arguments</a></li></ul></li>
+  <li><a href="introduction.html">An informal introduction to edit</a>
+    <ul><li><a href="introduction.html#using-edit-as-a-calculator">Using edit as a calculator</a></li><li><a href="introduction.html#variables">Variables</a></li><li><a href="introduction.html#decimals">Decimals</a></li><li><a href="introduction.html#text">Text</a></li><li><a href="introduction.html#lists">Lists</a></li><li><a href="introduction.html#first-steps-towards-programming">First steps towards programming</a></li></ul></li>
+  <li><a href="control_flow.html">Choosing and looping</a>
+    <ul><li><a href="control_flow.html#if-and-unless">if and unless</a></li><li><a href="control_flow.html#cond">cond</a></li><li><a href="control_flow.html#case">case</a></li><li><a href="control_flow.html#while">while</a></li><li><a href="control_flow.html#for">for</a></li><li><a href="control_flow.html#range">range</a></li><li><a href="control_flow.html#break-and-continue">break and continue</a></li><li><a href="control_flow.html#and-or-not">and, or, not</a></li></ul></li>
+  <li><a href="functions.html">Functions</a>
+    <ul><li><a href="functions.html#defining-a-function">Defining a function</a></li><li><a href="functions.html#several-clauses">Several clauses</a></li><li><a href="functions.html#functions-that-call-themselves">Functions that call themselves</a></li><li><a href="functions.html#the-pipe">The pipe</a></li><li><a href="functions.html#functions-without-a-name">Functions without a name</a></li><li><a href="functions.html#variables-belong-to-their-function">Variables belong to their function</a></li></ul></li>
+  <li><a href="data_structures.html">Lists, maps and binaries</a>
+    <ul><li><a href="data_structures.html#more-about-lists">More about lists</a></li><li><a href="data_structures.html#map-filter-and-reduce">map, filter and reduce</a></li><li><a href="data_structures.html#taking-a-list-apart">Taking a list apart</a></li><li><a href="data_structures.html#maps">Maps</a></li><li><a href="data_structures.html#binaries">Binaries</a></li></ul></li>
+  <li><a href="modules.html">Modules and more than one file</a>
+    <ul><li><a href="modules.html#grouping-functions">Grouping functions</a></li><li><a href="modules.html#using-another-file">Using another file</a></li><li><a href="modules.html#names-that-edit-fills-in">Names that edit fills in</a></li><li><a href="modules.html#a-program-that-s-also-a-library">A program that's also a library</a></li></ul></li>
+  <li><a href="input_output.html">Input, output and files</a>
+    <ul><li><a href="input_output.html#ways-to-print">Ways to print</a></li><li><a href="input_output.html#making-it-look-nice">Making it look nice</a></li><li><a href="input_output.html#reading-what-someone-types">Reading what someone types</a></li><li><a href="input_output.html#files">Files</a></li><li><a href="input_output.html#files-step-by-step">Files, step by step</a></li><li><a href="input_output.html#json">JSON</a></li><li><a href="input_output.html#the-web">The web</a></li></ul></li>
+  <li><a href="errors.html">Errors</a>
+    <ul><li><a href="errors.html#two-kinds-of-errors">Two kinds of errors</a></li><li><a href="errors.html#catching-an-error">Catching an error</a></li><li><a href="errors.html#assert">assert</a></li><li><a href="errors.html#finding-a-mistake">Finding a mistake</a></li></ul></li>
+  <li><a href="memory.html">Memory</a>
+    <ul><li><a href="memory.html#every-value-is-a-word">Every value is a word</a></li><li><a href="memory.html#making-memory">Making memory</a></li><li><a href="memory.html#your-own-structure">Your own structure</a></li><li><a href="memory.html#giving-memory-back">Giving memory back</a></li><li><a href="memory.html#bits">Bits</a></li><li><a href="memory.html#reading-a-real-file">Reading a real file</a></li></ul></li>
+  <li><a href="self_rewriting.html">Code that rewrites itself</a>
+    <ul><li><a href="self_rewriting.html#alter">alter</a></li><li><a href="self_rewriting.html#bake">bake</a></li><li><a href="self_rewriting.html#a-function-that-remembers">A function that remembers</a></li><li><a href="self_rewriting.html#once">once</a></li><li><a href="self_rewriting.html#attributes-live-in-the-code">Attributes live in the code</a></li><li><a href="self_rewriting.html#writing-code-as-text">Writing code as text</a></li><li><a href="self_rewriting.html#keeping-the-changes">Keeping the changes</a></li></ul></li>
+  <li><a href="machine_code.html">Looking at machine code, and changing it</a>
+    <ul><li><a href="machine_code.html#seeing-it">Seeing it</a></li><li><a href="machine_code.html#changing-one-byte">Changing one byte</a></li><li><a href="machine_code.html#changing-an-instruction">Changing an instruction</a></li><li><a href="machine_code.html#calling-an-address">Calling an address</a></li><li><a href="machine_code.html#the-other-machines">The other machines</a></li></ul></li>
+  <li><a href="builtins.html">A brief tour of the builtins</a>
+    <ul><li><a href="builtins.html#the-computer-and-its-files">The computer and its files</a></li><li><a href="builtins.html#running-other-programs">Running other programs</a></li><li><a href="builtins.html#time-and-chance">Time and chance</a></li><li><a href="builtins.html#what-this-computer-is">What this computer is</a></li><li><a href="builtins.html#a-small-web-server">A small web server</a></li><li><a href="builtins.html#functions-from-c">Functions from C</a></li></ul></li>
+  <li><a href="other_code.html">Programs, other machines, and the sandbox</a>
+    <ul><li><a href="other_code.html#what-s-in-a-program">What's in a program</a></li><li><a href="other_code.html#changing-a-program">Changing a program</a></li><li><a href="other_code.html#code-of-other-machines">Code of other machines</a></li><li><a href="other_code.html#hardware">Hardware</a></li><li><a href="other_code.html#melbox-code-you-don-t-trust-yet">melbox: code you don't trust yet</a></li></ul></li>
+  <li><a href="decimals.html">Decimals: what to expect</a>
+    <ul><li><a href="decimals.html#almost-but-not-quite">Almost, but not quite</a></li><li><a href="decimals.html#living-with-it">Living with it</a></li><li><a href="decimals.html#mixing-with-whole-numbers">Mixing with whole numbers</a></li><li><a href="decimals.html#infinity-and-nan">Infinity and nan</a></li></ul></li>
+  <li><a href="comparison.html">Edit next to Python, Elixir and C</a>
+    <ul><li><a href="comparison.html#everyday-code">Everyday code</a></li><li><a href="comparison.html#functions-and-blocks">Functions and blocks</a></li><li><a href="comparison.html#close-to-the-machine">Close to the machine</a></li><li><a href="comparison.html#traps-for-each">Traps for each</a></li></ul></li>
+  <li><a href="what_now.html">What now?</a>
+    <ul><li><a href="what_now.html#the-examples">The examples</a></li><li><a href="what_now.html#the-documents">The documents</a></li><li><a href="what_now.html#things-to-try">Things to try</a></li></ul></li>
+</ol>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="next" href="appetite.html"><span>Next</span> Whetting your appetite</a>
+    </nav>
+  </main>
+</body>
+</html>

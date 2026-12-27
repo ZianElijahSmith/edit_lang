@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Memory - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html" aria-current="page">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">10.</span> Memory</h1>
+
+<p>Up to here, edit could be any friendly scripting language. From this chapter on, it isn't.</p>
+
+<h2 id="every-value-is-a-word"><span class="number">10.1</span> Every value is a word</h2>
+
+<p>A word is 64 bits. <code>10</code>, <code>"hello"</code>, <code>:ok</code>, <code>[1, 2]</code> and <code>true</code> are all one word:</p>
+
+<pre><code class="edit">print(true + true)
+print(nil)
+print(:ok == :ok)
+
+greeting = "hello"
+print(load_byte(greeting))
+print(load_byte(greeting + 1))
+print_string(greeting + 1)</code></pre>
+<pre class="output"><samp>2
+0
+1
+104
+101
+ello</samp></pre>
+
+<p><code>greeting</code> is the address where the letters are. 104 is the letter h, and the next address has 101, an e. A text that starts one byte further is <code>ello</code>.</p>
+
+<p class="like"><strong>C, Python, Elixir</strong>This is a C pointer: <code>greeting + 1</code> is <code>greeting + 1</code> in C too, and a 0 byte ends the text in both. Python and Elixir never show you an address.</p>
+
+<p>One difference with C: adding 1 always means one byte. C adds the size of what the pointer points to.</p>
+
+<h2 id="making-memory"><span class="number">10.2</span> Making memory</h2>
+
+<p><code>allocate</code> gives you new memory, filled with 0. <code>store_word</code> puts a word there, and <code>load_word</code> reads one. A word is 8 bytes:</p>
+
+<pre><code class="edit">numbers = allocate(3 * 8)
+
+store_word(numbers, 100)
+store_word(numbers + 8, 200)
+store_word(numbers + 16, 300)
+
+print(load_word(numbers + 8))
+hex_dump(numbers, 24)
+free(numbers)</code></pre>
+<pre class="output"><samp>200
+00000000: 6400 0000 0000 0000 c800 0000 0000 0000  d...............
+00000010: 2c01 0000 0000 0000                      ,.......</samp></pre>
+
+<p>Look at the first line of the dump: 100 is <code>64</code> in hex, and it comes first. The lowest byte of a number is at the lowest address. That's called little-endian, and x86-64 and ARM64 both do it.</p>
+
+<div class="wide"><table>
+<thead><tr><th>Reads</th><th>Writes</th><th>Bytes</th><th>In C</th></tr></thead>
+<tbody>
+<tr><td><code>load_byte(a)</code></td><td><code>store_byte(a, x)</code></td><td>1</td><td><code>*(uint8_t *)a</code></td></tr>
+<tr><td><code>load_16(a)</code></td><td><code>store_16(a, x)</code></td><td>2</td><td><code>*(uint16_t *)a</code></td></tr>
+<tr><td><code>load_32(a)</code></td><td><code>store_32(a, x)</code></td><td>4</td><td><code>*(uint32_t *)a</code></td></tr>
+<tr><td><code>load_word(a)</code></td><td><code>store_word(a, x)</code></td><td>8</td><td><code>*(uint64_t *)a</code></td></tr>
+</tbody></table></div>
+
+<p>Each of these becomes about one instruction of the processor.</p>
+
+<p class="like"><strong>C</strong><code>allocate</code> is C's <code>calloc</code>, and <code>free</code> is <code>free</code>.</p>
+
+<p class="note careful"><strong>Careful</strong> Nothing checks that you stay inside your memory. Writing past the end can break something else in your program, now or much later, as in C.</p>
+
+<h2 id="your-own-structure"><span class="number">10.3</span> Your own structure</h2>
+
+<p>Here a point is 16 bytes: x in the first 8, y in the next 8. This is what a struct in C or a tuple in Elixir is underneath:</p>
+
+<pre><code class="edit">def point(x, y) do
+  p = allocate(16)
+  store_word(p, x)
+  store_word(p + 8, y)
+  p
+end
+
+def x_of(p) do: load_word(p)
+def y_of(p) do: load_word(p + 8)
+
+def move(p, x, y) do
+  store_word(p, x_of(p) + x)
+  store_word(p + 8, y_of(p) + y)
+  p
+end
+
+p = point(3, 4)
+move(p, 10, 0)
+print_string("x is #{x_of(p)}, y is #{y_of(p)}")
+free(p)</code></pre>
+<pre class="output"><samp>x is 13, y is 4</samp></pre>
+
+<p><code>02_lists_by_hand.edit</code> and <code>03_tuples_by_hand.edit</code> in the edit_lang folder build a linked list and tuples this way.</p>
+
+<h2 id="giving-memory-back"><span class="number">10.4</span> Giving memory back</h2>
+
+<p>Edit never cleans up memory by itself. It's a choice: you see where memory comes from, who has it, and when it goes back.</p>
+
+<p>What you make is yours. That's a text made by <code>&lt;&gt;</code>, by <code>#{...}</code> or by a function like <code>string_upper</code>, and it's a list, a map, a binary, or a <code>func</code> that uses outside variables. A text that you write in your program isn't new, so don't give that back.</p>
+
+<pre><code class="edit">def shout(text) do
+  big = string_upper(text)
+  print_string(big)
+  free(big)
+end
+
+shout("hello")
+
+words = string_split("one two three", " ")
+print(list_length(words))
+free_all(words)</code></pre>
+<pre class="output"><samp>HELLO
+3</samp></pre>
+
+<p><code>free(x)</code> gives back the list itself. <code>free_all(x)</code> gives back everything in it too.</p>
+
+<p class="like"><strong>Python, Elixir, C</strong>Python counts who uses an object, and Elixir's BEAM has a garbage collector for each process. In edit you do it yourself, as in C. Zig and Odin make the same choice, on purpose.</p>
+
+<p>When does it matter?</p>
+
+<ul>
+  <li>In a script that runs for a second: not at all. Linux takes everything back when the program ends.</li>
+  <li>In a loop that runs for hours, or a server: yes. Free what each round makes.</li>
+</ul>
+
+<pre><code class="edit"># each round makes a text, uses it, and gives it back
+for i in range(3) do
+  line = "round #{i}"
+  print_string(line)
+  free(line)
+end</code></pre>
+<pre class="output"><samp>round 0
+round 1
+round 2</samp></pre>
+
+<p class="note"><strong>Note</strong> Brackets on the right of <code>=</code> make a new list, and that includes the short swap <code>[a, b] = [b, a]</code>. It costs a little memory every time. In a loop with millions of rounds, use a third variable: <code>c = a</code>, <code>a = b</code>, <code>b = c</code>.</p>
+
+<p class="note careful"><strong>Careful</strong> After <code>free(x)</code>, don't use <code>x</code> any more, and don't free it a second time.</p>
+
+<h2 id="bits"><span class="number">10.5</span> Bits</h2>
+
+<pre><code class="edit">x = 0xabcd
+
+print_hex(x &amp; 0xff)
+print_hex(x &gt;&gt; 8)
+print_hex(x | 0x10000)
+print_hex(x ^ 0xffff)
+print_hex(bits(x, 4, 8))
+print_hex(byte_swap_16(x))
+print(1 &lt;&lt; 10)</code></pre>
+<pre class="output"><samp>0xcd
+0xab
+0x1abcd
+0x5432
+0xbc
+0xcdab
+1024</samp></pre>
+
+<ul>
+  <li><code>&amp;</code>, <code>|</code> and <code>^</code> are "and", "or" and "exclusive or", bit by bit.</li>
+  <li><code>bits(x, 4, 8)</code> takes 8 bits out of the number, starting at bit 4.</li>
+  <li><code>byte_swap_16</code> turns two bytes around, for data that has the highest byte first.</li>
+</ul>
+
+<p class="like"><strong>Python, C, Elixir, Java, JavaScript</strong>The signs are the same in Python and C. In Elixir they're <code>&amp;&amp;&amp;</code>, <code>|||</code> and <code>bxor</code>. For a shift to the right that fills in zeros, edit has <code>&gt;&gt;&gt;</code>, like Java and JavaScript.</p>
+
+<p><code>-256 &gt;&gt; 4</code> keeps the minus sign, and <code>&gt;&gt;&gt;</code> doesn't:</p>
+
+<pre class="session"><b>In [1]: </b><code>-256 &gt;&gt; 4</code>
+<samp>Out[1]: -16</samp>
+<b>In [2]: </b><code>-256 &gt;&gt;&gt; 60</code>
+<samp>Out[2]: 15</samp></pre>
+
+<h2 id="reading-a-real-file"><span class="number">10.6</span> Reading a real file</h2>
+
+<p>Every Linux program starts with the same header. <code>map_file</code> makes a file look like memory, and then you read it at fixed places:</p>
+
+<pre><code class="edit">file = map_file("/bin/ls", 0, 0)
+
+hex_dump(file, 32)
+print_hex(load_32(file))
+print(load_16(file + 18))
+print(load_16(file + 60))
+
+unmap(file, file_size("/bin/ls"))</code></pre>
+<pre class="output"><samp>00000000: 7f45 4c46 0201 0100 0000 0000 0000 0000  .ELF............
+00000010: 0300 3e00 0100 0000 6067 0000 0000 0000  ..&gt;.....`g......
+0x464c457f
+62
+30</samp></pre>
+
+<p><code>7f 45 4c 46</code> is a byte 127 and the letters ELF. At place 18 is the kind of machine: 62 is x86-64, and 183 is ARM64. At place 60 is how many sections the file has. <code>06_elf_header.edit</code> goes on from here, and shows the whole table.</p>
+
+<p class="like"><strong>C, Python</strong><code>mmap</code> in C and in Python. The same few lines read a firmware image, a photo or the registers of a device.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="errors.html"><span>Previous</span> Errors</a>
+      <a rel="next" href="self_rewriting.html"><span>Next</span> Code that rewrites itself</a>
+    </nav>
+  </main>
+</body>
+</html>

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Input, output and files - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html" aria-current="page">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">8.</span> Input, output and files</h1>
+
+<h2 id="ways-to-print"><span class="number">8.1</span> Ways to print</h2>
+
+<p>Nothing in a word says whether it's a number or a text, so there's a function for each:</p>
+
+<pre><code class="edit">x = 65
+text = "Ada"
+print(x)
+print_hex(x)
+print_string(text)
+print_float(2.5)
+print_value([x, text, %{:a =&gt; 1}])</code></pre>
+<pre class="output"><samp>65
+0x41
+Ada
+2.5
+[65, "Ada", %{"a" =&gt; 1}]</samp></pre>
+
+<p><code>print("Ada")</code> would show the address of the text. If you see a huge number where you wanted a text, you want <code>print_string</code>.</p>
+
+<p class="like"><strong>Python, Elixir, C</strong>Python's <code>print</code> and Elixir's <code>IO.puts</code> look at the value and decide. C has the same question as edit, and answers it with <code>%d</code> and <code>%s</code>. <code>print_value</code> is the closest to Python's <code>repr</code> and Elixir's <code>IO.inspect</code>: it knows lists, maps, texts and binaries that edit made.</p>
+
+<h2 id="making-it-look-nice"><span class="number">8.2</span> Making it look nice</h2>
+
+<p>Text in columns comes from <code>string_pad</code>, which adds spaces behind a text, and <code>string_pad_left</code>, which adds them in front:</p>
+
+<pre><code class="edit">prices = %{"bread" =&gt; 3, "cheese" =&gt; 12, "wine" =&gt; 108}
+
+for name, price in prices do
+  print_string("#{string_pad(name, 10)}#{string_pad_left("#{price}", 5)}")
+end
+
+print_string(string_pad_left("7", 3, "0"))
+print_string(float_to_string(3.14159, 2))</code></pre>
+<pre class="output"><samp>bread         3
+cheese       12
+wine        108
+007
+3.14</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong><code>string_pad</code> is Python's <code>ljust</code> and Elixir's <code>String.pad_trailing</code>. <code>string_pad_left</code> is <code>rjust</code> and <code>String.pad_leading</code>.</p>
+
+<h2 id="reading-what-someone-types"><span class="number">8.3</span> Reading what someone types</h2>
+
+<p><code>read_line()</code> waits for a line, and gives it as a text. At the end of the input (Ctrl+D) it gives 0:</p>
+
+<p class="file">ask.edit</p>
+<pre><code class="edit">write_string("What's your name? ")
+name = read_line()
+print_string("Hello, #{name}!")</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">echo Ada | edit_lang ask.edit</code>
+<samp>What's your name? Hello, Ada!</samp></pre>
+
+<p>This adds up all the numbers it gets, one on each line:</p>
+
+<p class="file">add_up.edit</p>
+<pre><code class="edit">sum = 0
+while line = read_line() do
+  sum += string_to_integer(line)
+end
+print(sum)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">seq 1 10 | edit_lang add_up.edit</code>
+<samp>55</samp></pre>
+
+<p class="like"><strong>C, Python</strong><code>while line = read_line() do</code> uses the value of <code>=</code>, as C does. Python spells that <code>:=</code>. It's safe with empty lines: an empty text is an address, so it's true.</p>
+
+<h2 id="files"><span class="number">8.4</span> Files</h2>
+
+<p>For most files, these are enough:</p>
+
+<pre><code class="edit">write_file("notes.txt", "milk\nbread\n")
+append_file("notes.txt", "cheese\n")
+
+text = read_file("notes.txt")
+write_string(text)
+
+for i, line in string_split(string_trim(text), "\n") do
+  print_string("#{i + 1}. #{line}")
+end
+
+print(file_size("notes.txt"))
+rename_file("notes.txt", "shopping.txt")
+print(file_exists("notes.txt"))
+delete_file("shopping.txt")</code></pre>
+<pre class="output"><samp>milk
+bread
+cheese
+1. milk
+2. bread
+3. cheese
+18
+0</samp></pre>
+
+<p class="like"><strong>Elixir, Python</strong><code>File.read!</code> and <code>File.write!</code> in Elixir work like this: the whole file at once. There's nothing to close, so nothing like Python's <code>with open(...)</code> is needed.</p>
+
+<h2 id="files-step-by-step"><span class="number">8.5</span> Files, step by step</h2>
+
+<p>To read a part of a file, open it, and move bytes between the file and memory yourself:</p>
+
+<pre><code class="edit">write_file("letters.txt", "abcdefghijklmnopqrstuvwxyz")
+
+fd = open("letters.txt", :read)
+buffer = allocate(6)
+seek(fd, 10, :start)
+print(read(fd, buffer, 5))
+print_string(buffer)
+close(fd)
+free(buffer)</code></pre>
+<pre class="output"><samp>5
+klmno</samp></pre>
+
+<p><code>allocate(6)</code> makes 6 bytes of memory that are all 0. The 5 letters go in, and the last 0 ends the text. <a href="memory.html">Chapter 10</a> explains memory.</p>
+
+<p class="like"><strong>C</strong>These are C's <code>open</code>, <code>lseek</code>, <code>read</code> and <code>close</code>, with names instead of flags. They work on devices too: a serial port is a file named <code>/dev/ttyUSB0</code>.</p>
+
+<p>What goes wrong comes back as a number below 0:</p>
+
+<pre><code class="edit">code = open("/no/such/file", :read)
+print(code)
+print_string(error_text(code))</code></pre>
+<pre class="output"><samp>-2
+No such file or directory</samp></pre>
+
+<p class="note careful"><strong>Careful</strong> <code>read_file</code> is different: it stops with an error when it can't read the file. <code>write_file</code>, <code>open</code> and most others give a negative number, so look at what they give when it matters.</p>
+
+<h2 id="json"><span class="number">8.6</span> JSON</h2>
+
+<pre><code class="edit">person = json_to_value("""
+  {"name": "Ada", "born": 1815, "friends": ["Mary", "Charles"], "alive": false}
+  """)
+
+print_string(map_get(person, "name"))
+print_value(map_get(person, "friends"))
+
+map_set(person, "alive", json_false())
+map_set(person, "died", 1852)
+print_string(value_to_json(person))</code></pre>
+<pre class="output"><samp>Ada
+["Mary", "Charles"]
+{"name":"Ada","born":1815,"friends":["Mary","Charles"],"alive":false,"died":1852}</samp></pre>
+
+<p>An object becomes a map, and an array a list. Because true and false are just 1 and 0 in edit, <code>json_true()</code> and <code>json_false()</code> are there for when the JSON should say <code>true</code> or <code>false</code>.</p>
+
+<p class="like"><strong>Python</strong><code>json_to_value</code> is Python's <code>json.loads</code>, and <code>value_to_json</code> is <code>json.dumps</code>.</p>
+
+<h2 id="the-web"><span class="number">8.7</span> The web</h2>
+
+<pre><code class="edit">page = http_get("https://example.com/")
+print(map_get(page, "status"))
+print_string(map_get(page, "body"))</code></pre>
+
+<p><code>http_get</code> gives a map with <code>"status"</code>, <code>"headers"</code> and <code>"body"</code>. It checks the certificate of an https site, and it needs the OpenSSL library, which nearly every Linux has. <code>http_request(method, url, headers, body)</code> does the same for <code>"POST"</code> and others.</p>
+
+<p class="like"><strong>Python, C</strong>Like <code>requests.get</code> in Python, but built in. It has no time limit: if a server never answers, Ctrl+C stops the program.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="modules.html"><span>Previous</span> Modules and more than one file</a>
+      <a rel="next" href="errors.html"><span>Next</span> Errors</a>
+    </nav>
+  </main>
+</body>
+</html>

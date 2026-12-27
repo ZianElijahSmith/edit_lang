@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Programs, other machines, and the sandbox - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html" aria-current="page">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">14.</span> Programs, other machines, and the sandbox</h1>
+
+<h2 id="what-s-in-a-program"><span class="number">14.1</span> What's in a program</h2>
+
+<p><code>elf_info</code> tells what a program or library is made of, and <code>elf_function</code> cuts one function out of it. To have something to look at, here's a small C program:</p>
+
+<p class="file">secret.c</p>
+<pre><code class="other">#include &lt;stdio.h&gt;
+
+/* the right code isn't in here, only a scrambled one */
+int check(int code) { return (code ^ 0x55) == 0x7f; }
+
+int main(void) {
+    int code = 0;
+    if (scanf("%d", &amp;code) == 1 &amp;&amp; check(code)) puts("welcome");
+    else puts("wrong code");
+}</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">gcc -O1 -fno-inline -o secret secret.c</code>
+<b>$ </b><code class="sh">echo 1234 | ./secret</code>
+<samp>wrong code</samp></pre>
+
+<p><code>-fno-inline</code> keeps <code>check</code> a function of its own, so that there's something to find.</p>
+
+<p>Let's see how it decides:</p>
+
+<p class="file">look.edit</p>
+<pre><code class="edit">info = elf_info("secret")
+print_string(map_get(info, "processor"))
+print_value(map_get(info, "libraries"))
+
+f = elf_function("secret", "check")
+disassemble(map_get(f, "code"), map_get(f, "processor"), map_get(f, "address"))</code></pre>
+<pre class="output"><samp>x86-64
+["libc.so.6"]
+0x000000001149: 83 ff 2a                       cmp edi, 0x2a
+0x00000000114c: 0f 94 c0                       setz al
+0x00000000114f: 0f b6 c0                       movzx eax, al
+0x000000001152: c3                             ret</samp></pre>
+
+<p>Four instructions, and no trace of the scrambling. The C compiler saw through it, and worked out the answer in advance. <code>check</code> compares its argument with 0x2a:</p>
+
+<pre class="session"><b>In [1]: </b><code>0x2a</code>
+<samp>Out[1]: 42</samp>
+<b>In [2]: </b><code>0x7f ^ 0x55</code>
+<samp>Out[2]: 42</samp></pre>
+
+<pre class="session"><b>$ </b><code class="sh">echo 42 | ./secret</code>
+<samp>welcome</samp></pre>
+
+<p>At the prompt, <code>:elf secret</code> shows all of the program in tables, and <code>:elf secret check</code> this one function.</p>
+
+<p class="like"><strong>Python</strong>This is what <code>readelf</code> and <code>objdump</code> do. Python needs packages such as <code>pyelftools</code> and <code>capstone</code>.</p>
+
+<p class="note"><strong>Note</strong> Do this with programs that you wrote, or that you have permission to take apart.</p>
+
+<h2 id="changing-a-program"><span class="number">14.2</span> Changing a program</h2>
+
+<p><code>elf_function</code> also says where the function is in the file. So you can write a changed copy. These six bytes are an x86-64 function that always gives 1:</p>
+
+<p class="file">change.edit</p>
+<pre><code class="edit">f = elf_function("secret", "check")
+file = read_file("secret")
+
+# mov eax, 1 and ret
+always_yes = &lt;&lt;0xb8, 1::32-little, 0xc3&gt;&gt;
+start = map_get(f, "offset")
+for i in range(string_length(always_yes)) do
+  store_byte(file + start + i, string_byte(always_yes, i))
+end
+
+write_file("open", file)
+run_command("chmod +x open")</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">echo 1234 | ./open</code>
+<samp>welcome</samp></pre>
+
+<p>The first program is still as it was. <code>12_elf_tools.edit</code> does this to a copy of edit itself.</p>
+
+<p><code>live_function(pid, path, name)</code> finds a function in a program that is running right now. With <code>open</code> on <code>/proc/PID/mem</code> you can then read and change its code in place, the way a debugger does. <code>13_live_patch.edit</code> is a whole example. It works for your own programs, and the kernel allows no more than that.</p>
+
+<h2 id="code-of-other-machines"><span class="number">14.3</span> Code of other machines</h2>
+
+<p><code>disassemble</code> shows machine code. <code>instructions</code> gives the same as a list of maps, for your own program to work with:</p>
+
+<pre><code class="edit"># Commodore 64: put the letter A on the screen, and go back
+code = &lt;&lt;0xa9, 0x41, 0x20, 0xd2, 0xff, 0x60&gt;&gt;
+
+for step in instructions(code, "6502", 0xc000) do
+  place = hex_to_string(map_get(step, "address"))
+  print_string("#{place}  #{string_pad(map_get(step, "text"), 14)}#{map_get(step, "flow")}")
+end</code></pre>
+<pre class="output"><samp>0xc000  lda #0x41     next
+0xc002  jsr 0xffd2    call
+0xc005  rts           return</samp></pre>
+
+<div class="wide"><table>
+<thead><tr><th>Name</th><th>Bits</th><th>Where you find it</th></tr></thead>
+<tbody>
+<tr><td><code>"6502"</code></td><td>8</td><td>Commodore 64, Apple II, NES</td></tr>
+<tr><td><code>"z80"</code></td><td>8</td><td>ZX Spectrum, MSX, CP/M</td></tr>
+<tr><td><code>"gameboy"</code></td><td>8</td><td>Game Boy</td></tr>
+<tr><td><code>"avr"</code></td><td>8</td><td>Arduino Uno</td></tr>
+<tr><td><code>"8086"</code></td><td>16</td><td>DOS, boot sectors</td></tr>
+<tr><td><code>"80386"</code></td><td>32</td><td>older PCs</td></tr>
+<tr><td><code>"arm"</code>, <code>"thumb"</code></td><td>32</td><td>Raspberry Pi 1, 2 and Zero, many small boards</td></tr>
+<tr><td><code>"x86-64"</code></td><td>64</td><td>PCs and servers</td></tr>
+<tr><td><code>"arm64"</code></td><td>64</td><td>phones, Raspberry Pi 3, 4 and 5</td></tr>
+</tbody></table></div>
+
+<p>Two more help with an unknown file. <code>find_texts</code> finds the texts in it, and <code>code_blocks</code> shows where the code can go:</p>
+
+<pre><code class="edit">rom = &lt;&lt;0, 1, 2, "PRESS START", 0, 0xca, 0xd0, 0xfd, 0x60&gt;&gt;
+print_value(find_texts(rom))
+
+for block in code_blocks(string_slice(rom, 15, 4), "6502", 0x8000) do
+  print_string("#{hex_to_string(map_get(block, "address"))} ends with a #{map_get(block, "ends")}")
+end</code></pre>
+<pre class="output"><samp>%{3 =&gt; "PRESS START"}
+0x8000 ends with a branch
+0x8003 ends with a return</samp></pre>
+
+<p class="like"><strong>Other languages</strong><code>find_texts</code> is the <code>strings</code> command, with the place of each text.</p>
+
+<h2 id="hardware"><span class="number">14.4</span> Hardware</h2>
+
+<p>On Linux a device is a file, so you know the functions already. This sends a line to a board on a USB serial port:</p>
+
+<pre><code class="edit">run_command("stty -F /dev/ttyUSB0 115200 raw")
+
+port = open("#{__serial_usb__}0", :read_write)     # /dev/ttyUSB0
+if port &lt; 0 do: raise(error_text(port))
+
+write(port, "hello\n", 6)
+answer = allocate(100)
+read(port, answer, 99)
+print_string(answer)
+close(port)</code></pre>
+
+<p><code>ioctl</code> sends control requests to a device, and <code>map_file</code> can put its registers into memory. <code>:locations</code> shows which devices this computer has, and which ones you may open.</p>
+
+<h2 id="melbox-code-you-don-t-trust-yet"><span class="number">14.5</span> melbox: code you don't trust yet</h2>
+
+<p>An edit program can do anything that you can do. To try one that you don't trust, there's a sandbox. It comes with edit, and it's named after Mel:</p>
+
+<p class="file">stranger.edit</p>
+<pre><code class="edit">print_string("just a harmless game")
+write_file("/home/ada/.bashrc", "surprise")</code></pre>
+
+<p><code>melbox check</code> reads the code without running it, and lists everything that reaches outside:</p>
+
+<pre class="session"><b>$ </b><code class="sh">melbox check stranger.edit</code>
+<samp>check: stranger.edit (read, not run)
+
+files:
+  line 2    write_file("/home/ada/.bashrc")        creates or replaces a file
+
+summary: files 1</samp></pre>
+
+<p><code>melbox run</code> runs it behind fences, and reports what it tried:</p>
+
+<pre class="session"><b>$ </b><code class="sh">melbox run stranger.edit</code>
+<samp>melbox: running /home/ada/edit/stranger.edit
+  may read:  the code, edit_lang, system libraries
+  may write: its scratch folder
+  network: off; time: 10 s; memory: 1024 MB; disk: 256 MB
+
+just a harmless game
+
+--- melbox report ---
+ran:      edit_lang /home/ada/edit/stranger.edit
+result:   finished, exit code 0
+time:     0.007 s, peak memory 3.4 MB
+fences:   Landlock 6, seccomp, namespaces (user, network, IPC, UTS, mount: scratch folder in memory)
+
+files:
+  open write (create): /home/ada/.bashrc  (outside what it may touch: refused)
+
+edit_lang, its libraries and the code file:
+  /etc/ld.so.cache
+  /usr/lib/x86_64-linux-gnu/libm.so.6
+  /usr/lib/x86_64-linux-gnu/libc.so.6
+  ... and 1 more (--trace-all lists them)
+
+verdict:  tried to reach outside the sandbox (1 refused or blocked)</samp></pre>
+
+<p>The program can read only itself and the system's libraries. It writes only to a scratch folder, and has no network, 10 seconds, and 1 GB of memory. <code>--read PATH</code>, <code>--write PATH</code> and <code>--network</code> allow more, and <code>--ask</code> asks you each time.</p>
+
+<p class="like"><strong>Python, Elixir</strong>Python and Elixir have nothing like this built in. You'd use a container or a virtual machine.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="builtins.html"><span>Previous</span> A brief tour of the builtins</a>
+      <a rel="next" href="decimals.html"><span>Next</span> Decimals: what to expect</a>
+    </nav>
+  </main>
+</body>
+</html>

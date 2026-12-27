@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Looking at machine code, and changing it - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html" aria-current="page">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">12.</span> Looking at machine code, and changing it</h1>
+
+<p>The listings and the patched bytes in this chapter are for x86-64. The functions are the same on ARM64, but the instructions and their bytes are different: don't use these patches there. <code>04_mel_patch_arm64.edit</code> in the edit_lang folder shows one for ARM64.</p>
+
+<h2 id="seeing-it"><span class="number">12.1</span> Seeing it</h2>
+
+<pre><code class="edit">def add_ten(x) do: x + 10
+
+inspect_asm(:add_ten)</code></pre>
+<pre class="output"><samp>--- x86-64 [add_ten/1 v1, 57 bytes @ 0x7f3f62b92040, trampoline @ 0x7f3f63297000] ---
+  +0x000: 55                             push rbp
+  +0x001: 48 89 e5                       mov rbp, rsp
+  +0x004: 48 81 ec 10 00 00 00           sub rsp, 16
+  +0x00b: 48 89 bd f8 ff ff ff           mov [rbp - 8], rdi
+  +0x012: 48 8b 85 f8 ff ff ff           mov rax, [rbp - 8]
+  +0x019: 48 89 85 f0 ff ff ff           mov [rbp - 16], rax
+  +0x020: 48 c7 c0 0a 00 00 00           mov rax, 10
+  +0x027: 48 89 c1                       mov rcx, rax
+  +0x02a: 48 8b 85 f0 ff ff ff           mov rax, [rbp - 16]
+  +0x031: 48 01 c8                       add rax, rcx
+  +0x034: 48 89 ec                       mov rsp, rbp
+  +0x037: 5d                             pop rbp
+  +0x038: c3                             ret</samp></pre>
+
+<p>From left to right: the place in the function, the bytes, and what they mean. You don't have to know every line. Look for the one that puts the number 10 in <code>rax</code>: its bytes are <code>48 c7 c0</code>, and then <code>0a 00 00 00</code>. <code>0a</code> is 10 in hex. That's your 10.</p>
+
+<ul>
+  <li><code>rax</code>, <code>rcx</code> and <code>rdi</code> are registers: small boxes for one word inside the processor.</li>
+  <li><code>x</code> comes in through <code>rdi</code>, and the answer goes out in <code>rax</code>.</li>
+  <li>The first three lines and the last three make a place for the function's variables, and clear it away.</li>
+</ul>
+
+<div class="wide"><table>
+<thead><tr><th>Function</th><th>At the prompt</th><th>What it shows</th></tr></thead>
+<tbody>
+<tr><td><code>source(:f)</code></td><td><code>:source f</code></td><td>the source, as a text</td></tr>
+<tr><td><code>inspect_asm(:f)</code></td><td><code>:asm f</code></td><td>the instructions</td></tr>
+<tr><td><code>inspect_hex(:f)</code></td><td><code>:hex f</code></td><td>the bytes</td></tr>
+<tr><td><code>inspect_binary(:f)</code></td><td><code>:binary f</code></td><td>the bits</td></tr>
+<tr><td><code>inspect_all(:f)</code></td><td><code>:all f</code></td><td>all of it</td></tr>
+</tbody></table></div>
+
+<p class="like"><strong>Python, C</strong>Python has <code>dis.dis(f)</code>, which shows bytecode: instructions for Python, not for the processor. For C you'd use <code>objdump -d</code>.</p>
+
+<p>It works for edit's own functions too, which are written in C: <code>inspect_asm(:string_length)</code>.</p>
+
+<h2 id="changing-one-byte"><span class="number">12.2</span> Changing one byte</h2>
+
+<p><code>patch_hex</code> puts bytes into a function that's in use. In the listing above, the 10 is the byte at place 0x23. Here the program finds that place itself:</p>
+
+<pre><code class="edit">def add_ten(x) do: x + 10
+
+# the place of the 10: right after the bytes 48 c7 c0
+def find_ten() do
+  code = bytes_at(code_address(:add_ten), code_length(:add_ten))
+  string_find(code, &lt;&lt;0x48, 0xc7, 0xc0, 10&gt;&gt;) + 3
+end
+
+print(add_ten(5))
+offset = find_ten()
+
+patch_hex(:add_ten, offset, 42)
+print(add_ten(5))
+
+patch_bit(:add_ten, offset, 0, 1)
+print(add_ten(5))
+
+revert(:add_ten)
+print(add_ten(5))</code></pre>
+<pre class="output"><samp>15
+47
+48
+15</samp></pre>
+
+<ul>
+  <li><code>patch_hex</code> replaced the byte 10 by 42.</li>
+  <li><code>patch_bit</code> set bit 0 of that byte to 1, and 42 became 43.</li>
+  <li><code>revert</code> brought the clean function back. Each patch is a new version.</li>
+</ul>
+
+<p>Nothing was compiled again. The next call simply ran into other bytes. That's the spirit of Mel Kaye.</p>
+
+<p class="like"><strong>Python, Elixir, C</strong>There's no polite way to do this in Python or Elixir. In C you'd ask the kernel for permission with <code>mprotect</code> first.</p>
+
+<p class="note careful"><strong>Careful</strong> A wrong byte can make a program do anything, or crash. Edit warns you when you patch the first or last lines of a function.</p>
+
+<h2 id="changing-an-instruction"><span class="number">12.3</span> Changing an instruction</h2>
+
+<p><code>add rax, rcx</code> is <code>48 01 c8</code>. <code>sub rax, rcx</code> is <code>48 29 c8</code>. One byte turns a plus into a minus:</p>
+
+<pre><code class="edit">def calculate(a, b) do: a + b
+
+print(calculate(10, 3))
+
+code = bytes_at(code_address(:calculate), code_length(:calculate))
+place = string_find(code, &lt;&lt;0x48, 0x01, 0xc8&gt;&gt;)
+patch_hex(:calculate, place + 1, 0x29)
+
+print(calculate(10, 3))</code></pre>
+<pre class="output"><samp>13
+7</samp></pre>
+
+<p class="note"><strong>Note</strong> <code>source(:calculate)</code> still shows a plus: the source is what was compiled, and the patch came after that. <code>inspect_asm</code> shows what really runs.</p>
+
+<h2 id="calling-an-address"><span class="number">12.4</span> Calling an address</h2>
+
+<p>A function is some bytes at an address, and <code>.()</code> calls an address:</p>
+
+<pre><code class="edit">def double(x) do: x * 2
+
+where = code_address(:double)
+print(where.(21))
+
+def both(f, a, b) do: f.(a) + f.(b)
+print(both(where, 3, 4))</code></pre>
+<pre class="output"><samp>42
+14</samp></pre>
+
+<p class="like"><strong>C</strong>A function pointer in C.</p>
+
+<p>An address stays with the version that it came from. If <code>double</code> changes later, <code>where</code> still leads to the old one.</p>
+
+<h2 id="the-other-machines"><span class="number">12.5</span> The other machines</h2>
+
+<p>Edit makes code for the machine it runs on. It can read the code of ten kinds of processor, from bytes that you give it. This is a loop for the 6502, the processor of the Commodore 64 and the Apple II:</p>
+
+<pre><code class="edit">code = &lt;&lt;0xa2, 0x05, 0xca, 0xd0, 0xfd, 0x60&gt;&gt;
+disassemble(code, "6502", 0x8000)</code></pre>
+<pre class="output"><samp>0x8000: a2 05        ldx #0x05
+0x8002: ca           dex
+0x8003: d0 fd        bne 0x8002
+0x8005: 60           rts</samp></pre>
+
+<p>It puts 5 in register x, and counts down until it's 0. <a href="other_code.html">Chapter 14</a> does more with this.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="self_rewriting.html"><span>Previous</span> Code that rewrites itself</a>
+      <a rel="next" href="builtins.html"><span>Next</span> A brief tour of the builtins</a>
+    </nav>
+  </main>
+</body>
+</html>

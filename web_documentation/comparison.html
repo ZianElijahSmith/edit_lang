@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Edit next to Python, Elixir and C - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html" aria-current="page">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">16.</span> Edit next to Python, Elixir and C</h1>
+
+<p>Use this page to look up "how do I say this in edit?".</p>
+
+<h2 id="everyday-code"><span class="number">16.1</span> Everyday code</h2>
+
+<div class="wide"><table>
+<thead><tr><th>Python</th><th>Elixir</th><th>edit</th></tr></thead>
+<tbody>
+<tr><td><code>x = 5</code></td><td><code>x = 5</code></td><td><code>x = 5</code></td></tr>
+<tr><td><code>x += 1</code></td><td><code>x = x + 1</code></td><td><code>x += 1</code></td></tr>
+<tr><td><code>'hi'</code> or <code>"hi"</code></td><td><code>"hi"</code></td><td><code>"hi"</code></td></tr>
+<tr><td><code>"hello " + "world"</code></td><td><code>"hello " &lt;&gt; "world"</code></td><td><code>"hello " &lt;&gt; "world"</code></td></tr>
+<tr><td><code>f"{name}!"</code></td><td><code>"#{name}!"</code></td><td><code>"#{name}!"</code></td></tr>
+<tr><td><code>print("hi")</code></td><td><code>IO.puts("hi")</code></td><td><code>print_string("hi")</code></td></tr>
+<tr><td><code>print(5)</code></td><td><code>IO.puts(5)</code></td><td><code>print(5)</code></td></tr>
+<tr><td><code>print([1, 2])</code></td><td><code>IO.inspect([1, 2])</code></td><td><code>print_value([1, 2])</code></td></tr>
+<tr><td><code>a == b</code> for texts</td><td><code>a == b</code></td><td><code>string_equal(a, b)</code></td></tr>
+<tr><td><code>7 // 2</code>, <code>7 % 2</code></td><td><code>div(7, 2)</code>, <code>rem(7, 2)</code></td><td><code>7 / 2</code>, <code>7 % 2</code></td></tr>
+<tr><td><code>1.5 + 2.5</code></td><td><code>1.5 + 2.5</code></td><td><code>1.5 +. 2.5</code></td></tr>
+<tr><td><code>None</code></td><td><code>nil</code></td><td><code>nil</code>, which is 0</td></tr>
+<tr><td><code>True</code>, <code>False</code></td><td><code>true</code>, <code>false</code></td><td><code>true</code>, <code>false</code>, which are 1 and 0</td></tr>
+<tr><td><code>len(x)</code></td><td><code>length(x)</code></td><td><code>list_length(x)</code>, <code>string_length(x)</code></td></tr>
+<tr><td><code>x[0]</code></td><td><code>Enum.at(x, 0)</code></td><td><code>list_get(x, 0)</code></td></tr>
+<tr><td><code>d["a"]</code></td><td><code>d["a"]</code></td><td><code>map_get(d, "a")</code></td></tr>
+<tr><td><code>{"a": 1}</code></td><td><code>%{"a" =&gt; 1}</code></td><td><code>%{"a" =&gt; 1}</code></td></tr>
+<tr><td><code>"a,b".split(",")</code></td><td><code>String.split("a,b", ",")</code></td><td><code>string_split("a,b", ",")</code></td></tr>
+<tr><td><code>int("42")</code></td><td><code>String.to_integer("42")</code></td><td><code>string_to_integer("42")</code></td></tr>
+</tbody></table></div>
+
+<h2 id="functions-and-blocks"><span class="number">16.2</span> Functions and blocks</h2>
+
+<div class="wide"><table>
+<thead><tr><th>Python</th><th>Elixir</th><th>edit</th></tr></thead>
+<tbody>
+<tr><td><code>def f(x): return x * 2</code></td><td><code>def f(x), do: x * 2</code></td><td><code>def f(x) do: x * 2</code></td></tr>
+<tr><td><code>lambda x: x * 2</code></td><td><code>fn x -&gt; x * 2 end</code></td><td><code>func x -&gt; x * 2 end</code></td></tr>
+<tr><td><code>f(3)</code> for a lambda in <code>f</code></td><td><code>f.(3)</code></td><td><code>f.(3)</code></td></tr>
+<tr><td><code>if a: ... elif b: ... else: ...</code></td><td><code>cond do ... end</code></td><td><code>cond do ... end</code></td></tr>
+<tr><td><code>match x: ...</code></td><td><code>case x do ... end</code></td><td><code>case x do ... end</code></td></tr>
+<tr><td><code>for x in xs: ...</code></td><td><code>Enum.each(xs, fn x -&gt; ... end)</code></td><td><code>for x in xs do ... end</code></td></tr>
+<tr><td><code>for i in range(5): ...</code></td><td><code>for i &lt;- 0..4, do: ...</code></td><td><code>for i in range(5) do ... end</code></td></tr>
+<tr><td><code>while a: ...</code></td><td>a function that calls itself</td><td><code>while a do ... end</code></td></tr>
+<tr><td><code>h(g(f(x)))</code></td><td><code>x |&gt; f() |&gt; g() |&gt; h()</code></td><td><code>x |&gt; f() |&gt; g() |&gt; h()</code></td></tr>
+<tr><td><code>try: ... except Exception as e: ...</code></td><td><code>try do ... rescue e -&gt; ... end</code></td><td><code>try do ... rescue e ... end</code></td></tr>
+<tr><td><code>raise ValueError("no")</code></td><td><code>raise "no"</code></td><td><code>raise("no")</code></td></tr>
+<tr><td><code>import shapes</code></td><td><code>Code.require_file("shapes.exs")</code></td><td><code>load_file("shapes.edit")</code></td></tr>
+<tr><td><code>if __name__ == "__main__": main()</code></td><td>(run a <code>.exs</code> file)</td><td><code>if __loaded__ do: main()</code></td></tr>
+</tbody></table></div>
+
+<h2 id="close-to-the-machine"><span class="number">16.3</span> Close to the machine</h2>
+
+<div class="wide"><table>
+<thead><tr><th>C</th><th>edit</th></tr></thead>
+<tbody>
+<tr><td><code>calloc(1, 100)</code></td><td><code>allocate(100)</code></td></tr>
+<tr><td><code>free(p)</code></td><td><code>free(p)</code></td></tr>
+<tr><td><code>*(uint8_t *)p</code></td><td><code>load_byte(p)</code></td></tr>
+<tr><td><code>*(uint32_t *)(p + 4) = x</code></td><td><code>store_32(p + 4, x)</code></td></tr>
+<tr><td><code>x &gt;&gt; 4</code> for <code>int64_t</code></td><td><code>x &gt;&gt; 4</code></td></tr>
+<tr><td><code>x &gt;&gt; 4</code> for <code>uint64_t</code></td><td><code>x &gt;&gt;&gt; 4</code></td></tr>
+<tr><td><code>__builtin_bswap32(x)</code></td><td><code>byte_swap_32(x)</code></td></tr>
+<tr><td><code>f = &amp;double_it; f(21)</code></td><td><code>f = code_address(:double_it)</code>, then <code>f.(21)</code></td></tr>
+<tr><td><code>dlopen</code>, <code>dlsym</code></td><td><code>library_open</code>, <code>library_function</code></td></tr>
+<tr><td><code>strcmp(a, b) == 0</code></td><td><code>string_equal(a, b)</code></td></tr>
+<tr><td><code>printf("%d\n", x)</code></td><td><code>print(x)</code></td></tr>
+</tbody></table></div>
+
+<h2 id="traps-for-each"><span class="number">16.4</span> Traps for each</h2>
+
+<h3>If you come from Python</h3>
+
+<ul>
+  <li><code>'single quotes'</code> aren't for texts. Use <code>"double quotes"</code>.</li>
+  <li>Blocks need <code>do</code> and <code>end</code>. The spaces in front don't count.</li>
+  <li><code>==</code> on two texts compares addresses. Use <code>string_equal</code>.</li>
+  <li>An empty text or list is true. Look at its length.</li>
+  <li><code>/</code> on whole numbers gives a whole number.</li>
+  <li>A function doesn't see the variables of the file. Use a parameter or an <code>@attribute</code>.</li>
+  <li>Numbers wrap around at 64 bits.</li>
+</ul>
+
+<h3>If you come from Elixir</h3>
+
+<ul>
+  <li>There's no comma before <code>do:</code>.</li>
+  <li>0 is false. <code>nil</code>, <code>false</code> and 0 are the same word.</li>
+  <li>Lists and maps change in place.</li>
+  <li><code>for</code> is a loop, and gives no list. Use <code>list_map</code>.</li>
+  <li><code>def</code> works outside a module too.</li>
+  <li>A variable that you set inside an <code>if</code> keeps its value after it.</li>
+  <li>There are no processes and no messages.</li>
+</ul>
+
+<h3>If you come from C</h3>
+
+<ul>
+  <li>There are no types. <code>+</code> adds whole numbers, and <code>+.</code> adds decimals.</li>
+  <li><code>p + 1</code> is always one byte further.</li>
+  <li><code>and</code> and <code>or</code> give one of the two values, not always 1 or 0.</li>
+  <li><code>case</code> doesn't fall through, so it needs no <code>break</code>. A <code>break</code> inside it leaves the loop around it.</li>
+  <li><code>print(text)</code> prints an address. <code>print_string(text)</code> prints the text.</li>
+</ul>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="decimals.html"><span>Previous</span> Decimals: what to expect</a>
+      <a rel="next" href="what_now.html"><span>Next</span> What now?</a>
+    </nav>
+  </main>
+</body>
+</html>

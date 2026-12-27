@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Whetting your appetite - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html" aria-current="page">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">1.</span> Whetting your appetite</h1>
+
+<p>Python and Elixir hide the machine from you, and most of the time that's what you want. Sometimes it isn't: you have a firmware dump, a device on a serial port, or a function whose machine code you'd like to see. C gets you there, but then every small experiment means write, compile, run, repeat.</p>
+
+<p>Edit is for that place in between. You type a line, it becomes machine code, and it runs. Then you can look at that machine code, and change it.</p>
+
+<h2 id="a-first-taste"><span class="number">1.1</span> A first taste</h2>
+
+<p>This function counts to 100 million, once. Then it replaces itself with the answer:</p>
+
+<pre class="session"><b>In [1]: </b><code>def total() do</code>
+<b>   ...: </b><code>  sum = 0</code>
+<b>   ...: </b><code>  n = 0</code>
+<b>   ...: </b><code>  while n &lt; 100000000 do</code>
+<b>   ...: </b><code>    n += 1</code>
+<b>   ...: </b><code>    sum += n</code>
+<b>   ...: </b><code>  end</code>
+<b>   ...: </b><code>  alter total() do bake(sum) end</code>
+<b>   ...: </b><code>  sum</code>
+<b>   ...: </b><code>end</code>
+<samp>total() is defined</samp>
+<b>In [2]: </b><code>total()</code>
+<samp>Out[2]: 5000000050000000</samp>
+<b>In [3]: </b><code>total()</code>
+<samp>Out[3]: 5000000050000000</samp>
+<b>In [4]: </b><code>:source total</code>
+<samp>--- source [total/0 v2] ---
+def total() do
+  5000000050000000
+end</samp></pre>
+
+<p>The first call takes about a second. The second takes no time at all, because the loop is gone: all that's left of <code>total</code> is a number. <a href="self_rewriting.html">Chapter 11</a> explains <code>alter</code> and <code>bake</code>.</p>
+
+<h2 id="what-edit-is-good-at"><span class="number">1.2</span> What edit is good at</h2>
+
+<ul>
+  <li>Reading binary data: files, firmware, network packets, devices.</li>
+  <li>Looking at machine code, its own and that of other machines, from a Commodore 64 to a phone.</li>
+  <li>Code that changes while it runs.</li>
+  <li>Learning what a computer really does with <code>x + 10</code>.</li>
+  <li>Everyday scripts too. It has lists, maps, files, JSON and https.</li>
+</ul>
+
+<h2 id="what-s-different-from-what-you-know"><span class="number">1.3</span> What's different from what you know</h2>
+
+<div class="wide"><table>
+<thead><tr><th></th><th>Python</th><th>Elixir</th><th>C</th><th>edit</th></tr></thead>
+<tbody>
+<tr><td>How it runs</td><td>bytecode</td><td>bytecode or JIT, on the BEAM</td><td>compiled ahead of time</td><td>machine code, made as you type</td></tr>
+<tr><td>A value</td><td>an object with a type</td><td>a tagged term</td><td>a typed variable</td><td>one raw 64-bit word</td></tr>
+<tr><td>Whole numbers</td><td>any size</td><td>any size</td><td>fixed size</td><td>64 bits, and they wrap around</td></tr>
+<tr><td>Memory</td><td>cleaned up for you</td><td>cleaned up for you</td><td>yours</td><td>yours</td></tr>
+<tr><td>Lists change in place</td><td>yes</td><td>no</td><td>arrays do</td><td>yes</td></tr>
+<tr><td>A program can replace its own functions</td><td>yes, as objects</td><td>whole modules</td><td>not without tricks</td><td>yes, down to single bits</td></tr>
+</tbody></table></div>
+
+<p>Two of these rows matter from the first day:</p>
+
+<ul>
+  <li>Nothing marks what a word means. <code>65</code> can be a number, a letter or part of an address. The function you give it to decides. <code>print</code> shows a number, and <code>print_string</code> shows a text.</li>
+  <li>Memory that you make stays until you give it back or the program ends. For small programs you can ignore this. <a href="memory.html">Chapter 10</a> is about it.</li>
+</ul>
+
+<h2 id="who-was-mel"><span class="number">1.4</span> Who was Mel?</h2>
+
+<p>Edit is inspired by Mel Kaye, a programmer of the 1950s who wrote programs for the LGP-30 in raw hexadecimal, and let them change their own instructions while they ran. In edit, the 10 in <code>x + 10</code> really is the byte <code>0a</code> in the machine code. You'll change that byte yourself in <a href="machine_code.html">chapter 12</a>.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="index.html"><span>Previous</span> The edit_lang tutorial</a>
+      <a rel="next" href="prompt.html"><span>Next</span> Using the prompt</a>
+    </nav>
+  </main>
+</body>
+</html>

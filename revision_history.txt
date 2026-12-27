@@ -879,8 +879,8 @@ tests now
   terminal: 45 (1 new). Not run on the phone yet.
 
 
-2026-12-27: programs, libraries and tracing
--------------------------------------------
+2026-12-27: programs, libraries and tracing  [6ef1aa3]
+------------------------------------------------------
 
 new, with ideas from the ERESI tools
 - :elf FILE shows what's in a program, a library or a .o file: processor, libraries, sections and
@@ -909,3 +909,20 @@ fixed
 tests now
 - edit: 329 (19 new), 323 for ARM64 in an emulator. melbox: 124 (4 new). prompt at a
   terminal: 46 (1 new). Not run on the phone yet.
+
+
+2026-12-27: a tutorial in web pages
+-----------------------------------
+
+new
+- web_documentation/ is a tutorial in 17 chapters, from the first line at the prompt to patching
+  live machine code, in the spirit of the Python tutorial. Open web_documentation/index.html in
+  a browser: it needs no web server and no network connection.
+- Boxes in the text say what's like Python, Elixir, C or another language, and what isn't.
+  Chapter 16 puts them next to edit in tables, with the traps for each.
+- The pages are plain HTML, with one style.css (light and dark) and one highlight.js for the
+  colors of the code. They can be changed by hand.
+- The output under the examples is what edit_lang 0.9.0 printed on x86-64. Two examples were
+  not run for it: the serial port (it needs a board), and http_get, which was tried apart.
+
+nothing changed in edit_lang itself, so the numbers of the tests are the same
