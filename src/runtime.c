@@ -18,8 +18,8 @@
  * edit never frees anything behind the program's back. That's on purpose: a program decides about its own memory.
  *
  * This file, runtime.c, is used by arm64.c, backend.c, build.c, builtins.c, codegen.c, complete.c, decimals.c, disassemble.c,
- * elf.c, forensics.c, functions.c, help.c, image.c, json.c, library.c, line_editor.c, main.c, own_code.c, packages.c, processes.c,
- * prompt.c, table.c, trace.c and web.c. What they use is declared in edit.h. */
+ * elf.c, forensics.c, functions.c, help.c, image.c, json.c, library.c, line_editor.c, main.c, outside.c, own_code.c, packages.c,
+ * patterns.c, processes.c, prompt.c, table.c, trace.c and web.c. What they use is declared in edit.h. */
 #include "own_code.h"
 #include "backend.h"
 #include "image.h"

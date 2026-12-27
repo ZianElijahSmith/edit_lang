@@ -2176,6 +2176,88 @@ assert_eq "disassemble at an address of a kernel" "$(printf '%s\n' '0xffffffff81
 assert_eq "code_blocks at an address of a kernel" "1 -2130706432" \
   "$(code $'b = list_get(code_blocks(<<0x90, 0xeb, 0xfd>>, "x86-64", 0xffffffff81000000), 0)\nprint_string("#{list_length(map_get(b, "next"))} #{list_get(map_get(b, "next"), 0)}")')"
 
+# ---- text patterns, letters, texts for the web ----
+
+assert_eq "string_match: groups, unused ones, and no match" '["1815", "18", "15"]|0|["b", 0, "b"]|["crème"]|[<<0, 255>>]' \
+  "$(code $'print_value(string_match("born 1815", ~r/(\\d\\d)(\\d\\d)/))\nprint_value(string_match("no", ~r/\\d/))\nprint_value(string_match("b", ~r/(a)|(b)/))\nprint_value(string_match("café crème", ~r/[^ ]+$/))\nprint_value(string_match(<<1, 0, 0xff, 7>>, ~r/\\x00[\\x80-\\xff]/))' | paste -sd'|')"
+assert_eq "string_matches, string_split_match, string_replace_match" '[["a=1", "a", "1"], ["bc=22", "bc", "22"]]|[""]|["one", "two", "three"]|27.12.2026 costs $5|6 cats, 28 dogs' \
+  "$(code $'print_value(string_matches("a=1, bc=22", ~r/(\\w+)=(\\d+)/))\nprint_value(list_get(string_matches("aaa", ~r/a*?/), 3))\nprint_value(string_split_match("one  two,three", ~r/[\\s,]+/))\nprint_string(string_replace_match("2026-12-27", ~r/(\\d+)-(\\d+)-(\\d+)/, "$3.$2.$1 costs $$5"))\nprint_string(string_replace_match("3 cats, 14 dogs", ~r/\\d+/, func m -> "#{string_to_integer(list_get(m, 0)) * 2}" end))' | paste -sd'|')"
+assert_eq "~r: a backslash is a backslash, also in #{...}, and the three signs around it" 'a\d#{x}/b|x"y|1 }' \
+  "$(code $'print_string(~r/a\\d#{x}\\/b/)\nprint_string(~r|x"y|)\nprint_string("#{list_length(string_matches("a}b", ~r/}/))} }")' | paste -sd'|')"
+assert_eq "~r without an end, and ~ alone" "2" "$(for c in $'x = ~r/abc\n' 'x = ~5'; do code "$c"; done | grep -c '^edit: line 1:5: ')"
+assert_eq "mistakes in a pattern are errors with their position" "10" \
+  "$(for p in '(' ')' '[a' 'a**' '*' 'a{3,2}' '\q' '(.)\1' 'a{1000}{1000}' 'x{'; do code "string_match(\"a\", ~r|$p|)"; done | grep -c "can't be used: .*, at position")"
+assert_eq "no pattern can hang edit" "0" "$(code $'print_value(string_match(string_repeat("a", 5000), ~r/^(a+)+$b/))')"
+assert_eq "letters, web addresses, HTML" 'café 5 4|233 -1 €|a%20b%26%C3%BC%2F|a b cü%zz|&lt;a href=&#39;x&#39;&gt;&amp;&quot;' \
+  "$(code $'print_string("café #{string_length("café")} #{string_letters("café")}")\nprint_string("#{letter_to_integer("é")} #{letter_to_integer("")} #{integer_to_letter(8364)}")\nprint_string(url_encode("a b&ü/"))\nprint_string(url_decode("a%20b+c%C3%BC%zz"))\nprint_string(html_escape("<a href=\'x\'>&\\""))' | paste -sd'|')"
+assert_eq "kind_of" "number text binary list map text memory number function" \
+  "$(code $'for x in [1, "a", <<1, 0>>, [1], %{}, :a, allocate(8), 2.5, func -> 1 end] do: print_string(kind_of(x))' | paste -sd' ')"
+
+# ---- math, time, chance ----
+
+assert_eq "powers, logarithms, angles" "1.4142135623730951 3.0 8.0 1.0 1.0 2.356194490192345 -3.0 0.0 1.5 1024 -27 64" \
+  "$(code $'print_float(float_power(2.0, 0.5))\nprint_float(float_logarithm(1000.0, 10.0))\nprint_float(float_logarithm(256.0, 2.0))\nprint_float(float_sine(float_pi() /. 2.0))\nprint_float(float_exponential(0.0))\nprint_float(float_angle(1.0, -1.0))\nprint_float(float_floor(-2.5))\nprint_float(float_ceiling(-0.5))\nprint_float(float_remainder(7.5, 2.0))\nprint(integer_power(2, 10))\nprint(integer_power(-3, 3))\nprint(count_bits(-1))' | paste -sd' ')"
+assert_eq "x |> float_round(2) isn't a mix-up, and 2 |> float_round(2) still is one" "2.56|8.0|write 2.0" \
+  "$( (code $'print_float(2.555 |> float_round(2))\nprint_float(2.0 |> float_power(float_round(3.4)))'; code '2 |> float_round(2)' | grep -o 'write 2.0') | paste -sd'|')"
+assert_eq "dates, there and back" '%{"year" => 2026, "month" => 12, "day" => 27, "hour" => 0, "minute" => 0, "second" => 5, "weekday" => 7, "day_of_year" => 361}|1798329600|1798329611|1|1' \
+  "$( (code $'print_value(time_parts_utc(1798329605))\nprint(string_to_time_utc("2026-12-27", "%Y-%m-%d"))\nprint(string_to_time(format_time(1798329611), "%Y-%m-%d %H:%M:%S"))'; code 'string_to_time("2026-02-30", "%Y-%m-%d")' | grep -c "no such date"; code 'string_to_time("2026-02-03x", "%Y-%m-%d")' | grep -c "doesn't look like") | paste -sd'|')"
+assert_eq "random_bytes and time_nanoseconds" "32 1 1" \
+  "$(code $'print(string_length(bytes_to_hex(random_bytes(16))))\nprint(compare_bytes(random_bytes(16), random_bytes(16)) != 0)\na = time_nanoseconds()\nsleep(2)\nprint(time_nanoseconds() - a >= 2000000)' | paste -sd' ')"
+
+# ---- other programs, open files, UDP, the keyboard ----
+
+assert_eq "commands as a list: no shell, exit codes, a program that isn't there" 'a; b $HOME|3|1|command_output: no_such_program: No such file or directory' \
+  "$( (code $'write_string(command_output(["echo", "a; b", "$HOME"]))\nprint(run_command(["sh", "-c", "exit 3"]))\nprint(run_command(["no_such_program"]) < 0)'; code 'command_output(["no_such_program"])' | sed 's/^edit: //;s/, called.*//') | paste -sd'|')"
+assert_eq "start_program: write, read lines, wait" '11|"apple"|"pear"|0|0' \
+  "$(code $'p = start_program(["sort"])\nprint(write_text(map_get(p, "input"), "pear\\napple\\n"))\nclose(map_get(p, "input"))\nfor i in range(3) do: print_value(read_line(map_get(p, "output")))\nprint(wait_program(map_get(p, "pid")))' | paste -sd'|')"
+assert_eq "send_signal, and writing to a program that's gone" "0 143 Broken pipe" \
+  "$(code $'p = start_program(["sleep", "20"])\nprint(send_signal(map_get(p, "pid"), "end"))\nprint(wait_program(map_get(p, "pid")))\nprint_string(error_text(write_text(map_get(p, "input"), "x")))' | paste -sd' ')"
+assert_eq "send_signal never means a whole group of programs" "3" "$(for c in '0, "end"' '-1, 9' '5, "nope"'; do code "send_signal($c)"; done | grep -c '^edit: send_signal: ')"
+assert_eq "settings, folders, copies" "hi there 0 0 /usr 5 File exists hello" \
+  "$(EDIT_COPY="$TMP/copy" code $'c = environment("EDIT_COPY")\nset_environment("EDIT_X", "hi there")\nwrite_string(command_output("echo $EDIT_X"))\nset_environment("EDIT_X", nil)\nprint(environment("EDIT_X"))\nprint(change_folder("/usr"))\nwrite_string(command_output("pwd"))\nwrite_file(c, "hello")\nprint(copy_file(c, c <> "2"))\nprint_string(error_text(copy_file(c, c)))\nprint_string(read_file(c <> "2"))' | paste -sd' ')"
+assert_eq "UDP, and names of computers" '3|<<1, 0, 2>>|1|127.0.0.1|0' \
+  "$(code $'port = 20000 + random(20000)\na = udp_open("127.0.0.1", 0)\nb = udp_open("127.0.0.1", port)\nprint(udp_send(a, "127.0.0.1", port, <<1, 0, 2>>))\nm = udp_receive(b)\nprint_value(map_get(m, "data"))\nprint(udp_send(b, map_get(m, "address"), map_get(m, "port"), "x"))\nprint_string(host_address("localhost"))\nprint_value(host_address(""))' | paste -sd'|')"
+if command -v python3 > /dev/null; then assert_eq "single keys, secrets, the size of the window (tests/keys.py)" "0 failed" "$(python3 tests/keys.py "$BIN" 2>&1)"; fi
+assert_eq "melbox check knows the new ways out of the program" "5" \
+  "$(echo 'start_program("ls"); udp_open("", 0); send_signal(5, 0); copy_file("a", "b"); run_command(["ls", "-l"])' > "$TMP/out.edit"; sandbox/melbox check "$TMP/out.edit" | grep -cE 'start_program|udp_open|send_signal|copy_file|run_command')"
+
+# the package for SQLite, where there is one
+if [[ "$(code $'print(try do: library_open("libsqlite3.so.0") != 0 rescue: 0)')" == 1 ]]; then
+  cat > "$TMP/shop.edit" <<'EOF'
+import sqlite
+db = Sqlite.open(":memory:")
+Sqlite.execute(db, "create table fruit (name text, count integer, price real, data blob)")
+print(Sqlite.execute(db, "insert into fruit values (?, ?, ?, ?)", ["apple", 3, float_to_string(2.5), <<1, 0, 2>>]))
+Sqlite.execute(db, "insert into fruit values (?, ?, ?, ?)", ["x'; drop table fruit; --", 0, Sqlite.null(), ""])
+rows = Sqlite.query(db, "select name, count, data from fruit")
+print_value(rows)
+free_all(rows)
+print_float(map_get(Sqlite.first(db, "select price from fruit", []), "price"))
+print(Sqlite.last_id(db))
+def why(f) do
+  try do
+    f.()
+    "no error"
+  rescue e
+    e
+  end
+end
+print_string(why(func -> Sqlite.query(db, "selec") end))
+print_string(why(func -> Sqlite.query(db, "select ?", []) end))
+print_string(why(func -> Sqlite.query(db, "select 1; select 2") end))
+print_string(why(func -> Sqlite.transaction(db, func ->
+  Sqlite.execute(db, "delete from fruit")
+  raise("changed my mind")
+end) end))
+print(map_get(Sqlite.first(db, "select count(*) as n from fruit", []), "n"))
+print(Sqlite.close(db))
+EOF
+  assert_eq "the package sqlite" "1|[%{\"name\" => \"apple\", \"count\" => 3, \"data\" => <<1, 0, 2>>}, %{\"name\" => \"x'; drop table fruit; --\", \"count\" => 0, \"data\" => \"\"}]|2.5|2|near \"selec\": syntax error, in: selec|1 values belong into this command, not 0: select ?|one command at a time, and this has more: select 1; select 2|changed my mind|2|0" \
+    "$(EDIT_PATH="$PWD/packages" run "$TMP/shop.edit" | paste -sd'|')"
+else
+  echo "SKIP the package sqlite (no libsqlite3)"
+fi
+
 # every word of the language has a color and can be finished with Tab
 missing=
 for word in $(sed -n '/^const char \*special_name/,/^}/p' src/ast.c | grep -oE '"[a-z_]+"' | tr -d '"') $(sed -n '/^static ExTokenKind ex_keyword/,/^}/p' src/syntax_elixir.c | grep -oE '"[a-z]+"' | tr -d '"'); do

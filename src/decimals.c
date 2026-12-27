@@ -119,3 +119,34 @@ int64_t rt_builtin_string_to_float(const char *text) { return word_of(text ? str
 int64_t rt_builtin_float_absolute(int64_t number) { return number & INT64_MAX; }   /* the first bit is the minus sign */
 int64_t rt_builtin_float_minimum(int64_t a, int64_t b) { return float_of(b) < float_of(a) ? b : a; }
 int64_t rt_builtin_float_maximum(int64_t a, int64_t b) { return float_of(b) > float_of(a) ? b : a; }
+
+/* ---------- Curves, powers and logarithms ----------
+ *
+ * All of these are C's own functions. Angles are in radians: a whole turn is 2 *. float_pi(). What has no answer, like the logarithm of a
+ * number below 0, is nan, as with float_sqrt. */
+int64_t rt_builtin_float_pi(void) { return word_of(3.14159265358979323846); }
+int64_t rt_builtin_float_sine(int64_t angle) { return word_of(sin(float_of(angle))); }
+int64_t rt_builtin_float_cosine(int64_t angle) { return word_of(cos(float_of(angle))); }
+int64_t rt_builtin_float_tangent(int64_t angle) { return word_of(tan(float_of(angle))); }
+/* The way back: the angle of the point (x, y). With both of them it's right all around; y / x alone couldn't tell (1, 1) from (-1, -1). */
+int64_t rt_builtin_float_angle(int64_t y, int64_t x) { return word_of(atan2(float_of(y), float_of(x))); }
+int64_t rt_builtin_float_power(int64_t x, int64_t y) { return word_of(pow(float_of(x), float_of(y))); }
+int64_t rt_builtin_float_exponential(int64_t x) { return word_of(exp(float_of(x))); }
+int64_t rt_builtin_float_logarithm(int64_t x) { return word_of(log(float_of(x))); }
+/* log2 and log10 are exact where log(x) / log(base) is off by the last digit: 1000 to the base 10 is 3 */
+int64_t rt_builtin_float_logarithm_to(int64_t x, int64_t base) {
+    double number = float_of(x), to = float_of(base);
+    return word_of(to == 2 ? log2(number) : to == 10 ? log10(number) : log(number) / log(to));
+}
+int64_t rt_builtin_float_floor(int64_t x) { return word_of(floor(float_of(x))); }
+int64_t rt_builtin_float_ceiling(int64_t x) { return word_of(ceil(float_of(x)) + 0.0); }   /* + 0.0: not -0.0 */
+int64_t rt_builtin_float_remainder(int64_t x, int64_t y) { return word_of(fmod(float_of(x), float_of(y))); }   /* like %, with the sign of x */
+
+/* integer_power(2, 10): whole numbers. It wraps around at 64 bits like * does, so it multiplies without a sign. */
+int64_t rt_builtin_integer_power(Runtime *rt, int64_t base, int64_t exponent) {
+    if (exponent < 0) { rt_error(rt, CALLER, "integer_power: %lld is below 0, and the answer would be a fraction (float_power gives one)", (long long)exponent); return 0; }
+    uint64_t result = 1, square = (uint64_t)base;
+    for (; exponent; exponent >>= 1, square *= square) if (exponent & 1) result *= square;
+    return (int64_t)result;
+}
+int64_t rt_builtin_count_bits(int64_t number) { return __builtin_popcountll((uint64_t)number); }

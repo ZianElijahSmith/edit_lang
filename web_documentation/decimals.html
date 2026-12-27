@@ -162,17 +162,27 @@ print_string(float_to_string(root(2.0) -. float_sqrt(2.0), 6))</code></pre>
 1.4142135623746899
 0.000000</samp></pre>
 
-<p>In each round, about twice as many digits are right. <code>float_sqrt</code> gives the same in one instruction of the processor. For <code>sin</code>, <code>pow</code> and the others, call <a href="builtins.html#functions-from-c">the C library</a>:</p>
+<p>In each round, about twice as many digits are right. <code>float_sqrt</code> gives the same in one instruction of the processor. 
+## Angles, powers and logarithms</p>
 
-<pre><code class="edit">sin = library_function(library_open(""), "double sin(double x)")
-pi = 3.141592653589793
+<p>Angles are in radians: a whole turn is <code>2.0 *. float_pi()</code>.</p>
 
-for degrees in [0, 30, 90] do
-  print_string("#{degrees}: #{float_to_string(sin.(integer_to_float(degrees) *. pi /. 180.0), 3)}")
+<pre><code class="edit">for degrees in [0, 30, 90] do
+  print_string("#{degrees}: #{float_to_string(float_sine(integer_to_float(degrees) *. float_pi() /. 180.0), 3)}")
 end</code></pre>
 <pre class="output"><samp>0: 0.000
 30: 0.500
 90: 1.000</samp></pre>
+
+<p><code>float_angle(y, x)</code> is the way back, from a point to its angle. <code>float_power</code> takes any two decimals, and <code>float_logarithm</code> asks which power it was:</p>
+
+<pre><code class="edit"># 100 at 3 percent, after 10 years; and how long until it's 200
+print_float(float_round(100.0 *. float_power(1.03, 10.0), 2))
+print_float(float_round(float_logarithm(2.0, 1.03), 1))</code></pre>
+<pre class="output"><samp>134.39
+23.4</samp></pre>
+
+<p>For whole numbers there's <code>integer_power(2, 10)</code>. Any other function of C is there too: <a href="builtins.html#functions-from-c">library_function</a> fetches it.</p>
 
 <h2 id="decimals-in-files-and-devices"><span class="number">17.5</span> Decimals in files and devices</h2>
 

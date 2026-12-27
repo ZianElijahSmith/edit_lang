@@ -1,7 +1,7 @@
 /* Encrypted connections. tls_connect and tls_accept give an ordinary connection number; tcp_send, tcp_recv, tcp_close
  * and close ask here whether it's one of these.
  *
- * This file, web.h, is used by runtime.c and web.c. */
+ * This file, web.h, is used by outside.c, runtime.c and web.c. */
 #ifndef EDIT_WEB_H
 #define EDIT_WEB_H
 

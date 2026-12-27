@@ -128,7 +128,27 @@ print_string("#{lines} lines, #{words} words")</code></pre>
   3  
 3 lines, 6 words</samp></pre>
 
-<h2 id="files"><span class="number">9.4</span> Files</h2>
+<h2 id="one-key-at-a-time"><span class="number">9.4</span> One key at a time</h2>
+
+<p><code>read_line</code> waits for Enter. <code>read_key()</code> doesn't: it gives each key at once, and doesn't show it. Letters are themselves, and the others have names, such as <code>"up"</code>, <code>"enter"</code>, <code>"escape"</code>, <code>"f1"</code> or <code>"ctrl+x"</code>. With a number, it waits only so many milliseconds and then gives nil, so a game can go on without you:</p>
+
+<p class="file">mole.edit</p>
+<pre><code class="edit"># A mole looks out of one of 9 holes. Hit it with the number of the hole, before it's gone.
+hits = 0
+for round in range(10) do
+  hole = random(9) + 1
+  field = string_repeat(". ", hole - 1) &lt;&gt; "m " &lt;&gt; string_repeat(". ", 9 - hole)
+  write_string("\r#{field}  #{hits} hits ")
+  key = read_key(1200)
+  if key and string_equal(key, "#{hole}") do: hits += 1
+end
+print_string("\nYou got #{hits} of 10.")</code></pre>
+
+<p><code>\r</code> goes back to the start of the line, so the mole always sits in the same one. <code>window_size()</code> says how much room there is: a map with <code>"width"</code> and <code>"height"</code>, or nil if there's no window. And <code>read_secret("Password: ")</code> reads a line without showing it.</p>
+
+<p class="like"><strong>Python</strong>Python has <code>getpass</code> for the last one. For single keys you'd switch the terminal over by hand, with <code>termios</code>, and have to switch it back when something goes wrong. Edit does that around each <code>read_key</code>.</p>
+
+<h2 id="files"><span class="number">9.5</span> Files</h2>
 
 <p>For most files, these are enough:</p>
 
@@ -238,7 +258,7 @@ end</code></pre>
 <b>$ </b><code class="sh">edit_lang todo.edit done 7</code>
 <samp>edit: todo.edit: there's no number 7, called from top level, line 27</samp></pre>
 
-<h2 id="files-step-by-step"><span class="number">9.5</span> Files, step by step</h2>
+<h2 id="files-step-by-step"><span class="number">9.6</span> Files, step by step</h2>
 
 <p>To read a part of a file, open it, and move bytes between the file and memory yourself:</p>
 
@@ -299,7 +319,60 @@ No such file or directory</samp></pre>
 
 <p class="note careful"><strong>Careful</strong> <code>read_file</code> is different: it stops with an error when it can't read the file. <code>write_file</code>, <code>open</code> and most others give a negative number, so look at what they give when it matters.</p>
 
-<h2 id="json"><span class="number">9.6</span> JSON</h2>
+<h2 id="patterns"><span class="number">9.7</span> Patterns</h2>
+
+<p><code>string_find</code> looks for a text that you know. A pattern says what a text looks like:</p>
+
+<pre><code class="edit">print_value(string_match("born 1815 in London", ~r/\d+/))
+print_value(string_match("born 1815 in London", ~r/(\w+) in (\w+)/))
+print_value(string_match("no number here", ~r/\d+/))</code></pre>
+<pre class="output"><samp>["1815"]
+["1815 in London", "1815", "London"]
+0</samp></pre>
+
+<p><code>string_match</code> gives a list: first everything that fits, then what each pair of <code>( )</code> got. If nothing fits, it gives nil. <code>~r/.../</code> is an ordinary text, but a backslash in it is only a backslash. If there's a <code>/</code> in your pattern, write <code>~r"..."</code> or <code>~r|...|</code>.</p>
+
+<div class="wide"><table>
+<thead><tr><th>Pattern</th><th>What fits</th></tr></thead>
+<tbody>
+<tr><td><code>.</code></td><td>any letter but a line end</td></tr>
+<tr><td><code>\d</code> <code>\w</code> <code>\s</code></td><td>a digit; a letter, digit or <code>_</code>; a blank. <code>\D</code> <code>\W</code> <code>\S</code> are the opposite</td></tr>
+<tr><td><code>[a-f_]</code> <code>[^a-f_]</code></td><td>one of these; none of these</td></tr>
+<tr><td><code>x*</code> <code>x+</code> <code>x?</code></td><td>any number of <code>x</code>, also none; at least one; one or none</td></tr>
+<tr><td><code>x{2}</code> <code>x{2,5}</code></td><td>exactly 2; 2 to 5</td></tr>
+<tr><td><code>x*?</code> <code>x+?</code></td><td>as few as possible</td></tr>
+<tr><td><code>(...)</code> <code>(?:...)</code></td><td>a group that you get; one that you don't</td></tr>
+<tr><td><code>a&#124;b</code></td><td><code>a</code> or <code>b</code></td></tr>
+<tr><td><code>^</code> <code>$</code> <code>\b</code></td><td>the start; the end; the edge of a word</td></tr>
+<tr><td><code>(?i)</code> in front</td><td>capitals don't matter</td></tr>
+</tbody></table></div>
+
+<p><code>string_matches</code> finds all of them, <code>string_split_match</code> cuts at them, and <code>string_replace_match</code> changes them. In the new text, <code>$1</code> is the first group. Or give it a function:</p>
+
+<pre><code class="edit">for m in string_matches("tea=2, milk=11", ~r/(\w+)=(\d+)/) do
+  print_string("#{list_get(m, 2)} x #{list_get(m, 1)}")
+end
+
+print_value(string_split_match("one  two, three", ~r/[\s,]+/))
+print_string(string_replace_match("2026-12-27", ~r/(\d+)-(\d+)-(\d+)/, "$2/$3/$1"))
+print_string(string_replace_match("3 cats and 14 dogs", ~r/\d+/, func m -&gt; "#{string_to_integer(list_get(m, 0)) * 2}" end))</code></pre>
+<pre class="output"><samp>2 x tea
+11 x milk
+["one", "two", "three"]
+12/27/2026
+6 cats and 28 dogs</samp></pre>
+
+<p>To ask whether a whole text looks right, put <code>^</code> and <code>$</code> around the pattern:</p>
+
+<pre><code class="edit">def is_time(text) do: string_match(text, ~r/^([01]\d|2[0-3]):[0-5]\d$/) != nil
+print(is_time("09:30"))
+print(is_time("25:00"))</code></pre>
+<pre class="output"><samp>1
+0</samp></pre>
+
+<p class="like"><strong>Python, Elixir</strong>This is <code>re</code> in Python and <code>Regex</code> in Elixir, where <code>~r/.../</code> is written the same. Those try one way after the other, and with a pattern like <code>(a+)+b</code> that can take years. Edit follows all ways at the same time, like Go, so no pattern can hang your program. In return there's no <code>\1</code> inside a pattern.</p>
+
+<h2 id="json"><span class="number">9.8</span> JSON</h2>
 
 <pre><code class="edit">person = json_to_value("""
   {"name": "Ada", "born": 1815, "friends": ["Mary", "Charles"], "alive": false}
@@ -340,7 +413,7 @@ print_string(read_file("unread.json"))</code></pre>
 
 <p class="like"><strong>Python</strong><code>json_to_value</code> is Python's <code>json.loads</code>, and <code>value_to_json</code> is <code>json.dumps</code>.</p>
 
-<h2 id="the-web"><span class="number">9.7</span> The web</h2>
+<h2 id="the-web"><span class="number">9.9</span> The web</h2>
 
 <pre><code class="edit">page = http_get("https://example.com/")
 print(map_get(page, "status"))
@@ -349,6 +422,13 @@ print_string(map_get(page, "body"))</code></pre>
 <p>(This one wasn't run for this page, because it needs the network.)</p>
 
 <p><code>http_get</code> gives a map with <code>"status"</code>, <code>"headers"</code> and <code>"body"</code>. It checks the certificate of an https site, and it needs the OpenSSL library, which nearly every Linux has. <code>http_request(method, url, headers, body)</code> does the same for <code>"POST"</code> and others.</p>
+
+<p>Some signs mean something in an address. <code>url_encode</code> makes a text safe for it, and <code>html_escape</code> does the same for a web page:</p>
+
+<pre><code class="edit">print_string("https://example.com/find?q=" &lt;&gt; url_encode("salt &amp; pepper"))
+print_string(html_escape("&lt;b&gt;Tom &amp; Jerry&lt;/b&gt;"))</code></pre>
+<pre class="output"><samp>https://example.com/find?q=salt%20%26%20pepper
+&amp;lt;b&amp;gt;Tom &amp;amp; Jerry&amp;lt;/b&amp;gt;</samp></pre>
 
 <p class="like"><strong>Python, C</strong>Like <code>requests.get</code> in Python, but built in. It has no time limit: if a server never answers, Ctrl+C stops the program.</p>
 
@@ -395,6 +475,56 @@ print_string(map_get(answer, "body"))</code></pre>
 {"got":"{\"note\":\"bring a coat\"}"}</samp></pre>
 
 <p>For another protocol than HTTP, <code>tcp_connect</code> opens a plain connection, and <code>tls_connect</code> an encrypted one. Then <code>tcp_send</code>, <code>tcp_recv</code> and <code>tcp_close</code> do the rest.</p>
+
+<h2 id="small-packets-udp"><span class="number">9.10</span> Small packets: UDP</h2>
+
+<p>With UDP there's no connection: a program sends a packet to an address and a port, and that's it. It's quick, and good for games and for devices in your home. But a packet can get lost, and nobody tells you.</p>
+
+<pre><code class="edit">here = udp_open("127.0.0.1", 48555)
+other = udp_open("127.0.0.1", 0)
+
+udp_send(other, "127.0.0.1", 48555, "anybody there?")
+packet = udp_receive(here)
+print_string(map_get(packet, "data"))
+
+udp_send(here, map_get(packet, "address"), map_get(packet, "port"), "yes!")
+print_string(map_get(udp_receive(other), "data"))</code></pre>
+<pre class="output"><samp>anybody there?
+yes!</samp></pre>
+
+<p>Port 0 means that any free port will do. The packet says where it came from, so an answer can go back. <code>host_address("example.com")</code> looks up the address of a name.</p>
+
+<h2 id="a-database"><span class="number">9.11</span> A database</h2>
+
+<p>A file with JSON is fine for a list of things to do. For thousands of things, or for questions like "which of them cost more than 2 and are nearly gone?", there's a database. The <a href="packages.html">package</a> <code>sqlite</code> comes with edit, in its folder <code>packages</code>. It uses the library SQLite, which most systems have, and keeps everything in one file, without a server:</p>
+
+<pre class="session"><b>$ </b><code class="sh">mkdir -p packages</code>
+<b>$ </b><code class="sh">cp -r /home/gnunix/edit_lang/packages/sqlite packages/</code></pre>
+
+<p class="file">shop.edit</p>
+<pre><code class="edit">import sqlite
+
+db = Sqlite.open("shop.db")
+Sqlite.execute(db, "create table if not exists fruit (name text, count integer, price real)")
+
+Sqlite.transaction(db, func -&gt;
+  for item in [["apple", 3, "0.5"], ["melon", 1, "2.75"], ["mango", 8, "2.25"]] do
+    Sqlite.execute(db, "insert into fruit values (?, ?, ?)", item)
+  end
+end)
+
+for row in Sqlite.query(db, "select * from fruit where price &gt; ? order by name", [2]) do
+  print_string("#{map_get(row, "count")} x #{map_get(row, "name")} at #{float_to_string(map_get(row, "price"), 2)}")
+end
+Sqlite.close(db)</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang shop.edit</code>
+<samp>8 x mango at 2.25
+1 x melon at 2.75</samp></pre>
+
+<p>Each row is a map. A decimal goes in as a text, because a word doesn't say whether it's a decimal; it comes out as a decimal. After an error, <code>transaction</code> takes back everything that was done in it.</p>
+
+<p class="note careful"><strong>Careful</strong> Put values into the list, with a <code>?</code> for each, and never into the command with <code>#{...}</code>. Otherwise someone could type a name like <code>x'; drop table fruit; --</code> and delete your table.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="packages.html"><span>Previous</span> Packages: using other people's code</a>

@@ -1,7 +1,7 @@
 /* Functions as values: func x -> x * 2 end, and the functions of C libraries.
  *
- * This file, functions.c, is used by arm64.c, builtins.c, codegen.c, image.c, library.c, own_code.c, prompt.c and runtime.c. What
- * they use is declared in edit.h. */
+ * This file, functions.c, is used by arm64.c, builtins.c, codegen.c, image.c, library.c, own_code.c, patterns.c, prompt.c and
+ * runtime.c. What they use is declared in edit.h. */
 #include "edit.h"
 #include "builtins.h"
 #include "colors.h"

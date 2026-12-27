@@ -111,7 +111,10 @@ static bool is_long_quote(const char *code, size_t at, size_t end) { return at +
 /* Where the } of a #{ is, or "end": the same way as skip_interpolation in syntax_elixir.c, past braces and texts inside it */
 static size_t inserted_end(const char *code, size_t at, size_t end, int depth) {
     for (int braces = 1; at < end; at++) {
-        if (code[at] == '{') braces++;
+        bool ends;
+        size_t raw = code[at] == '~' ? raw_text_length(code + at, end - at, &ends) : 0;
+        if (raw) at += raw - 1;
+        else if (code[at] == '{') braces++;
         else if (code[at] == '}' && --braces == 0) return at;
         else if (code[at] == '"') {
             if (is_long_quote(code, at, end)) {   /* """ ... """ */
@@ -168,7 +171,12 @@ static size_t color_part(const char *code, size_t at, size_t end, unsigned char 
             if (unfinished) return start;
             continue;
         }
-        if (c == '#') {
+        bool ends;
+        size_t raw = c == '~' ? raw_text_length(code + at, end - at, &ends) : 0;
+        if (raw) {
+            at += raw;
+            which = COLOR_STRING;
+        } else if (c == '#') {
             while (at < end && code[at] != '\n') at++;
             which = COLOR_COMMENT;
         } else if (isdigit((unsigned char)c)) {

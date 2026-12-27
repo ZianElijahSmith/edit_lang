@@ -1,7 +1,7 @@
 /* Builtins that need nothing from the engine but memory: lists, maps, text, time, and the system.
  *
  * This file, library.c, is used by arm64.c, builtins.c, codegen.c, disassemble.c, elf.c, forensics.c, hardware.c, image.c, json.c,
- * processes.c, prompt.c, runtime.c and web.c. What they use is declared in edit.h. */
+ * outside.c, patterns.c, processes.c, prompt.c, runtime.c and web.c. What they use is declared in edit.h. */
 #include "edit.h"
 #include "image.h"
 
@@ -1228,6 +1228,16 @@ int64_t rt_builtin_absolute(int64_t number) { return number < 0 ? (int64_t)(0 - 
 int64_t rt_builtin_minimum(int64_t a, int64_t b) { return b < a ? b : a; }
 int64_t rt_builtin_maximum(int64_t a, int64_t b) { return b > a ? b : a; }
 
+/* kind_of(x): what edit knows about this word. A word has no type of its own; edit looks whether it handed out something at this address. So a
+ * decimal is a "number", and so is an address that came from C. */
+int64_t rt_builtin_kind_of(Runtime *rt, int64_t value) {
+    static const char *const NAMES[] = {
+        [HANDED_NONE] = "number", [HANDED_MEMORY] = "memory", [HANDED_TEXT] = "text", [HANDED_LITERAL] = "text", [HANDED_BYTES] = "binary",
+        [HANDED_LIST] = "list", [HANDED_MAP] = "map", [HANDED_FUNCTION] = "function",
+    };
+    return rt_intern_string(rt, NAMES[rt_kind_of(value)]);
+}
+
 /* ---------- assert ---------- */
 
 /* One side of a failed comparison, for the message. */
@@ -1290,6 +1300,49 @@ int64_t rt_builtin_format_time_as(Runtime *rt, int64_t seconds, const char *form
 int64_t rt_builtin_format_time_utc(Runtime *rt, int64_t seconds) { return time_as(rt, CALLER, "format_time_utc", seconds, "%Y-%m-%d %H:%M:%S", true); }
 int64_t rt_builtin_format_time_utc_as(Runtime *rt, int64_t seconds, const char *format) { return time_as(rt, CALLER, "format_time_utc", seconds, format, true); }
 
+/* The parts of a moment as a map. "weekday" is 1 for Monday to 7 for Sunday, as the international standard counts them; C has 0 for Sunday. */
+static int64_t parts_of(Runtime *rt, void *caller, const char *who, int64_t seconds, bool utc) {
+    time_t when = (time_t)seconds;
+    struct tm parts;
+    if (!(utc ? gmtime_r(&when, &parts) : localtime_r(&when, &parts))) { rt_error(rt, caller, "%s: %lld seconds is no date", who, (long long)seconds); return 0; }
+    int64_t map = rt_map_new();
+    rt_map_put(rt, map, "year", (int64_t)parts.tm_year + 1900);
+    rt_map_put(rt, map, "month", parts.tm_mon + 1);
+    rt_map_put(rt, map, "day", parts.tm_mday);
+    rt_map_put(rt, map, "hour", parts.tm_hour);
+    rt_map_put(rt, map, "minute", parts.tm_min);
+    rt_map_put(rt, map, "second", parts.tm_sec);
+    rt_map_put(rt, map, "weekday", parts.tm_wday ? parts.tm_wday : 7);
+    rt_map_put(rt, map, "day_of_year", parts.tm_yday + 1);
+    return map;
+}
+int64_t rt_builtin_time_parts(Runtime *rt, int64_t seconds) { return parts_of(rt, CALLER, "time_parts", seconds, false); }
+int64_t rt_builtin_time_parts_utc(Runtime *rt, int64_t seconds) { return parts_of(rt, CALLER, "time_parts_utc", seconds, true); }
+
+/* string_to_time("2026-12-27", "%Y-%m-%d"): the way back from format_time. The whole text has to fit. A day that no month has, like February 30,
+ * is an error too: timegm would silently make March 2 of it, so the date is worked out in both directions and compared. */
+static int64_t read_time(Runtime *rt, void *caller, const char *who, const char *text, const char *format, bool utc) {
+    struct tm parts = { .tm_mday = 1, .tm_year = 70, .tm_isdst = -1 }, again;   /* what the format doesn't have: midnight, January 1, 1970. -1: C finds out about summer time */
+    const char *rest = strptime(text, format, &parts);
+    if (!rest || *rest) { rt_error(rt, caller, "%s: \"%.60s\" doesn't look like \"%.60s\"", who, text, format); return 0; }
+    struct tm asked = parts;
+    time_t when = utc ? timegm(&parts) : mktime(&parts);
+    if (!(utc ? gmtime_r(&when, &again) : localtime_r(&when, &again)) || again.tm_mday != asked.tm_mday || again.tm_mon != asked.tm_mon) {
+        rt_error(rt, caller, "%s: there's no such date: \"%.60s\"", who, text);
+        return 0;
+    }
+    return (int64_t)when;
+}
+int64_t rt_builtin_string_to_time(Runtime *rt, const char *text, const char *format) { return read_time(rt, CALLER, "string_to_time", text, format, false); }
+int64_t rt_builtin_string_to_time_utc(Runtime *rt, const char *text, const char *format) { return read_time(rt, CALLER, "string_to_time_utc", text, format, true); }
+
+/* time_nanoseconds(): a clock that only goes forward, for measuring. Its start means nothing, but nobody can set it back. */
+int64_t rt_builtin_time_nanoseconds(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
 /* ---------- Input, time, chance ---------- */
 
 /* A line from the keyboard (or a pipe) as new text, without its end; 0 when there's no more. */
@@ -1347,6 +1400,19 @@ int64_t rt_builtin_random(Runtime *rt, int64_t limit) {
     return (int64_t)(value % (uint64_t)limit);
 }
 
+/* random_bytes(16): a new binary that nobody can guess, for keys and tokens. */
+int64_t rt_builtin_random_bytes(Runtime *rt, int64_t count) {
+    if (count < 0 || count > 1 << 24) { rt_error(rt, CALLER, "random_bytes: 0 to %d bytes, not %lld", 1 << 24, (long long)count); return 0; }
+    char *made = rt_take_memory((size_t)count + 1);
+    for (size_t done = 0; done < (size_t)count;) {
+        ssize_t got = syscall(SYS_getrandom, made + done, (size_t)count - done, 0);
+        if (got > 0) done += (size_t)got;
+        else if (errno != EINTR) { free(made); rt_error(rt, CALLER, "random_bytes: %s", strerror(errno)); return 0; }
+    }
+    made[count] = '\0';
+    return rt_hand_out(made, HANDED_BYTES, (size_t)count);
+}
+
 /* ---------- The system ---------- */
 
 /* environment("HOME"): a setting of the shell, or 0. */
@@ -1355,37 +1421,6 @@ int64_t rt_builtin_environment(const char *name) {
     if (!value) return 0;
     Text text = { 0 };
     text_add(&text, value, strlen(value));
-    return text_done(&text);
-}
-
-/* What a command ended with: its exit code, or 128 + the signal that stopped it (as in a shell). */
-static int64_t exit_code_of(int status) { return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status); }
-
-/* run_command("ls"): the shell runs it, and its output goes to the screen. Never put text from someone else in there: the shell would run what's
- * in it. */
-int64_t rt_builtin_run_command(const char *command) {
-    fflush(stdout);
-    int status = system(command ? command : "");
-    rt_line_ended();
-    return status == -1 ? -errno : exit_code_of(status);
-}
-
-/* command_output("ls"): the same, but what it prints comes back as a text. */
-int64_t rt_builtin_command_output(Runtime *rt, const char *command) {
-    fflush(stdout);
-    FILE *output = popen(command ? command : "", "r");
-    if (!output) { rt_error(rt, CALLER, "command_output: %s", strerror(errno)); return 0; }
-    Text text = { 0 };
-    char buffer[4096];
-    int file = fileno(output);
-    for (;;) {
-        ssize_t count = read(file, buffer, sizeof(buffer));
-        if (count < 0 && errno == EINTR && !rt_stop_wanted()) continue;
-        if (count <= 0) break;
-        if (memchr(buffer, 0, (size_t)count)) text.bytes = true;
-        text_add(&text, buffer, (size_t)count);
-    }
-    pclose(output);
     return text_done(&text);
 }
 

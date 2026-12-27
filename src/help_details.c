@@ -876,12 +876,12 @@ const HelpDetail HELP_DETAILS[] = {
       "float_to_integer float_to_string" },
     { "float_sqrt",
       "The square root of a decimal: the number that gives x when you multiply it by itself. For a number below "
-      "0 it gives nan. For other functions, like sin and pow, use library_function.",
+      "0 it gives nan.",
       "print_float(float_sqrt(9.0))        # 3.0\n"
       "a = 3.0\n"
       "b = 4.0\n"
       "print_float(float_sqrt(a *. a +. b *. b))  # 5.0\n",
-      "+. library_function" },
+      "+. float_power" },
     { "float_absolute",
       "The decimal without its minus. For a whole number, use absolute. To ask whether two decimals are "
       "nearly the same, compare their difference with something small.",
@@ -1535,14 +1535,17 @@ const HelpDetail HELP_DETAILS[] = {
     { "run_command",
       "Runs a command as if you had typed it in a shell, and waits until it's done. What it prints goes to "
       "the screen. It gives the command's exit code: 0 is fine, and 127 means there's no such command.\n"
-      "Never put a text from someone else into a command: \"; rm -rf ~\" in it would run too.",
+      "Never put a text from someone else into a command: \"; rm -rf ~\" in it would run too. Give a list "
+      "instead, the program and its words: then there's no shell, and every word stays one word. If there's no "
+      "such program, a list gives an error code.",
       "print(run_command(\"test -d /\"))     # 0\n"
+      "print(run_command([\"test\", \"-d\", \"/; no\"]))  # 1\n"
       "print(run_command(\"exit 3\"))        # 3\n",
       "command_output exit system_call" },
     { "command_output",
       "Runs a command and gives you what it printed, as a new text, instead of showing it. The new line at "
       "the end is still in it. The same warning goes for it: never put a text from someone else into a "
-      "command.",
+      "command, but give a list: command_output([\"ls\", folder]).",
       "text = command_output(\"echo hello\")\n"
       "print(string_length(text))          # 6\n"
       "print_string(string_replace(text, \"\\n\", \"\"))  # hello\n"
@@ -1894,6 +1897,289 @@ const HelpDetail HELP_DETAILS[] = {
       "text = read_file(\"help_snapshot.edit\")\n"
       "print(string_contains(text, \"x + 5\"))  # 1\n",
       "source load_file alter" },
+    { "~r",
+      "A pattern describes what a text can look like, for string_match, string_matches, "
+      "string_replace_match and string_split_match. ~r/.../ is an ordinary text in which a backslash is "
+      "only a backslash, so you don't have to write \"\\d\". With a / in it, use ~r\"...\" or ~r|...|.\n"
+      "  .        any letter but a line end      \\d \\w \\s   a digit; a letter, digit or _; a blank\n"
+      "  [a-z_]   one of these                   [^a-z]     none of these; \\D \\W \\S too\n"
+      "  x*       any number of x, also none     x+ x?      at least one; one or none\n"
+      "  x{2,5}   2 to 5 of them                 x*? x+?    as few as possible\n"
+      "  ( )      a group, which you get too     (?: )      a group only for * and |\n"
+      "  a|b      a or b                         ^ $ \\b     start, end, edge of a word\n"
+      "In front of it all, (?i) makes capitals the same as small letters, (?m) lets ^ and $ fit at every "
+      "line, and (?s) lets . fit a line end.",
+      "print_string(~r/\\d+/)               # \\d+\n"
+      "print_value(string_match(\"room 12\", ~r/\\d+/))  # [\"12\"]\n"
+      "print_value(string_match(\"Hello\", ~r/(?i)HELLO/))  # [\"Hello\"]\n",
+      "string_match string_matches string_replace_match string_split_match" },
+    { "string_match",
+      "Looks for the first place that fits a pattern (:help ~r). It gives a list: item 0 is everything that "
+      "fits, item 1 what the first ( ) got, and so on. A group that wasn't used is nil. If nothing fits, "
+      "the answer is nil, so it also works in an if. For the whole text, put ^ and $ around the pattern.\n"
+      "It takes about as long as the text is, whatever the pattern: no pattern can make it hang.",
+      "m = string_match(\"born 1815\", ~r/(\\w+) (\\d+)/)\n"
+      "print_value(m)                      # [\"born 1815\", \"born\", \"1815\"]\n"
+      "if string_match(\"abc\", ~r/^\\d+$/) do: print(1) else: print(0)  # 0\n"
+      "free_all(m)\n",
+      "string_matches string_find ~r" },
+    { "string_matches",
+      "Every place that fits the pattern, one behind the other: a list with what string_match gives for "
+      "each. [] if there's none.",
+      "for m in string_matches(\"a=1, b=22\", ~r/(\\w)=(\\d+)/) do: print_string(list_get(m, 2))  # 1, 22\n",
+      "string_match list_map ~r" },
+    { "string_replace_match",
+      "A new text in which every match has been changed. In the new text, $1 is what the first ( ) got, $0 "
+      "the whole match, and $$ a $. Or give a function: it gets the list that string_match gives, and its "
+      "answer, a text, goes in.",
+      "print_string(string_replace_match(\"2026-12-27\", ~r/(\\d+)-(\\d+)-(\\d+)/, \"$2/$3/$1\"))  # 12/27/2026\n"
+      "twice = func m -> \"#{string_to_integer(list_get(m, 0)) * 2}\" end\n"
+      "print_string(string_replace_match(\"3 cats, 4 dogs\", ~r/\\d+/, twice))  # 6 cats, 8 dogs\n",
+      "string_replace string_match ~r" },
+    { "string_split_match",
+      "Like string_split, but the separator is a pattern: any number of blanks, or a comma with or without "
+      "one.",
+      "print_value(string_split_match(\"one  two, three\", ~r/[\\s,]+/))  # [\"one\", \"two\", \"three\"]\n",
+      "string_split list_join ~r" },
+    { "string_letters",
+      "Counts letters, where string_length counts bytes. In UTF-8, é has two bytes and an emoji four.",
+      "print(string_length(\"café\"))        # 5\n"
+      "print(string_letters(\"café\"))       # 4\n",
+      "string_length string_pad" },
+    { "letter_to_integer integer_to_letter",
+      "Every letter has a number in Unicode, which is also what stands in \\u in JSON. letter_to_integer "
+      "gives that of the first letter, or -1 for an empty text. integer_to_letter gives the letter as a new "
+      "text.",
+      "print(letter_to_integer(\"A\"))       # 65\n"
+      "print(letter_to_integer(\"é\"))       # 233\n"
+      "print_string(integer_to_letter(8364))  # €\n",
+      "string_byte string_letters" },
+    { "url_encode url_decode",
+      "Some signs mean something in a web address: & and = and ? and the blank. url_encode writes them as % "
+      "and two hex digits. Use it for each name and value that you put into an address, but not for the "
+      "whole address. url_decode is the way back, and also reads what a form sends.",
+      "print_string(\"https://example.org/find?q=\" <> url_encode(\"salt & pepper\"))  # https://example.org/find?q=salt%20%26%20pepper\n"
+      "print_string(url_decode(\"a%20b+c\"))  # a b c\n",
+      "http_get http_request html_escape" },
+    { "html_escape",
+      "Makes a text harmless for a web page: < > & and both quotes become &lt; and so on. Use it for every "
+      "text from someone else, or a visitor could put a program of their own into your page.",
+      "print_string(html_escape(\"<b>Tom & Jerry</b>\"))  # &lt;b&gt;Tom &amp; Jerry&lt;/b&gt;\n",
+      "url_encode string_replace" },
+    { "kind_of",
+      "What edit knows about a value. A word in memory has no type: edit looks whether it has handed out "
+      "something at this address. So a decimal is a \"number\", like the address of something in C.\n"
+      "The answer is a text, so compare it with string_equal.",
+      "print_string(kind_of(5))            # number\n"
+      "print_string(kind_of(\"five\"))       # text\n"
+      "print_string(kind_of([5]))          # list\n"
+      "def size(x) do: if string_equal(kind_of(x), \"list\") do: list_length(x) else: 1\n"
+      "print(size([1, 2, 3]))              # 3\n",
+      "print_value string_equal" },
+    { "integer_power",
+      "x times itself, n times. If the answer doesn't fit in 64 bits, the upper bits are lost, as with *. "
+      "For a power below 0 or with a point, use float_power.",
+      "print(integer_power(2, 10))         # 1024\n"
+      "print(integer_power(-3, 3))         # -27\n",
+      "float_power * <<" },
+    { "count_bits",
+      "How many of the 64 bits are 1. For two words x and y, count_bits(x ^ y) says in how many bits they "
+      "differ.",
+      "print(count_bits(0b1011))           # 3\n"
+      "print(count_bits(-1))               # 64\n",
+      "bits & ^" },
+    { "float_pi",
+      "Pi, half the length around a circle with the radius 1.",
+      "print_float(float_pi())             # 3.141592653589793\n",
+      "float_sine float_cosine" },
+    { "float_sine float_cosine float_tangent",
+      "Of an angle in radians: a whole turn is 2.0 *. float_pi(). From degrees, it's x *. float_pi() /. "
+      "180.0. The pixels of a circle are cosine for x and sine for y.",
+      "print_float(float_sine(float_pi() /. 2.0))   # 1.0\n"
+      "print_float(float_cosine(0.0))      # 1.0\n"
+      "print_float(float_round(float_tangent(float_pi() /. 4.0), 6))  # 1.0\n",
+      "float_angle float_pi" },
+    { "float_angle",
+      "The angle from the middle, (0, 0), to the point (x, y), in radians. Mind the order: y comes first, "
+      "as with atan2 in C.",
+      "print_float(float_angle(1.0, 1.0) *. 180.0 /. float_pi())  # 45.0\n",
+      "float_tangent float_pi" },
+    { "float_power",
+      "x to the power of y, and both can have a point: 0.5 gives the square root.",
+      "print_float(float_power(2.0, 0.5))  # 1.4142135623730951\n"
+      "print_float(100.0 *. float_power(1.03, 10.0) |> float_round(2))  # 134.39\n",
+      "integer_power float_sqrt float_exponential" },
+    { "float_exponential",
+      "e to the power of x; e is 2.718281828459045.",
+      "print_float(float_exponential(0.0))  # 1.0\n",
+      "float_logarithm float_power" },
+    { "float_logarithm",
+      "To which power something has to be taken to get x. With one argument that's e, with two it's the "
+      "base you give: 10.0 for the number of digits, 2.0 for bits. Below 0 there's no answer, so it gives "
+      "nan.",
+      "print_float(float_logarithm(1.0))   # 0.0\n"
+      "print_float(float_logarithm(1000.0, 10.0))  # 3.0\n"
+      "print_float(float_logarithm(256.0, 2.0))  # 8.0\n",
+      "float_exponential float_power" },
+    { "float_floor float_ceiling",
+      "The next whole number below or above, still as a decimal. float_to_integer makes a whole number of "
+      "it. That one alone only cuts off what's behind the point, which is something else below 0.",
+      "print_float(float_floor(-2.5))      # -3.0\n"
+      "print_float(float_ceiling(2.1))     # 3.0\n"
+      "print(float_to_integer(-2.5))       # -2\n",
+      "float_round float_to_integer" },
+    { "float_remainder",
+      "What's left of x when y has been taken away as often as possible. It has the sign of x, like %.",
+      "print_float(float_remainder(7.5, 2.0))  # 1.5\n",
+      "% float_floor" },
+    { "time_nanoseconds",
+      "A clock for measuring, in billionths of a second. Only the difference between two calls means "
+      "something. Unlike time_milliseconds it never jumps when the clock of the computer is set.",
+      "start = time_nanoseconds()\n"
+      "sleep(2)\n"
+      "print((time_nanoseconds() - start) / 1000000 >= 2)  # 1\n",
+      "time_milliseconds time" },
+    { "time_parts time_parts_utc",
+      "A moment in its parts: \"year\", \"month\", \"day\", \"hour\", \"minute\", \"second\", \"weekday\" and "
+      "\"day_of_year\". Monday is weekday 1, Sunday 7. time_parts uses the time zone of the computer, and "
+      "time_parts_utc is the same everywhere.",
+      "t = time_parts_utc(0)\n"
+      "print(map_get(t, \"year\"))           # 1970\n"
+      "print(map_get(t, \"weekday\"))        # 4\n",
+      "format_time string_to_time time" },
+    { "string_to_time string_to_time_utc",
+      "Reads a date, the way back from format_time: %Y %m %d %H %M %S are year, month, day, hour, minute "
+      "and second. The whole text has to fit the format, or it's an error, and so is a day that doesn't "
+      "exist. With two moments you can calculate: a day has 86400 seconds.",
+      "a = string_to_time_utc(\"2026-12-27\", \"%Y-%m-%d\")\n"
+      "b = string_to_time_utc(\"2027-01-01\", \"%Y-%m-%d\")\n"
+      "print((b - a) / 86400)              # 5\n"
+      "print(try do: string_to_time_utc(\"2026-02-30\", \"%Y-%m-%d\") rescue: -1)  # -1\n",
+      "format_time time_parts" },
+    { "random_bytes",
+      "A new binary of bytes from Linux that nobody can guess: for a key, a token or a salt. bytes_to_hex "
+      "and bytes_to_base64 make a text of it.",
+      "token = bytes_to_hex(random_bytes(16))\n"
+      "print(string_length(token))         # 32\n",
+      "random bytes_to_hex" },
+    { "start_program",
+      "Starts another program and goes on at once, while run_command waits. The command is a list, or a "
+      "text for the shell. It gives a map: \"pid\" is its number, and \"input\" and \"output\" are open files. "
+      "What you write to \"input\" it reads as if it were typed; what it prints you read from \"output\".\n"
+      "Many programs only start when their input ends: close it when you've written everything. At the end, "
+      "close \"output\" and call wait_program, or the ended program stays in the list of Linux. If neither "
+      "side reads, both wait for ever: so read what a program prints before you write a lot more.",
+      "p = start_program([\"sort\"])\n"
+      "write_text(map_get(p, \"input\"), \"pear\\napple\\n\")\n"
+      "close(map_get(p, \"input\"))\n"
+      "print_string(read_line(map_get(p, \"output\")))  # apple\n"
+      "close(map_get(p, \"output\"))\n"
+      "print(wait_program(map_get(p, \"pid\")))  # 0\n",
+      "wait_program write_text read_line run_command" },
+    { "wait_program",
+      "Waits until a program from start_program ends, and gives its exit code. If a signal ended it, that's "
+      "128 and the signal: 143 for \"end\". For a program that this one didn't start, it's an error code.",
+      "p = start_program([\"sh\", \"-c\", \"exit 3\"])\n"
+      "print(wait_program(map_get(p, \"pid\")))  # 3\n",
+      "start_program send_signal" },
+    { "send_signal",
+      "Sends a program a signal: \"end\" asks it to stop, and it can still save something; \"kill\" stops it at "
+      "once; \"interrupt\" is Ctrl+C; \"pause\" and \"continue\" hold it and let it go on; \"reload\" makes many "
+      "servers read their settings again. \"user_1\", \"user_2\" and a number work too, and 0 only asks whether "
+      "the program is there. It gives 0 or an error code.",
+      "p = start_program([\"sleep\", \"20\"])\n"
+      "print(send_signal(map_get(p, \"pid\"), \"end\"))  # 0\n"
+      "print(wait_program(map_get(p, \"pid\")))  # 143\n",
+      "start_program wait_program process_list" },
+    { "set_environment",
+      "Changes a setting for this program and for those that it starts from now on. The shell you started "
+      "it from doesn't notice. nil takes the setting away.",
+      "set_environment(\"GREETING\", \"hello\")\n"
+      "write_string(command_output(\"echo $GREETING\"))  # hello\n"
+      "set_environment(\"GREETING\", nil)\n"
+      "print(environment(\"GREETING\"))      # 0\n",
+      "environment run_command" },
+    { "change_folder",
+      "Changes the folder in which a path without a slash in front starts, as cd does in the shell. "
+      "Programs that you start get it too. It gives 0 or an error code.",
+      "print(change_folder(\"/\"))           # 0\n"
+      "print_string(__pwd__)               # /\n",
+      "__pwd__ list_folder" },
+    { "copy_file",
+      "Copies a file, with its rights. If the new one exists, it's replaced. It gives the number of bytes, "
+      "or an error code.",
+      "write_file(\"help_a.txt\", \"hello\")\n"
+      "print(copy_file(\"help_a.txt\", \"help_b.txt\"))  # 5\n"
+      "print_string(read_file(\"help_b.txt\"))  # hello\n"
+      "delete_file(\"help_a.txt\")\n"
+      "delete_file(\"help_b.txt\")\n",
+      "rename_file read_file delete_file" },
+    { "read_text",
+      "Reads from anything that's open: a file, a program from start_program, or a connection. It waits "
+      "until something is there and gives it as a new text, at most so many bytes. That can be less than "
+      "you asked for; \"\" is the end.",
+      "p = start_program([\"echo\", \"hello\"])\n"
+      "write_string(read_text(map_get(p, \"output\"), 1000))  # hello\n"
+      "wait_program(map_get(p, \"pid\"))\n",
+      "read_line write_text read tcp_recv" },
+    { "write_text",
+      "Writes a whole text or binary to anything that's open, and gives the number of bytes. If nobody "
+      "reads it any more, because the program at the other end is gone, that's an error code and not the "
+      "end of yours.",
+      "fd = open(\"help_w.txt\", :write)\n"
+      "print(write_text(fd, \"hello\\n\"))    # 6\n"
+      "close(fd)\n"
+      "delete_file(\"help_w.txt\")\n",
+      "read_text read_line write open" },
+    { "read_key",
+      "Waits for one key, without Enter, and doesn't show it. It gives a text: \"a\", \"é\", \"enter\", \"tab\", "
+      "\"backspace\", \"escape\", \"delete\", \"up\", \"down\", \"left\", \"right\", \"home\", \"end\", \"page_up\", "
+      "\"page_down\", \"f1\" to \"f12\", and with others \"ctrl+x\", \"alt+x\", \"shift+up\". Ctrl+C still ends the "
+      "program.\n"
+      "With a number it waits at most so many milliseconds, and gives nil if there was no key. So a game "
+      "can go on by itself; 0 only looks. If the program isn't at a terminal, it reads what's in the file "
+      "or pipe.",
+      "def step(key) do\n"
+      "  cond do\n"
+      "    key == nil -> \"nothing pressed\"\n"
+      "    string_equal(key, \"up\") -> \"jump\"\n"
+      "    true -> \"other key\"\n"
+      "  end\n"
+      "end\n"
+      "print_string(step(\"up\"))            # jump\n",
+      "read_line read_secret window_size" },
+    { "read_secret",
+      "Asks a question and gives the line that's typed, but nothing of it shows on the screen. For "
+      "passwords.",
+      "def ask() do: read_secret(\"Password: \")\n"
+      "print(versions(:ask))               # 1\n",
+      "read_line read_key" },
+    { "window_size",
+      "How many letters fit in the window: a new map with \"width\" and \"height\". nil if there's no window, "
+      "for example in a pipe. Ask again before you draw, because the window can change.",
+      "size = window_size()\n"
+      "width = if size do: map_get(size, \"width\") else: 80\n"
+      "print(width > 0)                    # 1\n",
+      "read_key string_pad" },
+    { "host_address",
+      "Looks up the IPv4 address of a computer. nil if nobody knows it.",
+      "print_string(host_address(\"localhost\"))  # 127.0.0.1\n",
+      "tcp_connect udp_send" },
+    { "udp_open udp_send udp_receive",
+      "UDP sends single packets, without a connection: for games, for finding devices, for DNS. A packet "
+      "can get lost, and nobody tells you.\n"
+      "udp_open(address, port) gives an fd, or -1. \"\" is every address of this computer, and port 0 is for "
+      "a program that only asks. udp_send(fd, host, port, data) sends one packet and gives its bytes, or "
+      "-1. udp_receive(fd) waits for one: a map with \"data\", and with the \"address\" and \"port\" to answer "
+      "to. close(fd) ends it.",
+      "here = udp_open(\"127.0.0.1\", 45123)\n"
+      "other = udp_open(\"127.0.0.1\", 0)\n"
+      "print(udp_send(other, \"127.0.0.1\", 45123, \"hello\"))  # 5\n"
+      "packet = udp_receive(here)\n"
+      "print_string(map_get(packet, \"data\"))  # hello\n"
+      "close(here)\n"
+      "close(other)\n",
+      "tcp_connect host_address close" },
     { "library_open",
       "Opens a C library, so that you can call its functions. \"\" is the C library that's always there, "
       "\"libm.so.6\" is one that the system finds by its name, and \"./mine.so\" is your own file. It gives a "

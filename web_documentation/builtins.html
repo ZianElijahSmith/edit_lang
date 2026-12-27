@@ -105,6 +105,31 @@ print(run_command("test -d /no/such/folder"))</code></pre>
 
 <p class="note careful"><strong>Careful</strong> These go through the shell. Never put a text from someone else into a command: <code>; rm -rf ~</code> in it would run. The same goes for <code>os.system</code> in Python and <code>system</code> in C.</p>
 
+<p>A list goes without the shell. It's the program and its words, and whatever is in a word, it stays one word:</p>
+
+<pre><code class="edit">name = "my file; echo surprise"
+write_file(name, "3 lines\nin this\nfile\n")
+write_string(command_output(["wc", "-l", name]))
+delete_file(name)</code></pre>
+<pre class="output"><samp>3 my file; echo surprise</samp></pre>
+
+<p><code>start_program</code> doesn't wait. The other program runs next to yours, and you can talk to it: what you write to its <code>"input"</code> it reads as if it were typed, and you read its <code>"output"</code>.</p>
+
+<pre><code class="edit">p = start_program(["sort", "-n"])
+write_text(map_get(p, "input"), "30\n4\n100\n")
+close(map_get(p, "input"))
+
+while line = read_line(map_get(p, "output")) do: print_string(line)
+print(wait_program(map_get(p, "pid")))</code></pre>
+<pre class="output"><samp>4
+30
+100
+0</samp></pre>
+
+<p><code>sort</code> can only begin when it has everything, so its input has to be closed first. <code>send_signal(pid, "end")</code> asks a program to stop, and <code>"kill"</code> doesn't ask.</p>
+
+<p class="like"><strong>Python, Elixir</strong>This is <code>subprocess.Popen</code> in Python and <code>Port.open</code> in Elixir. <code>read_line</code>, <code>read_text</code> and <code>write_text</code> also work with files from <code>open</code>, and with network connections.</p>
+
 <h2 id="time-and-chance"><span class="number">14.3</span> Time and chance</h2>
 
 <pre><code class="edit">start = time_milliseconds()
@@ -134,6 +159,20 @@ print(string_length(password(20)))
 print(string_equal(password(20), password(20)))</code></pre>
 <pre class="output"><samp>20
 0</samp></pre>
+
+<p>For keys and tokens there's <code>random_bytes</code>, and dates can be read as well as written:</p>
+
+<pre><code class="edit">print(string_length(bytes_to_hex(random_bytes(16))))
+
+start = string_to_time_utc("2026-12-27", "%Y-%m-%d")
+summer = string_to_time_utc("2027-06-21", "%Y-%m-%d")
+print_string("#{(summer - start) / 86400} days until summer")
+print(map_get(time_parts_utc(summer), "weekday"))</code></pre>
+<pre class="output"><samp>32
+176 days until summer
+1</samp></pre>
+
+<p><code>86400</code> is the number of seconds in a day. Weekday 1 is Monday.</p>
 
 <p class="like"><strong>C, Python, Elixir</strong>The letters in <code>format_time</code> are those of <code>strftime</code> in C, Python and Elixir's <code>Calendar</code>. <code>random(6)</code> is Python's <code>random.randrange(6)</code>.</p>
 
@@ -282,6 +321,7 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>exit(code)</code></td><td>ends the program with this code, 0 to 255; at the prompt it only leaves edit when you type it there yourself</td></tr>
 <tr><td><code>import money</code></td><td>uses a package: runs money.edit, or money/money.edit, the first time. It's found next to this file, in packages, in EDIT_PATH, or with your own packages</td></tr>
 <tr><td><code>load_file(path)</code></td><td>runs another file here: its functions and @attributes stay</td></tr>
+<tr><td><code>kind_of(x)</code></td><td>what x is: "number", "text", "binary", "list", "map", "function" or "memory"; a decimal is a "number" too</td></tr>
 <tr><td><code>raise(text)</code></td><td>stops with this error, or goes to the rescue of the try around it. A number becomes its text</td></tr>
 <tr><td><code>assert(condition)</code></td><td>stops with an error that shows both sides, if the condition is false: assert(add(2, 3) == 5)</td></tr>
 <tr><td><code>assert(condition, text)</code></td><td>the same with your own text in the error</td></tr>
@@ -296,6 +336,10 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>write_string(text)</code></td><td>a text without the new line</td></tr>
 <tr><td><code>print_value(x)</code></td><td>what x is: a number, a text in quotes, a list or a map with everything in it</td></tr>
 <tr><td><code>read_line()</code></td><td>waits for a line and gives it as a new text; nil (0) at the end (Ctrl+D)</td></tr>
+<tr><td><code>read_key()</code></td><td>waits for one key: "a", "enter", "up", "ctrl+x"</td></tr>
+<tr><td><code>read_key(milliseconds)</code></td><td>the same, and nil if no key is pressed in that time</td></tr>
+<tr><td><code>read_secret(question)</code></td><td>asks, and gives a line without showing what's typed: for passwords</td></tr>
+<tr><td><code>window_size()</code></td><td>a map with "width" and "height" in letters, or nil if there's no window</td></tr>
 <tr><td><code>hex_dump(address, length)</code></td><td>memory, in hex and as text</td></tr>
 <tr><td><code>hex_dump(address, length, shown)</code></td><td>the same, and the positions start at the number shown</td></tr>
 </tbody></table></div>
@@ -306,6 +350,8 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>absolute(x)</code></td><td>the number without its minus</td></tr>
 <tr><td><code>minimum(a, b)</code></td><td>the lower one</td></tr>
 <tr><td><code>maximum(a, b)</code></td><td>the higher one</td></tr>
+<tr><td><code>integer_power(x, n)</code></td><td>x times itself, n times: integer_power(2, 10) is 1024</td></tr>
+<tr><td><code>count_bits(x)</code></td><td>how many of its 64 bits are 1</td></tr>
 </tbody></table></div>
 <h3>Decimals</h3>
 <div class="wide"><table class="names">
@@ -323,6 +369,18 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>float_absolute(x)</code></td><td>the decimal without its minus</td></tr>
 <tr><td><code>float_minimum(a, b)</code></td><td>the lower decimal</td></tr>
 <tr><td><code>float_maximum(a, b)</code></td><td>the higher decimal</td></tr>
+<tr><td><code>float_pi()</code></td><td>3.141592653589793</td></tr>
+<tr><td><code>float_sine(x)</code></td><td>of an angle in radians: a whole turn is 2.0 *. float_pi()</td></tr>
+<tr><td><code>float_cosine(x)</code></td><td>the same for the cosine</td></tr>
+<tr><td><code>float_tangent(x)</code></td><td>the same for the tangent</td></tr>
+<tr><td><code>float_angle(y, x)</code></td><td>the angle from (0, 0) to the point (x, y), in radians (atan2 in C)</td></tr>
+<tr><td><code>float_power(x, y)</code></td><td>x to the power of y: float_power(2.0, 0.5)</td></tr>
+<tr><td><code>float_exponential(x)</code></td><td>e to the power of x</td></tr>
+<tr><td><code>float_logarithm(x)</code></td><td>the natural one, to the base e</td></tr>
+<tr><td><code>float_logarithm(x, base)</code></td><td>to another base: float_logarithm(1000.0, 10.0) is 3.0</td></tr>
+<tr><td><code>float_floor(x)</code></td><td>the whole number below: -2.5 becomes -3.0</td></tr>
+<tr><td><code>float_ceiling(x)</code></td><td>the whole number above: 2.1 becomes 3.0</td></tr>
+<tr><td><code>float_remainder(x, y)</code></td><td>what's left after dividing, as % does for whole numbers</td></tr>
 </tbody></table></div>
 <h3>Text</h3>
 <div class="wide"><table class="names">
@@ -346,6 +404,16 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>string_repeat(text, times)</code></td><td>the text so many times: string_repeat("-", 40)</td></tr>
 <tr><td><code>string_starts(text, part)</code></td><td>1 if the text starts with part, or else 0</td></tr>
 <tr><td><code>string_ends(text, part)</code></td><td>1 if it ends with part, or else 0</td></tr>
+<tr><td><code>string_match(text, pattern)</code></td><td>the first place that fits, as a list: all of it, then each group; nil if there's none. string_match("a=5", ~r/(\w)=(\d)/)</td></tr>
+<tr><td><code>string_matches(text, pattern)</code></td><td>every place that fits: a list of what string_match gives</td></tr>
+<tr><td><code>string_replace_match(text, pattern, new)</code></td><td>a new text with every match changed into new; $1 in it is the first group. new can be a function too</td></tr>
+<tr><td><code>string_split_match(text, pattern)</code></td><td>a list of the parts between the matches</td></tr>
+<tr><td><code>string_letters(text)</code></td><td>how many letters: é is one, but two bytes</td></tr>
+<tr><td><code>letter_to_integer(text)</code></td><td>the number of its first letter in Unicode: "A" is 65, "é" 233</td></tr>
+<tr><td><code>integer_to_letter(x)</code></td><td>the letter with this number, as a new text</td></tr>
+<tr><td><code>url_encode(text)</code></td><td>as it can stand in a web address: "a b" is "a%20b"</td></tr>
+<tr><td><code>url_decode(text)</code></td><td>the way back; + is a space</td></tr>
+<tr><td><code>html_escape(text)</code></td><td>for text from someone else in a web page: &lt; becomes &amp;lt;</td></tr>
 <tr><td><code>string_concat(a, b)</code></td><td>a &lt;&gt; b</td></tr>
 <tr><td><code>integer_to_string(x)</code></td><td>a number as a text</td></tr>
 <tr><td><code>hex_to_string(x)</code></td><td>a number as a text in hex, with 0x</td></tr>
@@ -431,6 +499,11 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>unmap(address, length)</code></td><td>lets go of it</td></tr>
 <tr><td><code>error_text(code)</code></td><td>what an error code means</td></tr>
 <tr><td><code>system_call(number, a, b, c, d, e)</code></td><td>any Linux system call; 0 for what it doesn't use</td></tr>
+<tr><td><code>change_folder(path)</code></td><td>from now on, relative paths start here; 0 or an error code</td></tr>
+<tr><td><code>copy_file(path, new_path)</code></td><td>the bytes copied, or an error code</td></tr>
+<tr><td><code>read_text(fd, most)</code></td><td>what's there, up to so many bytes, as a new text; "" at the end. For files, programs and connections</td></tr>
+<tr><td><code>write_text(fd, text)</code></td><td>all of it; the bytes written, or an error code</td></tr>
+<tr><td><code>read_line(fd)</code></td><td>the next line of a file, program or connection, as a new text; nil at the end</td></tr>
 </tbody></table></div>
 <h3>Time, chance, and other programs</h3>
 <div class="wide"><table class="names">
@@ -445,7 +518,7 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>sleep(milliseconds)</code></td><td>waits: sleep(1000) is a second</td></tr>
 <tr><td><code>random(limit)</code></td><td>a number from 0 to limit - 1: random(6) + 1 is a die</td></tr>
 <tr><td><code>environment(name)</code></td><td>a setting of the shell, like environment("HOME"), or nil</td></tr>
-<tr><td><code>run_command(command)</code></td><td>runs a shell command; gives its exit code (0 is fine)</td></tr>
+<tr><td><code>run_command(command)</code></td><td>runs a shell command; gives its exit code (0 is fine). A list needs no shell: run_command(["rm", name])</td></tr>
 <tr><td><code>command_output(command)</code></td><td>runs it and gives what it printed, as a new text</td></tr>
 <tr><td><code>list_folder(path)</code></td><td>a sorted list of the names in a folder</td></tr>
 <tr><td><code>process_list()</code></td><td>the programs that run on this computer, each as a map; :processes shows them</td></tr>
@@ -453,6 +526,16 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>process_info(pid)</code></td><td>one of them, as a map; process_info() is this program itself</td></tr>
 <tr><td><code>process_info()</code></td><td>this program itself</td></tr>
 <tr><td><code>hardware_info()</code></td><td>what this computer is made of, as a map; :hardware shows it</td></tr>
+<tr><td><code>time_nanoseconds()</code></td><td>a clock that nobody can set back, for measuring</td></tr>
+<tr><td><code>time_parts(seconds)</code></td><td>a map with "year", "month", "day", "hour", "minute", "second", "weekday" (1 is Monday) and "day_of_year"</td></tr>
+<tr><td><code>time_parts_utc(seconds)</code></td><td>the same in UTC</td></tr>
+<tr><td><code>string_to_time(text, format)</code></td><td>the seconds since 1970 of a date in a text: string_to_time("2026-12-27", "%Y-%m-%d")</td></tr>
+<tr><td><code>string_to_time_utc(text, format)</code></td><td>the same for a time in UTC</td></tr>
+<tr><td><code>random_bytes(count)</code></td><td>a binary that nobody can guess: for keys and tokens</td></tr>
+<tr><td><code>start_program(command)</code></td><td>runs it next to this program: a map with "pid", "input" and "output" (write_text and read_line use those)</td></tr>
+<tr><td><code>wait_program(pid)</code></td><td>waits until it ends, and gives its exit code</td></tr>
+<tr><td><code>send_signal(pid, signal)</code></td><td>"end", "kill", "interrupt", "pause", "continue", "reload" or a number; 0 or an error code</td></tr>
+<tr><td><code>set_environment(name, value)</code></td><td>a setting for this program and the ones it starts; nil takes it away</td></tr>
 </tbody></table></div>
 <h3>Network</h3>
 <div class="wide"><table class="names">
@@ -468,6 +551,10 @@ for i in range(3) do: print(load_word(numbers + i * 8))</code></pre>
 <tr><td><code>http_request(method, url, headers, body)</code></td><td>the same for "POST" and the others; headers is a map, body a text</td></tr>
 <tr><td><code>tls_connect(host, port)</code></td><td>like tcp_connect, but encrypted, and it checks who answers; then tcp_send, tcp_recv, tcp_close</td></tr>
 <tr><td><code>tls_accept(fd, certificate, key)</code></td><td>like tcp_accept, for a server of your own; the two are files</td></tr>
+<tr><td><code>host_address(name)</code></td><td>the IPv4 address of a computer, as a text, or nil</td></tr>
+<tr><td><code>udp_open(address, port)</code></td><td>a place for UDP packets: an fd, or -1. "" is every address, port 0 any that's free</td></tr>
+<tr><td><code>udp_send(fd, host, port, data)</code></td><td>sends one packet: its bytes, or -1</td></tr>
+<tr><td><code>udp_receive(fd)</code></td><td>waits for a packet: a map with "data", "address" and "port"</td></tr>
 </tbody></table></div>
 <h3>JSON</h3>
 <div class="wide"><table class="names">

@@ -3,7 +3,7 @@
  * The encryption is OpenSSL's, which nearly every Linux system and Termux have. It's opened when a program first
  * needs it, so building edit takes no more than before, and a computer without it runs everything else.
  *
- * This file, web.c, is used by builtins.c and runtime.c. What they use is declared in edit.h and web.h. */
+ * This file, web.c, is used by builtins.c, outside.c and runtime.c. What they use is declared in edit.h and web.h. */
 #include "edit.h"
 #include "web.h"
 

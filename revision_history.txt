@@ -1102,3 +1102,42 @@ in the source, for whoever reads it
   is called "writable".
 - What the signal handler reads is volatile. Counts are size_t, and what's only true or false is bool.
 - program_add_clause can't fail, so it doesn't say that it could.
+
+2026-12-27: patterns, other programs, single keys, UDP, databases
+-----------------------------------------------------------------
+
+What was missing in edit, compared with what programs usually need. 45 new functions.
+
+texts
+- Patterns: string_match, string_matches, string_split_match, string_replace_match, and ~r/[0-9]+/ to
+  write one. The engine is edit's own, in src/patterns.c. It follows all ways at the same time, so no
+  pattern can hang a program.
+- string_letters counts letters and not bytes; letter_to_integer and integer_to_letter.
+- url_encode, url_decode and html_escape, for the web.
+- kind_of(x) says "number", "text", "list", ...
+
+other programs and open files
+- run_command and command_output also take a list, and then there's no shell: a name with "; rm" in it
+  is only a name.
+- start_program runs a program next to this one; wait_program, send_signal, set_environment.
+- read_line(fd), read_text and write_text work with files, programs and connections.
+- copy_file and change_folder.
+
+the terminal
+- read_key gives one key without Enter, and can wait for a time only. The terminal is switched back
+  after every key. read_secret doesn't show what's typed, and window_size says how much room there is.
+
+network
+- UDP: udp_open, udp_send, udp_receive; and host_address.
+
+numbers and time
+- float_power, float_logarithm, float_exponential, float_sine, float_cosine, float_tangent,
+  float_angle, float_pi, float_floor, float_ceiling, float_remainder; integer_power and count_bits.
+- time_parts and string_to_time (both also _utc), time_nanoseconds, random_bytes.
+
+packages
+- packages/sqlite: databases in a file, over the library SQLite.
+
+fixed
+- 2.555 |> float_round(2) was refused as a mix-up with a whole number: the 2 was taken for the first
+  value.

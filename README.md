@@ -212,6 +212,9 @@ x += 5                                   # x = x + 5; there's one for every oper
 assert(add(2, 3) == 5)                   # an error that shows both sides when it's wrong
 defmodule Money do def total(x) do: x * 2 end   # outside: Money.total(5)
 page = http_get("https://example.com/")  # map_get(page, "body")
+string_match("born 1815", ~r/(\w+) (\d+)/)  # a pattern: ["born 1815", "born", "1815"]
+key = read_key()                         # one key, without Enter: "a", "up", "ctrl+x"
+p = start_program(["sort"])              # runs next to this one: write_text and read_line talk to it
 double = func x -> x * 2 end             # a function as a value; lambda is the same word
 double.(21)                              # the dot calls it
 list_map([1, 2, 3], func x -> x + n end) # it can use the variables around it
@@ -608,6 +611,8 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/hashes.c`, `src/hashes.h` | md5, sha1, sha256, sha512, crc32 |
 | `src/file_types.c`, `src/file_types.h` | What kind of file some bytes are, and where it ends |
 | `src/json.c` | JSON to values, and back |
+| `src/patterns.c` | Text patterns like `~r/[0-9]+/`, letters in UTF-8, texts for web pages and addresses |
+| `src/outside.c` | Other programs, single keys, reading and writing texts, UDP |
 | `src/web.c`, `src/web.h` | https: OpenSSL, opened when a program asks for it, and HTTP |
 | `src/disassemble.c`, `src/disassemble.h` | Reading code of other processors: `disassemble`, `instructions`, `find_texts`, `code_blocks` |
 | `src/disassemble_8bit.c`, `src/disassemble_x86.c`, `src/disassemble_arm.c` | 6502, Z80, Game Boy and AVR; 8086, 80386 and x86-64; ARM and Thumb |
@@ -621,7 +626,9 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/help.c` | The short lines behind `:help`, and the hints in error messages |
 | `src/help_details.c` | The longer text and the example of `:help NAME` (the tests run every example) |
 | `tests/run_tests.sh`, `tests/prompt.py` | Test suite (`make test` runs it and the sandbox's); `prompt.py` types at a real terminal |
+| `tests/keys.py` | Presses keys for `read_key`, at a real terminal |
 | `tests/used_by.py` | Checks and writes the "is used by" lines in the source (`make used-by`) |
+| `packages/sqlite/` | SQLite databases, as a package around the C library |
 | `packages/evidence/` | A package that comes with Edit_lang, and an example for writing one |
 | `web_documentation/` | The tutorial, as web pages: open `index.html`. 21 chapters; the last ones are challenges, their answers, and where to go next |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |

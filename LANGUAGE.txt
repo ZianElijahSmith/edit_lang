@@ -655,6 +655,8 @@ The program
                               ends, and the prompt goes on
   raise(text)                 stops with this error, or goes to the rescue around
                               it (section 10). A number becomes its text
+  kind_of(x)                  "number", "text", "binary", "list", "map", "function" or
+                              "memory". A decimal is a "number" too
   load_file(path)             runs another file and shares its functions and
                               @attributes; gives its last value. A relative path
                               starts from the folder of the file that's running
@@ -682,6 +684,10 @@ Reading what someone types
   read_line()                 waits for a line; gives it as new text, without the
                               new line. 0 when there's no more (Ctrl+D, or the
                               end of a file in a pipe)
+  read_key()                  waits for one key: "a", "enter", "up", "ctrl+x", "f1".
+                              read_key(milliseconds) gives nil if none comes
+  read_secret(question)       a line that isn't shown while it's typed
+  window_size()               a new map with "width" and "height" in letters, or nil
 
 Strings
   string_length(text)         in bytes
@@ -707,6 +713,37 @@ Strings
   string_repeat(text, times)  new text: the text so many times
   string_starts(text, part)   1 if the text starts with part, or else 0;
                               string_ends asks about its end
+  string_match(text, pattern)
+                              the first place that fits: a new list with all of it,
+                              then each ( ) group (nil if unused); nil without one
+  string_matches(text, pattern)
+                              all of them: a list of such lists
+  string_replace_match(text, pattern, new)
+                              new text; $1 in "new" is the first group, $0 all, $$
+                              a $. Or a function: list in, text out
+  string_split_match(text, pattern)
+                              a list of the parts between the matches
+  string_letters(text)        how many letters; string_length counts bytes
+  letter_to_integer(text)     the Unicode number of its first letter, or -1
+  integer_to_letter(x)        the way back, as new text
+  url_encode(text)            for a part of a web address: "a b" is "a%20b".
+                              url_decode is the way back
+  html_escape(text)           for a web page: < is &lt; and so on
+
+  Patterns are written ~r/[0-9]+/, or with " or | instead of the /. That's a text
+  in which a backslash is only a backslash, and nothing is put in for #{...}:
+    .  [abc]  [^a-z]  \d \w \s  \D \W \S     one letter
+    x*  x+  x?  x{2}  x{2,}  x{2,5}          so many of it; with ? behind it, as few
+                                             as possible
+    ( )  (?: )  a|b                          a group; one you don't get; or
+    ^  $  \b  \B                             start, end, edge of a word, no edge
+    \n \t \r \e \x41  and  \. \* \/ ...      a sign itself
+    (?i) (?m) (?s)                           at the very start: capitals don't matter,
+                                             ^ and $ at each line, . is also a line end
+  \d, \w, \s and (?i) know the letters of ASCII. \1 in a pattern, (?=...) and names
+  for groups don't exist. In return, a match never takes longer than the length of
+  the text times that of the pattern. In a binary, a pattern looks at bytes.
+
   integer_to_string(x)        new text, in base 10
   hex_to_string(x)            new text, hex with 0x in front
   string_to_integer(text)     reads decimal, 0x hex, and octal after a 0; stops
@@ -716,6 +753,8 @@ Strings
 Numbers
   absolute(x)                 without its minus
   minimum(a, b)               the lower one; maximum gives the higher one
+  integer_power(x, n)         x times itself, n times; wraps around like *
+  count_bits(x)               how many of its bits are 1
 
 Decimals (section 2)
   print_float(x)              shows it, with as many digits as it needs; gives x
@@ -732,7 +771,16 @@ Decimals (section 2)
   float_sqrt(x)               the square root; nan for a number below 0
   float_absolute(x)           without its minus
   float_minimum(a, b)         the lower one; float_maximum gives the higher one
-  For sin, pow and the rest: library_function, with the line from C (EXTENDING.txt)
+  float_floor(x)              the whole number below; float_ceiling the one above
+  float_remainder(x, y)       what's left after dividing, with the sign of x
+  float_power(x, y)           x to the power of y; float_exponential(x) is e to
+                              the power of x
+  float_logarithm(x)          the natural one; float_logarithm(x, base) another
+  float_pi()                  3.141592653589793
+  float_sine(x)               of an angle in radians; also float_cosine and
+                              float_tangent
+  float_angle(y, x)           the angle to the point (x, y), in radians
+  Anything else: library_function, with the line from C (EXTENDING.txt)
 
 Lists
   range(max)                  a list of the numbers from 0 to max - 1. Also
@@ -815,11 +863,16 @@ Files and devices
   read(fd, address, length)   gives the bytes read (0 at the end) or an error
                               code
   write(fd, address, length)  gives the bytes written or an error code
+  read_text(fd, most)         up to so many bytes as new text; "" at the end. For files,
+                              programs and connections, also encrypted ones
+  read_line(fd)               a line without its end, as new text; nil at the end
+  write_text(fd, text)        all of it: the bytes written, or an error code
   seek(fd, offset, from)      from is :start, :current or :end; gives the new
                               position or an error code
   close(fd)                   0 or an error code
   ioctl(fd, request, argument)
                               a control request to a device
+  copy_file(path, new_path)   the bytes copied, or an error code
   map_file(path, offset, length)
                               the file as memory: storing there changes the
                               file. Length 0 is up to its end. Stops with an
@@ -845,9 +898,32 @@ Time, chance, and other programs
                               passwords
   environment(name)           a setting of the shell, such as "HOME", as new text;
                               0 without one
+  time_nanoseconds()          a clock for measuring; nobody can set it back
+  time_parts(seconds)         a new map: "year", "month", "day", "hour", "minute",
+                              "second", "weekday" (1 is Monday), "day_of_year".
+                              Also time_parts_utc
+  string_to_time(text, format)
+                              the way back from format_time. An error if the text
+                              doesn't fit or there's no such day. Also
+                              string_to_time_utc
+  random_bytes(count)         a new binary that nobody can guess
+  set_environment(name, value)
+                              for this program and those it starts; nil takes it
+                              away. 0 or an error code
+  change_folder(path)         where relative paths start; 0 or an error code
   run_command(command)        runs a shell command. Gives its exit code: 0 is fine,
-                              127 is a command that isn't there
-  command_output(command)     runs it, and gives what it printed as new text
+                              127 is a command that isn't there. A list, like
+                              ["rm", name], runs a program without the shell; if it
+                              isn't there, that's an error code
+  command_output(command)     runs it, and gives what it printed as new text. A list
+                              works too
+  start_program(command)      runs it next to this program: a new map with "pid",
+                              and the fds "input" (write_text to it) and "output"
+                              (read_line, read_text)
+  wait_program(pid)           waits for its end: its exit code, or 128 and a signal
+  send_signal(pid, signal)    "end", "kill", "interrupt", "pause", "continue",
+                              "reload", "user_1", "user_2", or a number. 0 or an
+                              error code
   list_folder(path)           a sorted list of the names in a folder, as new texts.
                               Stops with an error if it can't
   process_list()              the programs that run on this computer, from /proc: a
@@ -866,9 +942,10 @@ Time, chance, and other programs
                               hardware_info says what's in those. What the computer
                               doesn't tell is 0, "" or an empty list
 
-    Never put text from someone else into a command: "; rm -rf ~" in it would run.
+    Never put text from someone else into a command for the shell: "; rm -rf ~" in it
+    would run. In a list it's only a word.
 
-Network (TCP over IPv4, and https)
+Network (TCP and UDP over IPv4, and https)
   tcp_connect(host, port)     an fd, or -1
   tcp_listen(address, port)   an fd, or -1; "" is every address
   tcp_accept(fd)              waits for a connection: its fd, or -1
@@ -877,6 +954,11 @@ Network (TCP over IPv4, and https)
                               as new text (a binary, if there's a 0 byte in it); ""
                               at the end or on an error
   tcp_close(fd)               0, or -1
+  host_address(name)          the IPv4 address as new text, or nil
+  udp_open(address, port)     an fd for UDP packets, or -1; port 0 is any free one
+  udp_send(fd, host, port, data)
+                              one packet: its bytes, or -1
+  udp_receive(fd)             waits for one: a new map with "data", "address", "port"
   http_get(url)               a web page or file: a map with "status" (200 is fine),
                               "headers" (a map; the names in small letters) and
                               "body". It follows the server to another address.

@@ -14,8 +14,8 @@
  * To add a word or sign: the enum ExTokenKind, etoken_name, ex_keyword, a function eparse_..., and the printer. The tests check
  * that what's printed can be read again and gives the same.
  *
- * This file, syntax_elixir.c, is used by arm64.c, ast.c, codegen.c, library.c, main.c, runtime.c and sandbox/src/check.c. What they
- * use is declared in edit.h. */
+ * This file, syntax_elixir.c, is used by arm64.c, ast.c, codegen.c, colors.c, library.c, main.c, runtime.c and sandbox/src/check.c.
+ * What they use is declared in edit.h. */
 #include "edit.h"
 
 #include <ctype.h>
@@ -286,13 +286,32 @@ static bool ein_bytes(const ExTokenList *tokens) {
     return false;
 }
 
+/* ~r/\d+/: a text in which a backslash is only a backslash, for patterns. How many bytes it has here, or 0 if none starts here. It ends in the
+ * same line, with the sign that's behind the r: / " or |. That sign itself is \/ in it. "ends" is false if it has no end; then the length goes up
+ * to the end of the line. It isn't static, because colors.c asks too. */
+size_t raw_text_length(const char *code, size_t left, bool *ends) {
+    *ends = true;
+    if (left < 3 || code[0] != '~' || code[1] != 'r' || (code[2] != '/' && code[2] != '"' && code[2] != '|')) return 0;
+    for (size_t at = 3; at < left && code[at] != '\0' && code[at] != '\n'; at++) {
+        if (code[at] == code[2]) return at + 1;
+        if (code[at] == '\\' && at + 1 < left && code[at + 1] != '\0' && code[at + 1] != '\n') at++;
+    }
+    *ends = false;
+    size_t length = 3;
+    while (length < left && code[length] != '\0' && code[length] != '\n') length++;
+    return length;
+}
+
 /* Goes past the } of a #{...}; "index" starts just after the #{. Braces, and texts with braces in them, can be
  * inside it. False if it never ends. */
 static bool skip_interpolation(const char *source, size_t *index, int depth) {
     int braces = 1;
     while (source[*index] != '\0') {
         char ch = source[(*index)++];
-        if (ch == '{') braces++;
+        bool ends;
+        size_t raw = ch == '~' ? raw_text_length(source + *index - 1, SIZE_MAX, &ends) : 0;
+        if (raw) *index += raw - 1;
+        else if (ch == '{') braces++;
         else if (ch == '}' && --braces == 0) return true;
         else if (ch == '"') {
             for (;;) {
@@ -566,6 +585,26 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
             index += text.length;
             continue;
         }
+        if (ch == '~') {
+            bool ends;
+            size_t length = raw_text_length(source + index, SIZE_MAX, &ends);
+            if (!length || !ends) {
+                if (length) snprintf(error, error_size, "line %d:%d: this ~r%c has no end: another %c in the same line closes it", line, column, source[index + 2], source[index + 2]);
+                else snprintf(error, error_size, "line %d:%d: ~ is only for patterns, like ~r/[0-9]+/ (a number with all its bits turned around is x ^ -1)", line, column);
+                etoken_free(out); return false;
+            }
+            char *raw = copy_string_part(source + index + 3, length - 4);
+            size_t kept = 0;
+            for (size_t i = 0; raw[i] != '\0'; i++) {
+                if (raw[i] == '\\' && raw[i + 1] == source[index + 2]) i++;
+                else if (raw[i] == '\\' && raw[i + 1] == '\\') raw[kept++] = raw[i++];   /* \\/ is a backslash, and the end */
+                raw[kept++] = raw[i];
+            }
+            raw[kept] = '\0';
+            etoken_push(out, (ExToken){ .kind = ETOKEN_STRING, .text = raw, .line = line, .column = column });
+            index += length; column += (int)length;
+            continue;
+        }
         /* A text in quotes. With #{...} in it, it's an ETOKEN_INTERP, and the parser takes it apart later. */
         if (ch == '"') {
             int start_column = column;
@@ -738,6 +777,7 @@ typedef struct {
     size_t           range_count;
     int              depth;    /* how many parentheses, blocks, ... we're inside right now */
     int              height;   /* levels in the tree parsed so far, for the innermost expression */
+    bool piped;             /* the next call stands behind a |>, so its first value isn't in its ( ) */
 } ExParser;
 
 /* Looks at the next token without taking it. */
@@ -1737,7 +1777,9 @@ static Expr *eparse_primary_inner(ExParser *p) {
         if (epeek(p)->kind == ETOKEN_LPAREN) {
             Expr *call = expr_new(EXPR_CALL, t->line);
             call->as.call.callee = name;
-            if (eparse_arguments(p, &call->as.call.args)) echeck_call(p, t, call);
+            bool piped = p->piped;
+            p->piped = false;        /* not for the calls in the ( ) */
+            if (eparse_arguments(p, &call->as.call.args) && !piped) echeck_call(p, t, call);   /* eparse_pipe checks the others */
             if (p->failed) { expr_free(call); return NULL; }
             return call;
         }
@@ -1752,6 +1794,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
 
 /* The same, and counts how deep the tree gets. */
 static Expr *eparse_primary(ExParser *p) {
+    if (epeek(p)->kind != ETOKEN_IDENT) p->piped = false;   /* only for a call right here, not for one inside of something else */
     bool in_parentheses = epeek(p)->kind == ETOKEN_LPAREN;   /* they leave nothing in the tree */
     int outer = p->height;
     p->height = 0;
@@ -1869,7 +1912,9 @@ static Expr *eparse_pipe(ExParser *p) {
         if (p->height >= EDIT_MAX_NESTING) { efail_nesting(p); expr_free(l); return NULL; }
         const ExToken *pipe = eadvance(p);
         eskip_nl(p);
+        p->piped = true;
         Expr *r = eparse_primary(p);
+        p->piped = false;
         if (p->failed) { expr_free(l); return NULL; }
         if (r->kind == EXPR_CALL) { expr_list_prepend(&r->as.call.args, l); l = r; }
         else if (r->kind == EXPR_CALL_ADDRESS) { expr_list_prepend(&r->as.call_address.args, l); l = r; }

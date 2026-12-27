@@ -60,8 +60,8 @@
  *
  * This file, edit.h, is used by arm64.c, arm64.h, ast.c, backend.h, build.h, builtins.c, builtins.h, codegen.c, colors.c,
  * decimals.c, disassemble.c, elf.c, forensics.c, functions.c, hardware.c, help.c, image.h, json.c, library.c, locations.c, main.c,
- * own_code.h, packages.h, processes.c, prompt.h, runtime.c, sandbox/src/check.c, sandbox/src/main.c, syntax_elixir.c, table.c,
- * trace.c and web.c. */
+ * outside.c, own_code.h, packages.h, patterns.c, processes.c, prompt.h, runtime.c, sandbox/src/check.c, sandbox/src/main.c,
+ * syntax_elixir.c, table.c, trace.c and web.c. */
 #ifndef EDIT_H
 #define EDIT_H
 
@@ -879,6 +879,20 @@ int64_t rt_builtin_float_sqrt(int64_t number);
 int64_t rt_builtin_float_absolute(int64_t number);
 int64_t rt_builtin_float_minimum(int64_t a, int64_t b);
 int64_t rt_builtin_float_maximum(int64_t a, int64_t b);
+int64_t rt_builtin_float_pi(void);
+int64_t rt_builtin_float_sine(int64_t angle);
+int64_t rt_builtin_float_cosine(int64_t angle);
+int64_t rt_builtin_float_tangent(int64_t angle);
+int64_t rt_builtin_float_angle(int64_t y, int64_t x);
+int64_t rt_builtin_float_power(int64_t x, int64_t y);
+int64_t rt_builtin_float_exponential(int64_t x);
+int64_t rt_builtin_float_logarithm(int64_t x);
+int64_t rt_builtin_float_logarithm_to(int64_t x, int64_t base);
+int64_t rt_builtin_float_floor(int64_t x);
+int64_t rt_builtin_float_ceiling(int64_t x);
+int64_t rt_builtin_float_remainder(int64_t x, int64_t y);
+int64_t rt_builtin_integer_power(Runtime *rt, int64_t base, int64_t exponent);
+int64_t rt_builtin_count_bits(int64_t number);
 
 /* ---------- Lists, maps, text, time and the system (library.c) ---------- */
 
@@ -939,6 +953,7 @@ int64_t rt_builtin_string_pad_left_with(Runtime *rt, const char *text, int64_t w
 int64_t rt_builtin_string_repeat(Runtime *rt, const char *text, int64_t times);
 int64_t rt_builtin_string_starts(const char *text, const char *part);
 int64_t rt_builtin_string_ends(const char *text, const char *part);
+int64_t rt_builtin_kind_of(Runtime *rt, int64_t value);
 int64_t rt_builtin_absolute(int64_t number);
 int64_t rt_builtin_minimum(int64_t a, int64_t b);
 int64_t rt_builtin_maximum(int64_t a, int64_t b);
@@ -993,6 +1008,42 @@ int64_t rt_builtin_time_from(Runtime *rt, int64_t value, int64_t system);
 int64_t rt_builtin_format_time_utc(Runtime *rt, int64_t seconds);
 int64_t rt_builtin_format_time_utc_as(Runtime *rt, int64_t seconds, const char *format);
 
+/* ---------- Text patterns, letters, texts for the web (patterns.c) ---------- */
+
+int64_t rt_builtin_string_match(Runtime *rt, int64_t text, int64_t pattern);
+int64_t rt_builtin_string_matches(Runtime *rt, int64_t text, int64_t pattern);
+int64_t rt_builtin_string_split_match(Runtime *rt, int64_t text, int64_t pattern);
+int64_t rt_builtin_string_replace_match(Runtime *rt, int64_t text, int64_t pattern, int64_t replacement);
+int64_t rt_builtin_string_letters(const char *source);
+int64_t rt_builtin_letter_to_integer(const char *source);
+int64_t rt_builtin_integer_to_letter(Runtime *rt, int64_t number);
+int64_t rt_builtin_url_encode(const char *text);
+int64_t rt_builtin_url_decode(const char *text);
+int64_t rt_builtin_html_escape(const char *text);
+size_t  raw_text_length(const char *code, size_t left, bool *ends);   /* ~r/.../, in syntax_elixir.c; colors.c asks too */
+
+/* ---------- Other programs, the keyboard, reading and writing texts, UDP (outside.c) ---------- */
+
+int64_t rt_builtin_run_command(Runtime *rt, int64_t word);
+int64_t rt_builtin_command_output(Runtime *rt, int64_t word);
+int64_t rt_builtin_start_program(Runtime *rt, int64_t word);
+int64_t rt_builtin_wait_program(int64_t pid);
+int64_t rt_builtin_send_signal(Runtime *rt, int64_t pid, int64_t signal_word);
+int64_t rt_builtin_set_environment(Runtime *rt, const char *name, int64_t value);
+int64_t rt_builtin_change_folder(const char *path);
+int64_t rt_builtin_read_text(Runtime *rt, int64_t fd, int64_t most);
+int64_t rt_builtin_read_line_from(Runtime *rt, int64_t fd);
+int64_t rt_builtin_write_text(Runtime *rt, int64_t fd, int64_t text);
+int64_t rt_builtin_copy_file(const char *path, const char *new_path);
+int64_t rt_builtin_read_key(void);
+int64_t rt_builtin_read_key_within(int64_t milliseconds);
+int64_t rt_builtin_read_secret(Runtime *rt, int64_t question);
+int64_t rt_builtin_window_size(Runtime *rt);
+int64_t rt_builtin_host_address(const char *host);
+int64_t rt_builtin_udp_open(const char *host, int64_t port);
+int64_t rt_builtin_udp_send(Runtime *rt, int64_t fd, const char *host, int64_t port, int64_t data);
+int64_t rt_builtin_udp_receive(Runtime *rt, int64_t fd);
+
 /* ---------- https (web.c) ---------- */
 
 int64_t rt_builtin_tls_connect(Runtime *rt, const char *host, int64_t port);
@@ -1021,11 +1072,15 @@ int64_t rt_builtin_string_lower(const char *text);
 int64_t rt_builtin_read_line(void);
 int64_t rt_builtin_time(void);
 int64_t rt_builtin_time_milliseconds(void);
+int64_t rt_builtin_time_parts(Runtime *rt, int64_t seconds);
+int64_t rt_builtin_time_parts_utc(Runtime *rt, int64_t seconds);
+int64_t rt_builtin_string_to_time(Runtime *rt, const char *text, const char *format);
+int64_t rt_builtin_string_to_time_utc(Runtime *rt, const char *text, const char *format);
+int64_t rt_builtin_time_nanoseconds(void);
+int64_t rt_builtin_random_bytes(Runtime *rt, int64_t count);
 int64_t rt_builtin_sleep(int64_t milliseconds);
 int64_t rt_builtin_random(Runtime *rt, int64_t limit);
 int64_t rt_builtin_environment(const char *name);
-int64_t rt_builtin_run_command(const char *command);
-int64_t rt_builtin_command_output(Runtime *rt, const char *command);
 int64_t rt_builtin_list_folder(Runtime *rt, const char *path);
 int64_t rt_builtin_process_list(Runtime *rt);
 int64_t rt_builtin_process_list_with(Runtime *rt, int64_t text);

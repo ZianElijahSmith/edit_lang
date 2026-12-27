@@ -1,0 +1,163 @@
+# sqlite: a package for SQLite databases. A database is one file, and needs no server.
+#
+#   import sqlite
+#
+#   db = Sqlite.open("shop.db")                    opens the file, or makes it; ":memory:" is one that's gone at the end
+#   Sqlite.execute(db, "insert into fruit values (?, ?)", ["apple", 3])
+#                                                  runs one command; gives how many rows it changed
+#   Sqlite.query(db, "select * from fruit where count > ?", [2])
+#                                                  a list with a map for each row: [%{"name" => "apple", "count" => 3}]
+#   Sqlite.first(db, "select count(*) as n from fruit", [])
+#                                                  only the first row, or nil
+#   Sqlite.last_id(db)                             the number of the row that was added last
+#   Sqlite.transaction(db, func -> ... end)        all of it or, after an error, none of it
+#   Sqlite.close(db)
+#
+# Values always go into the list, with a ? in the command for each. Never put them into the text with #{...}: a name like
+#   x'; drop table fruit; --
+# would become a part of the command. In the list it's only a name.
+#
+# A decimal is given as a text, float_to_string(2.5): a word doesn't say whether it's a decimal. In a column of the type real, SQLite makes a
+# number of it again. What comes back from such a column is a decimal: print_float shows it. NULL comes back as nil, and Sqlite.null() is NULL.
+#
+# It needs the library libsqlite3, which most systems have (Debian: libsqlite3-0, Termux: libsqlite). It's also an example of a package around a
+# C library: each function is fetched with its line from the C manual, https://www.sqlite.org/c3ref/funclist.html
+
+defmodule Sqlite do
+  @row 100       # step gives this when there is a row,
+  @done 101      # and this when there are no more
+
+  def library() do
+    try do: library_open("libsqlite3.so.0") rescue: library_open("libsqlite3.so")
+  end
+
+  # The address of one function. library_open gives the same library each time.
+  def function(line) do: library_function(library(), line)
+
+  # What a value in the list looks like for NULL: an atom, so it can't be mixed up with a text or with 0
+  def null() do: :sqlite_null
+
+  def open(path) do
+    place = allocate(8)                                    # C writes the address of the database here
+    result = function("int sqlite3_open(const char *path, void *place)").(path, place)
+    db = load_word(place)
+    free(place)
+    if result != 0 do
+      why = message(db)
+      function("int sqlite3_close(void *db)").(db)
+      raise("#{path}: #{why}")
+    end
+    function("int sqlite3_busy_timeout(void *db, int milliseconds)").(db, 5000)     # if another program is writing, wait for it
+    db
+  end
+
+  def close(db) do
+    if function("int sqlite3_close(void *db)").(db) != 0 do: raise(message(db))
+    0
+  end
+
+  # What went wrong last, as a text of our own: C's text changes with the next call
+  def message(db) do: "" <> function("const char *sqlite3_errmsg(void *db)").(db)
+
+  # Makes a command of the text and puts the values in. -1 as a length is "up to the 0 at the end" for C, and as the last value it says "copy it".
+  def prepare(db, command, values) do
+    place = allocate(16)
+    result = function("int sqlite3_prepare_v2(void *db, const char *command, int length, void *place, void *rest)").(db, command, -1, place, place + 8)
+    statement = load_word(place)
+    rest = "" <> load_word(place + 8)
+    free(place)
+    if result != 0 do: raise("#{message(db)}, in: #{command}")
+    if statement == 0 do: raise("there's no command in: #{command}")
+    try do
+      more = string_match(rest, ~r/[^\s;]/)
+      free(rest)
+      if more do: raise("one command at a time, and this has more: #{command}")
+      wanted = function("int sqlite3_bind_parameter_count(void *statement)").(statement)
+      if wanted != list_length(values) do: raise("#{wanted} values belong into this command, not #{list_length(values)}: #{command}")
+      for n, value in values do: bind_value(db, statement, n + 1, value)
+    rescue problem
+      finish(statement)
+      raise(problem)
+    end
+    statement
+  end
+
+  def bind_value(db, statement, n, value) do
+    kind = kind_of(value)
+    result = cond do
+      value == null() -> function("int sqlite3_bind_null(void *statement, int n)").(statement, n)
+      string_equal(kind, "number") -> function("int sqlite3_bind_int64(void *statement, int n, long value)").(statement, n, value)
+      string_equal(kind, "text") -> function("int sqlite3_bind_text(void *statement, int n, const char *text, int length, void *copy)").(statement, n, value, -1, -1)
+      string_equal(kind, "binary") -> function("int sqlite3_bind_blob(void *statement, int n, const void *data, int length, void *copy)").(statement, n, value, string_length(value), -1)
+      true -> raise("a database takes numbers, texts and binaries, not a #{kind}")
+    end
+    if result != 0 do: raise(message(db))
+  end
+
+  def finish(statement) do: function("int sqlite3_finalize(void *statement)").(statement)
+
+  def column(statement, n) do
+    case function("int sqlite3_column_type(void *statement, int n)").(statement, n) do
+      1 -> function("long sqlite3_column_int64(void *statement, int n)").(statement, n)
+      2 -> function("double sqlite3_column_double(void *statement, int n)").(statement, n)
+      3 -> "" <> function("const char *sqlite3_column_text(void *statement, int n)").(statement, n)
+      4 ->
+        data = function("const void *sqlite3_column_blob(void *statement, int n)").(statement, n)
+        length = function("int sqlite3_column_bytes(void *statement, int n)").(statement, n)
+        if length == 0 do: "" else: bytes_at(data, length)
+      _ -> nil
+    end
+  end
+
+  # The rows, at most "most" of them (-1: all). The names of the columns are new for each row, so that free_all can give back everything.
+  def rows(db, command, values, most) do
+    statement = prepare(db, command, values)
+    step = function("int sqlite3_step(void *statement)")
+    name = function("const char *sqlite3_column_name(void *statement, int n)")
+    width = function("int sqlite3_column_count(void *statement)").(statement)
+    found = []
+    result = step.(statement)
+    while result == @row && list_length(found) != most do
+      row = %{}
+      for n in range(width) do: map_set(row, "" <> name.(statement, n), column(statement, n))
+      list_add(found, row)
+      result = step.(statement)
+    end
+    why = if result == @row || result == @done do: nil else: message(db)
+    finish(statement)
+    if why do: raise("#{why}, in: #{command}")
+    found
+  end
+
+  def query(db, command, values) do: rows(db, command, values, -1)
+  def query(db, command) do: rows(db, command, [], -1)
+
+  def first(db, command, values) do
+    found = rows(db, command, values, 1)
+    if list_length(found) > 0 do: list_get(found, 0) else: nil
+  end
+
+  # total_changes counts all rows since the database was opened. "changes" alone would still give the number of the command before after a "create".
+  def execute(db, command, values) do
+    count = function("int sqlite3_total_changes(void *db)")
+    before = count.(db)
+    free_all(rows(db, command, values, 0))
+    count.(db) - before
+  end
+  def execute(db, command) do: execute(db, command, [])
+
+  def last_id(db) do: function("long sqlite3_last_insert_rowid(void *db)").(db)
+
+  # Also much faster for many rows: SQLite then waits for the disk once, and not after every row.
+  def transaction(db, work) do
+    execute(db, "begin")
+    try do
+      answer = work.()
+      execute(db, "commit")
+      answer
+    rescue problem
+      try do: execute(db, "rollback") rescue: 0
+      raise(problem)
+    end
+  end
+end
