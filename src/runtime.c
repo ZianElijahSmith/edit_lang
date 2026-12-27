@@ -1266,6 +1266,8 @@ int64_t rt_special_value(Runtime *rt, const char *name, const char *path, const 
     if (strcmp(name, "__version__") == 0) return rt_intern_string(rt, EDIT_VERSION);
     if (strcmp(name, "__machine__") == 0) return rt_intern_string(rt, EDIT_MACHINE_NAME);
     if (strcmp(name, "__loaded__") == 0) return rt->loaded;
+    const Location *location = find_location(name);
+    if (location) return rt_intern_string(rt, location_path(location));
     return path ? rt_intern_string(rt, path) : 0;
 }
 

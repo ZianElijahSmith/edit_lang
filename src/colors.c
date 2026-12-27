@@ -1,6 +1,7 @@
 /* Colors for the prompt: the themes, and which part of the code gets which color. The themes are the ones of Eli
  * (github.com/ZianElijahSmith/Eli). */
 #include "colors.h"
+#include "edit.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -65,7 +66,11 @@ static const struct { const char *word; Color color; } WORDS[] = {
 };
 #define WORD_COUNT (sizeof(WORDS) / sizeof(WORDS[0]))
 
-const char *language_word(size_t index) { return index < WORD_COUNT ? WORDS[index].word : NULL; }
+const char *language_word(size_t index) {
+    if (index < WORD_COUNT) return WORDS[index].word;
+    const Location *location = location_at(index - WORD_COUNT);
+    return location ? location->name : NULL;
+}
 
 static bool starts_name(char c) { return isalpha((unsigned char)c) || c == '_'; }
 static bool in_name(char c)     { return isalnum((unsigned char)c) || c == '_'; }
@@ -74,6 +79,9 @@ static Color word_color(const char *word, size_t length) {
     for (size_t i = 0; i < WORD_COUNT; i++) {
         if (strlen(WORDS[i].word) == length && memcmp(WORDS[i].word, word, length) == 0) return WORDS[i].color;
     }
+    const Location *location;
+    for (size_t i = 0; (location = location_at(i)); i++)
+        if (strlen(location->name) == length && memcmp(location->name, word, length) == 0) return COLOR_CONSTANT;
     return COLOR_PLAIN;
 }
 

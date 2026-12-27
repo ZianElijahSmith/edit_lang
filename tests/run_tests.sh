@@ -766,7 +766,7 @@ done
 assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
 
 # ... and so does every word of the language, with a longer text and an example (src/help_details.c)
-names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{ +. -. *. /. <. <=. >. >=. ==. !=. float decimal += -= *= /= %= <<= >>= >>>= &= |= ^= +.= -.= *.= /.= \"\"\" [|] processes"
+names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{ +. -. *. /. <. <=. >. >=. ==. !=. float decimal += -= *= /= %= <<= >>= >>>= &= |= ^= +.= -.= *.= /.= \"\"\" [|] processes hardware locations"
 missing=$(set -f; for name in $names; do safe=${name//#/\\#}; printf 'print_string("=== %s")\n:help %s\n' "${safe//\"/\\\"}" "$name"; done | "$BIN" 2>&1 |
   awk '/^=== / { if (name != "" && !seen) print name; name = $2; seen = 0 } /^Example$/ { seen = 1 } END { if (!seen) print name }')
 assert_eq "every word and builtin has a longer help text" "" "$missing"
@@ -1477,6 +1477,37 @@ error: no process has \"no-such-$$\" in its name or command" \
   "$(for c in 'process_info(0)' "process_info($odd)" 'process_info("bash")' 'process_list(5)'; do code "$c" | sed 's/, called from.*//'; done; prompt ":processes $odd" ":processes no-such-$$")"
 assert_eq ":clear needs a terminal, and a clear() of your own is yours" $'error: only a terminal can be cleared\nerror: only a terminal can be cleared\nclear() is defined\n=> 7' \
   "$(prompt ':clear' 'clear()' 'def clear() do: 7' 'clear()')"
+
+# ---- the hardware: compared with what the shell finds in the same files ----
+count_in() { ls "$1" 2> /dev/null | wc -l | tr -d ' '; }
+disks=$(for d in /sys/block/*/device; do d=${d%/device}; d=${d##*/}; [[ $d == sr* || $d == *boot* || $d == *rpmb* || $d == "*" || $(cat "/sys/block/$d/size" 2> /dev/null || echo 0) == 0 ]] || echo "$d"; done | sort -V | paste -sd' ')
+assert_eq "hardware_info() says what the files say" \
+  "$(grep -c ^processor /proc/cpuinfo) $(awk '/^MemTotal/ { print $2 * 1024 }' /proc/meminfo) $(count_in /sys/bus/pci/devices) $(ls -d /sys/bus/usb/devices/*/idVendor 2> /dev/null | wc -l | tr -d ' ') [$disks]" \
+  "$(program <<'EOF'
+h = hardware_info()
+write_string("#{map_get(h, "threads")} #{map_get(h, "memory")} #{list_length(map_get(h, "pci"))} #{list_length(map_get(h, "usb"))} ")
+names = list_map(map_get(h, "disks"), func d -> map_get(d, "name") end)
+print_string("[" <> list_join(names, " ") <> "]")
+assert(map_get(h, "cores") >= 1 and map_get(h, "cores") <= map_get(h, "threads"))
+assert(map_get(h, "memory_free") > 0 and map_get(h, "memory_free") < map_get(h, "memory"))
+for t in map_get(h, "temperatures") do: assert(map_get(t, "degrees") > -300 and map_get(t, "degrees") < 1000)
+free_all(h)
+EOF
+)"
+assert_eq "a place of the hardware is a path, at top level, in a function and in a text" "/sys/bus/pci/devices|/dev/mem|/dev/i2c-1/x" \
+  "$(code $'def where() do: __physical_memory__\nprint_string(__pci__)\nprint_string(where())\nprint_string("#{__i2c__}1/x")' | paste -sd'|')"
+assert_eq "these names can't get another value" "3" \
+  "$(for c in '__pci__ = 1' 'def f(__cpu__) do: 1' 'def __disks__() do: 1'; do code "$c"; done | grep -c 'gets its value from edit')"
+prompt ':locations' > "$TMP/locations.txt"
+places=$(grep -o '{ "__[a-z0-9_]*__"' src/locations.c | tr -d '{ "' | sort)
+assert_eq ":locations and :variables show each of them once" "$(paste -sd' ' <<< "$places")|$(paste -sd' ' <<< "$places")" \
+  "$(grep -o '^│ __[a-z0-9_]*__' "$TMP/locations.txt" | tr -d '│ ' | sort | paste -sd' ')|$(prompt ':variables' | grep -E '^  __[a-z0-9_]+__ +"/' | awk '{ print $1 }' | sort | paste -sd' ')"
+assert_eq ":locations knows what can be read" "yes yes" \
+  "$(sed -n '/^You can read/,/^└/p' "$TMP/locations.txt" | grep -q __cpu_info__ && echo yes) $([ "$(id -u)" = 0 ] || [ ! -e /proc/iomem ] && echo yes || sed -n '/^These need/,/^└/p' "$TMP/locations.txt" | grep -q '__physical_map__.*(root)' && echo yes)"
+assert_eq "the lines of a table are equally long" "1" \
+  "$(prompt ':hardware' | sed -n '1,/^└/p' | (LC_ALL=C.UTF-8; while IFS= read -r line; do echo "${#line}"; done) | sort -u | wc -l | tr -d ' ')"
+assert_eq ":help explains a place, and both commands" "1 1 1" \
+  "$(prompt ':help __pci__' | grep -c '__pci__  "/sys/bus/pci/devices"') $(prompt ':help hardware' | grep -c '^  hardware_info locations') $(prompt ':help locations' | grep -c 'usermod')"
 
 # ---- code of other machines ----
 assert_eq "disassemble: 32-bit ARM, with the constants behind the code" "$(cat <<'EOF'

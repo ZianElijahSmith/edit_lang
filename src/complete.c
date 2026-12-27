@@ -97,6 +97,13 @@ static void offer_files(Offer *to, bool only_code) {
     closedir(files);
 }
 
+/* These have nothing to do with functions, so there's none to offer after them. */
+static bool about_the_computer(const char *command) {
+    static const char *const COMMANDS[] = { "clear", "cls", "processes", "process", "ps", "hardware", "locations", "location" };
+    for (size_t i = 0; i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) if (strcmp(COMMANDS[i], command) == 0) return true;
+    return false;
+}
+
 /* The names used in the text itself: parameters and variables of a function that isn't finished. */
 static void offer_words(const char *text, size_t cursor, size_t start, Offer *to) {
     size_t length = strlen(text);
@@ -164,7 +171,7 @@ void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices
         char before = start > 0 ? text[start - 1] : 0;
         if (argument && start <= argument + 1 && strspn(command, "abcdefghijklmnopqrstuvwxyz_") == strlen(command)) {
             if (strcmp(command, "colors") == 0) { offer(&to, "dark"); offer(&to, "light"); offer(&to, "off"); }
-            else if (strcmp(command, "clear") != 0 && strncmp(command, "process", 7) != 0 && strcmp(command, "ps") != 0) offer_own_functions(rt, &to);
+            else if (!about_the_computer(command)) offer_own_functions(rt, &to);
             if (wants_code(command, NULL, 0)) help_each_name(offer_with_code, &to);
             if (strcmp(command, "history") == 0) { offer(&to, "functions"); offer(&to, "variables"); }
             if (strcmp(command, "help") == 0 || strcmp(command, "h") == 0) {

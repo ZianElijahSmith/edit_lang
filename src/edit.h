@@ -302,6 +302,24 @@ char   *copy_string(const char *source);
 const char *special_name(size_t index);      /* __file__, ...: names whose value edit gives; NULL after the last one */
 bool    is_special_name(const char *name);
 bool    is_settable_special_name(const char *name);   /* __debug__length__ */
+
+/* ---------- Where Linux tells about the hardware (locations.c) ---------- */
+
+enum { LOCATION_NUMBERED = 1,   /* there can be several: the path needs a number behind it */
+       LOCATION_ROOT = 2 };     /* only for root, whatever the file itself says */
+typedef struct {
+    const char *name, *path;    /* __pci__, "/sys/bus/pci/devices" */
+    const char *probe;          /* a file in it that shows whether it can be read; NULL: the path itself */
+    const char *text;
+    int         flags;
+} Location;
+typedef enum { LOCATION_READABLE, LOCATION_CLOSED, LOCATION_MISSING } LocationState;
+
+const Location *location_at(size_t index);           /* NULL after the last one */
+const Location *find_location(const char *name);     /* NULL if it isn't one */
+const char     *location_path(const Location *location);
+LocationState   location_state(const Location *location, char *who, size_t size);
+
 char   *copy_string_part(const char *source, size_t length);
 Expr   *expr_new(ExprKind kind, int line);
 void    expr_list_push(ExprList *list, Expr *item);
@@ -777,6 +795,7 @@ int64_t rt_builtin_process_list(Runtime *rt);
 int64_t rt_builtin_process_list_with(Runtime *rt, int64_t text);
 int64_t rt_builtin_process_info(Runtime *rt, int64_t pid);
 int64_t rt_builtin_process_info_own(Runtime *rt);
+int64_t rt_builtin_hardware_info(Runtime *rt);
 int64_t rt_literal(const char *word);      /* a text that's part of edit itself */
 int64_t rt_new_text(const char *text);     /* a copy, for the program */
 void    rt_map_put(Runtime *rt, int64_t map, const char *key, int64_t value);   /* key: a literal */

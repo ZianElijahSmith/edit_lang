@@ -66,6 +66,7 @@ static const Rule RULES[] = {
     { "list_folder", KIND_FILES,  "reads the names in a folder" },
     { "process_list", KIND_FILES, "looks at the programs that run on this computer" },
     { "process_info", KIND_FILES, "looks at a program that runs on this computer" },
+    { "hardware_info", KIND_FILES, "looks at what this computer is made of" },
     { "run_command", KIND_PROGRAMS, "runs a shell command" },
     { "command_output", KIND_PROGRAMS, "runs a shell command and reads what it prints" },
     { "environment", KIND_PROGRAMS, "reads a setting of your shell" },
@@ -121,6 +122,8 @@ static const char *text_of(const Checker *checker, const Expr *expr) {
     if (!expr) return NULL;
     if (expr->kind == EXPR_STRING) return expr->as.string_value;
     if (expr->kind != EXPR_VAR) return NULL;
+    const Location *location = find_location(expr->as.var.name);   /* __physical_memory__ is "/dev/mem" */
+    if (location) return location_path(location);
     for (size_t i = 0; i < checker->known_count; i++) {
         if (strcmp(checker->known[i].name, expr->as.var.name) == 0) {
             return checker->known[i].varies ? NULL : checker->known[i].text;
@@ -201,6 +204,16 @@ static void add_line(Checker *checker, Kind kind, int line, const char *format, 
     checker->lines[kind][checker->line_counts[kind]++] = copy_string(full);
 }
 
+/* How a text starts that's put together while running: "/dev/i2c-" for "#{__i2c__}#{n}" */
+static const char *start_of(const Checker *checker, const Expr *expr) {
+    while (expr) {
+        if (expr->kind == EXPR_BINARY && expr->as.binary.op == OP_CONCAT) expr = expr->as.binary.left;
+        else if (expr->kind == EXPR_JOIN && expr->as.collection.items.count > 0) expr = expr->as.collection.items.items[0];
+        else break;
+    }
+    return text_of(checker, expr);
+}
+
 static bool is_device_path(const char *text) {
     return text && (strncmp(text, "/dev/", 5) == 0 || strncmp(text, "/sys/", 5) == 0 || strncmp(text, "/proc/", 6) == 0);
 }
@@ -239,6 +252,7 @@ static void describe_call(Checker *checker, const Expr *expr) {
                           strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0 || strcmp(name, "load_file") == 0 ||
                           strcmp(name, "append_file") == 0 || strcmp(name, "delete_file") == 0 || strcmp(name, "rename_file") == 0 || strcmp(name, "make_folder") == 0 ||
                           strcmp(name, "file_exists") == 0 || strcmp(name, "http_get") == 0 || strcmp(name, "list_folder") == 0 || strcmp(name, "library_open") == 0;
+        const char *start = !text && takes_path && rule->kind != KIND_NETWORK && args->count > 0 ? start_of(checker, args->items[0]) : NULL;
         bool takes_command = rule->kind == KIND_PROGRAMS;
         bool takes_host = strcmp(name, "tcp_connect") == 0 || strcmp(name, "tcp_listen") == 0 || strcmp(name, "tls_connect") == 0;
         if (takes_command && text) {
@@ -248,6 +262,9 @@ static void describe_call(Checker *checker, const Expr *expr) {
         } else if (takes_path && text) {
             snprintf(detail, sizeof(detail), "%s(\"%s\")", name, text);
             if (is_device_path(text)) checker->touches_device_path = true;
+        } else if (start && *start) {
+            snprintf(detail, sizeof(detail), "%s(\"%s\" and more, decided while running)", name, start);
+            if (is_device_path(start)) checker->touches_device_path = true;
         } else if (takes_host && text && args->count > 1 && args->items[1]->kind == EXPR_INT) {
             snprintf(detail, sizeof(detail), "%s(\"%s\", %lld)", name, text, (long long)args->items[1]->as.int_value);
         } else if (takes_path || takes_host) {

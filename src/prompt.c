@@ -41,7 +41,7 @@ static void start_new_line(void) {
 
 typedef enum { COMMAND_FUNCTIONS, COMMAND_VARIABLES, COMMAND_BUILTINS, COMMAND_HELP, COMMAND_QUIT, COMMAND_LOAD,
                COMMAND_SOURCE, COMMAND_ASM, COMMAND_HEX, COMMAND_BINARY, COMMAND_ALL, COMMAND_HISTORY, COMMAND_REVERT,
-               COMMAND_COLORS, COMMAND_PROCESSES, COMMAND_CLEAR } Command;
+               COMMAND_COLORS, COMMAND_PROCESSES, COMMAND_HARDWARE, COMMAND_LOCATIONS, COMMAND_CLEAR } Command;
 
 /* The first one of each kind is its name. The others are what people try, too. */
 static const struct { const char *name; Command command; } COMMANDS[] = {
@@ -60,6 +60,8 @@ static const struct { const char *name; Command command; } COMMANDS[] = {
     { "revert", COMMAND_REVERT },
     { "colors", COMMAND_COLORS }, { "color", COMMAND_COLORS },
     { "processes", COMMAND_PROCESSES }, { "process", COMMAND_PROCESSES }, { "ps", COMMAND_PROCESSES },
+    { "hardware", COMMAND_HARDWARE },
+    { "locations", COMMAND_LOCATIONS }, { "location", COMMAND_LOCATIONS },
     { "clear", COMMAND_CLEAR }, { "cls", COMMAND_CLEAR },
 };
 #define COMMAND_COUNT (sizeof(COMMANDS) / sizeof(COMMANDS[0]))
@@ -499,6 +501,8 @@ static CommandResult run_command(Runtime *rt, const char *input) {
             case COMMAND_LOAD:      load(rt, line.argument); break;
             case COMMAND_COLORS:    choose_colors(line.argument); break;
             case COMMAND_PROCESSES: show_running(line.argument); break;
+            case COMMAND_HARDWARE:  show_hardware(); break;
+            case COMMAND_LOCATIONS: show_locations(); break;
             case COMMAND_CLEAR:     clear_window(); break;
             case COMMAND_QUIT:      result = COMMAND_LEAVE; break;
             default:                run_function_command(rt, line.command, line.argument); break;

@@ -1545,6 +1545,59 @@ const HelpDetail HELP_DETAILS[] = {
       "print(map_get(me, \"pid\"))           # (its number)\n"
       "free_all(me)\n",
       "process_list process_info free_all" },
+    { "hardware",
+      "Shows what this computer is made of: its processor, caches, memory, temperatures and disks, and the "
+      "devices on PCI and USB with their names. Nothing is changed, and it needs no root. Serial numbers are "
+      "left out, so you can share it.\n"
+      "A program gets the same as a map from hardware_info(). :locations shows the places it comes from.\n"
+      "A computer doesn't always tell everything. Android hides most of it, and a virtual machine has no "
+      "temperatures.",
+      "h = hardware_info()\n"
+      "print_string(map_get(h, \"processor\"))  # (like Intel(R) Core(TM) i5-4210U CPU @ 1.70GHz)\n"
+      "free_all(h)\n",
+      "hardware_info locations processes" },
+    { "locations",
+      "Shows the places where Linux tells about the hardware, in three tables: those you can read now, those "
+      "that need root or a group, and those that this computer doesn't have. It tries them at that moment, so "
+      "the tables are different for root and on a Raspberry Pi.\n"
+      "Each place has a variable with its path: __pci__ is \"/sys/bus/pci/devices\". :help __pci__ explains how "
+      "to use them.\n"
+      "For a group, like dialout for serial ports: sudo usermod -aG dialout yourname, then log in again.",
+      "print_string(__pci__)               # /sys/bus/pci/devices\n",
+      "hardware hardware_info read_file list_folder" },
+    { "hardware_info",
+      "Gives a map of what this computer is made of. What the computer doesn't tell is 0, \"\" or an empty "
+      "list.\n"
+      "\"computer\" is its maker and model, and \"processor\" the name of the processor. \"cores\", \"threads\", "
+      "\"speed\" (now) and \"speed_max\" are numbers; speeds are in MHz. \"memory\" and \"memory_free\" are in "
+      "bytes.\n"
+      "The others are lists of maps:\n"
+      "\"caches\" with \"level\", \"kind\" (\"data\", \"code\" or \"both\"), \"size\" and \"line\" in bytes.\n"
+      "\"temperatures\" with \"name\" and \"degrees\" (Celsius).\n"
+      "\"disks\" with \"name\", \"model\", \"size\" in bytes, and \"kind\" (\"spinning\" or \"solid state\").\n"
+      "\"pci\" and \"usb\" with \"place\", \"vendor\" and \"device\" (numbers) and \"name\"; pci also has \"kind\".\n"
+      "All of it is new memory: give it back with free_all.",
+      "h = hardware_info()\n"
+      "print(map_get(h, \"threads\") > 0)    # 1\n"
+      "print(map_get(h, \"memory\") > 0)     # 1\n"
+      "for disk in map_get(h, \"disks\") do: print_string(map_get(disk, \"name\"))  # (like sda)\n"
+      "free_all(h)\n",
+      "hardware locations process_info free_all" },
+    { "__computer__ __cpu__ __cpu_info__ __interrupts__ __memory_map__ __thermal__ __sensors__ __disks__ __pci__ "
+      "__pci_names__ __usb__ __usb_names__ __device_tree__ __serial__ __serial_usb__ __i2c__ __gpio__ "
+      "__input_event__ __hidraw__ __msr__ __acpi__ __dmi__ __physical_map__ __physical_memory__ __ports__",
+      "Its value is a path, as a text: one of the places where Linux tells about the hardware. :locations "
+      "shows all of them.\n"
+      "Some are a file: read_file(__cpu_info__). Others are a folder: list_folder(__pci__) gives the names in "
+      "it, and \"#{__pci__}/#{name}/vendor\" is a file further down. And some need a number behind them, "
+      "because there can be several: \"#{__serial_usb__}0\" is the first serial port on USB.\n"
+      "The variable is there on every computer, but the place may not be: file_exists tells.\n"
+      "Reading is mostly harmless. Writing to __physical_memory__, __ports__, __msr__ or a disk can stop the "
+      "computer or destroy data. That needs root, and nothing asks you whether you're sure.",
+      "print_string(__cpu__)               # /sys/devices/system/cpu\n"
+      "print_string(\"#{__serial_usb__}0\")  # /dev/ttyUSB0\n"
+      "print(file_exists(__cpu_info__))    # 1\n",
+      "locations hardware_info read_file list_folder file_exists" },
     { "process_list",
       "Gives a list of the programs that run on this computer, in the order of their pid (the number that Linux "
       "gives each one). With a text you only get those that have it in their name or command; capital letters "

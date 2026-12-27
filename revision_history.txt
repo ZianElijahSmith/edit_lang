@@ -851,10 +851,29 @@ tests now
   terminal: 44 (1 new). Not run on the phone yet.
 
 
-2026-12-26: adding up a list, explained
----------------------------------------
+2026-12-26: adding up a list, explained  [b5baf07]
+--------------------------------------------------
 
 changed
 - :help for, LANGUAGE.txt and the README have a function that adds up a list with a loop:
   total(numbers).
 - :help list_reduce shows what happens step by step, and the same thing as a loop.
+
+
+2026-12-27: the hardware
+------------------------
+
+new
+- :hardware shows what the computer is made of: processor, caches, memory, temperatures, disks,
+  and the PCI and USB devices with their names. It needs no root, and leaves serial numbers out.
+- hardware_info() gives the same to a program, as a map.
+- 25 special names for the places where Linux tells about the hardware, like __cpu__, __pci__,
+  __serial_usb__ and __physical_memory__. The value is the path.
+- :locations shows them in tables: what each is for, which ones you can read now, which need
+  root or a group, and which this computer doesn't have.
+- melbox check knows these names, and also says how a path starts that's put together while the
+  program runs: read_file("/dev/i2c-" and more, decided while running).
+
+tests now
+- edit: 310 (7 new), 305 for ARM64 in an emulator. melbox: 120 (5 new). prompt at a
+  terminal: 45 (1 new). Not run on the phone yet.

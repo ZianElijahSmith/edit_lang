@@ -227,7 +227,7 @@ list_reduce([1, 2, 3], 0, func sum, n -> sum + n end)   # 6
 | Lists | `range(max)`, `range(min, max)`, `range(min, max, step)`, `list_map(list, function)`, `list_filter(list, function)`, `list_reduce(list, start, function)`, `list_sort(list, function)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_insert(list, n, x)`, `list_remove(list, n)`, `list_slice(list, start, length)`, `list_concat(a, b)`, `list_reverse`, `list_equal(a, b)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
 | Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys`, `map_values`, `map_equal(a, b)` |
 | Time and chance | `time()`, `time_milliseconds()`, `format_time(seconds, "%H:%M")`, `sleep(milliseconds)`, `random(limit)` |
-| Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)`, `process_list()`, `process_list(text)`, `process_info(pid)` |
+| Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)`, `process_list()`, `process_list(text)`, `process_info(pid)`, `hardware_info()` |
 | Input and output | `read_line()`, `print_value(x)` (texts, lists and maps too), `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline), `hex_dump(address, length)` |
 | Decimals | `print_float(x)`, `float_to_string(x)`, `float_to_string(x, digits)`, `string_to_float(text)`, `integer_to_float(x)`, `float_to_integer(x)`, `float_round(x)`, `float_round(x, digits)`, `float_sqrt(x)`, `float_absolute`, `float_minimum`, `float_maximum` |
 | Numbers | `absolute(x)`, `minimum(a, b)`, `maximum(a, b)` |
@@ -385,6 +385,22 @@ if __loaded__ do: main()
 
 `__file__` and `__loaded__` are constants in the machine code. `__pwd__`, `__builtins__` and `__debug__` are asked for each time. At the prompt, `:builtins` prints the keywords (with what each does), the functions, and the variables in one list.
 
+## Looking at the hardware
+
+`:hardware` shows the processor, caches, memory, temperatures, disks, and the PCI and USB devices with their names. It only reads, and needs no root. `hardware_info()` gives the same to a program, as a map.
+
+Linux tells all of this in small files, most of them in `/sys`. Each place has a variable with its path, so you can go further yourself:
+
+```elixir
+# The first bytes of each PCI device are its own registers: who made it, and what it is
+for name in list_folder(__pci__) do
+  <<vendor::16-little, device::16-little, rest::binary>> = read_file("#{__pci__}/#{name}/config")
+  print_string("#{name}  #{hex_to_string(vendor)}  #{hex_to_string(device)}")
+end
+```
+
+`:locations` lists all of them: `__cpu__`, `__disks__`, `__serial_usb__`, `__i2c__`, `__physical_memory__` and 20 more, with what each is for and whether you can read it now. As root, be careful with writing: `__physical_memory__`, `__ports__`, `__msr__` or a disk can stop the computer or destroy data.
+
 ## The prompt
 
 `:help` shows how it works, `:help print` explains one function, word or operator with an example, and `:help text` lists a group of them.
@@ -412,6 +428,7 @@ It works like [Eli](https://github.com/ZianElijahSmith/Eli):
 - **Earlier inputs** are kept between sessions, in `~/.local/share/edit_lang/history` (`EDIT_HISTORY=FILE` for another place, `EDIT_HISTORY=` for none). Type a few letters and press Up to see only what starts with them, or search with Ctrl+R. An input that starts with one space isn't kept.
 - **What there is:** `:functions` lists Edit's own functions, and `:variables` the special names and reserved words. `:history functions` and `:history variables` list yours, and `:history f` shows every version of `f`.
 - **Programs that run:** `:processes` shows the 20 that use the most memory, `:processes fire` searches, and `:processes 1234` shows one. `process_list` and `process_info` give the same to your program, as maps.
+- **Hardware:** `:hardware` shows what the computer is made of, and `:locations` where Linux tells it.
 - **`:clear`** empties the window.
 - **A paste** is one input, and nothing of it runs before Enter. Ctrl+_ undoes a change, and Ctrl+Y puts back what Ctrl+K, Ctrl+U or Ctrl+W took out.
 
@@ -484,6 +501,8 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/library.c` | Lists, maps, and the builtins for text, time and other programs |
+| `src/hardware.c` | What the computer is made of: `hardware_info`, `:hardware`, `:locations`, and the tables they print |
+| `src/locations.c` | The special names for the hardware, like `__pci__`, with their paths; melbox uses the list too |
 | `src/processes.c` | The programs that run, from `/proc`: `process_list`, `process_info`, `:processes` |
 | `src/functions.c` | `func` values, and C libraries |
 | `src/decimals.c` | The functions for decimals: showing, rounding, converting |

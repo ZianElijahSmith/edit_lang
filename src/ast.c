@@ -9,7 +9,10 @@ const char *special_name(size_t index) {
     static const char *const NAMES[] = { "__file__", "__line__", "__function__", "__loaded__", "__pwd__",
                                          "__version__", "__machine__",
                                          "__builtins__", "__debug__", "__debug__length__" };
-    return index < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[index] : NULL;
+    const size_t count = sizeof(NAMES) / sizeof(NAMES[0]);
+    if (index < count) return NAMES[index];
+    const Location *location = location_at(index - count);
+    return location ? location->name : NULL;
 }
 
 bool is_special_name(const char *name) {

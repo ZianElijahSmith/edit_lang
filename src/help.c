@@ -215,6 +215,7 @@ static const HelpEntry ENTRIES[] = {
     { "system", "process_list(text)",    NULL, "only those with this text in their name or command" },
     { "system", "process_info(pid)",     NULL, "one of them, as a map; process_info() is this program itself" },
     { "system", "process_info()",        NULL, "this program itself" },
+    { "system", "hardware_info()",       NULL, "what this computer is made of, as a map; :hardware shows it" },
 
     { "network", "tcp_connect(host, port)", NULL, "gives an fd, or -1" },
     { "network", "tcp_listen(address, port)", NULL, "gives an fd, or -1; \"\" is every address" },
@@ -340,6 +341,8 @@ void help_each_name(void (*visit)(void *context, const char *name), void *contex
 }
 
 bool help_describe(const char *name, char *buffer, size_t size) {
+    const Location *location = find_location(name);
+    if (location) { snprintf(buffer, size, "%s  \"%s\": %s", name, location_path(location), location->text); return true; }
     const HelpEntry *entry = find_entry(name);
     if (!entry) return false;
     snprintf(buffer, size, "%s  %s", entry->usage, entry->text);
@@ -491,6 +494,17 @@ static const char *variable_description(const char *name) {
     return NULL;
 }
 
+/* The names of the places where Linux tells about the hardware, with their paths */
+static void show_location_names(void) {
+    const Location *location;
+    show_heading("Places that tell about the hardware (:locations explains them)");
+    for (size_t i = 0; (location = location_at(i)); i++) {
+        fputs("  ", stdout);
+        show_code(stdout, location->name);
+        printf("%*s  %s\"%s\"%s\n", 19 - (int)strlen(location->name), "", color(COLOR_STRING), location_path(location), color_end());
+    }
+}
+
 /* :builtins -- everything edit gives you, laid out: keywords, then functions, then variables. */
 void help_show_builtins(Runtime *rt) {
     (void)rt;
@@ -508,6 +522,7 @@ void help_show_builtins(Runtime *rt) {
     static const char *const EXTRA[] = { "true", "false", "nil", "_", "main()" };
     for (size_t i = 0; special_name(i); i++) {
         const char *name = special_name(i);
+        if (find_location(name)) continue;
         fputs("  ", stdout);
         show_code(stdout, name);
         printf("%*s  %s\n", 18 - (int)strlen(name), "", variable_description(name));
@@ -517,6 +532,7 @@ void help_show_builtins(Runtime *rt) {
         show_code(stdout, EXTRA[i]);
         printf("%*s  %s\n", 18 - (int)strlen(EXTRA[i]), "", variable_description(EXTRA[i]));
     }
+    show_location_names();
     printf("%s(:help NAME explains one)%s\n", color(COLOR_INFO), color_end());
 }
 
@@ -537,6 +553,7 @@ void help_show_special_names(Runtime *rt) {
     show_heading("Special names");
     for (size_t i = 0; special_name(i); i++) {
         const char *name = special_name(i), *now = NULL;
+        if (find_location(name)) continue;
         fputs("  ", stdout);
         show_code(stdout, name);
         printf("%*s  %s", 18 - (int)strlen(name), "", variable_description(name));
@@ -552,6 +569,7 @@ void help_show_special_names(Runtime *rt) {
         show_code(stdout, NAMES[i].name);
         printf("%*s  %s\n", 18 - (int)strlen(NAMES[i].name), "", NAMES[i].text);
     }
+    show_location_names();
     show_heading("Names with a meaning for one function");
     for (size_t i = 0; i < sizeof(ATOMS) / sizeof(ATOMS[0]); i++) {
         fputs("  ", stdout);
@@ -593,6 +611,8 @@ static const char *const COMMAND_LINES[] = {
     "  :history f       all versions of f; :revert f goes back to the one before",
     "  :load FILE       runs a file here, like :load tools.edit; its functions stay",
     "  :processes NAME  the programs that run now, with this in their name; :processes PID shows one",
+    "  :hardware        this computer: processor, memory, temperatures, disks, PCI and USB devices",
+    "  :locations       where Linux tells about the hardware, and the variable for each place",
     "  :clear           empties the window (Ctrl+L too, but that one lets you scroll back)",
     "  :colors light    for a light window; or dark, or off (EDIT_COLORS=light is for always)",
     "  :help NAME       one function or word, with an example, like :help bake",
@@ -828,6 +848,18 @@ bool help_show_topic(Runtime *rt, const char *name) {
         found = true;
     }
     if (found) return true;
+    const Location *location = find_location(name);
+    if (location) {
+        char who[100];
+        LocationState state = location_state(location, who, sizeof(who));
+        fputs("  ", stdout);
+        show_code(stdout, name);
+        printf("  %s\"%s\"%s  %s\n  ", color(COLOR_STRING), location_path(location), color_end(), location->text);
+        if (state == LOCATION_READABLE) printf("You can read it now.\n");
+        else if (state == LOCATION_CLOSED) printf("It's on this computer. Who can read it: %s.\n", who);
+        else printf("There's none on this computer now.\n");
+        found = true;
+    }
     for (size_t i = 0; i < ENTRY_COUNT; i++) {
         if (!entry_is(&ENTRIES[i], name)) continue;
         show_entry(&ENTRIES[i]);

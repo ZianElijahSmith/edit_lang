@@ -254,6 +254,41 @@ These have a value that edit gives them, everywhere, also inside functions:
   __debug__length__   how many lines __debug__ keeps (16). This one you may set:
                 __debug__length__ = 40 (1 to 1000)
 
+The places where Linux tells about the hardware have a name too. Its value is the path:
+
+  __computer__     /sys/class/dmi/id           maker and model
+  __cpu__          /sys/devices/system/cpu     each core: speed, caches, known flaws
+  __cpu_info__     /proc/cpuinfo               the processor's name and features
+  __interrupts__   /proc/interrupts            which device interrupts which core
+  __memory_map__   /proc/self/maps             where edit's own code and memory are
+  __thermal__      /sys/class/thermal          temperatures, in thousandths of a degree
+  __sensors__      /sys/class/hwmon            temperatures, fans, voltages
+  __disks__        /sys/block                  disks: size, and whether they spin
+  __pci__          /sys/bus/pci/devices        the devices built in
+  __pci_names__    /usr/share/misc/pci.ids     what their numbers mean
+  __usb__          /sys/bus/usb/devices        the devices plugged in
+  __usb_names__    /usr/share/misc/usb.ids     what their numbers mean
+  __device_tree__  /proc/device-tree           the board of a Raspberry Pi or a phone
+
+  These need root or a group (:locations says which). A path that ends in N needs a
+  number behind the variable: "#{__i2c__}1"
+
+  __serial__       /dev/ttySN                  serial ports of the computer itself
+  __serial_usb__   /dev/ttyUSBN                serial ports on USB: Arduino, routers
+  __i2c__          /dev/i2c-N                  sensors and small chips
+  __gpio__         /dev/gpiochipN              the pins of a Raspberry Pi
+  __input_event__  /dev/input/eventN           raw keys and movements
+  __hidraw__       /dev/hidrawN                raw data of USB keyboards, mice and pads
+  __msr__          /dev/cpu/0/msr              the processor's inner registers
+  __acpi__         /sys/firmware/acpi/tables   the BIOS's tables, as binaries
+  __dmi__          /sys/firmware/dmi/tables    what the BIOS knows of the parts
+  __physical_map__      /proc/iomem            which device is at which address
+  __physical_memory__   /dev/mem               the physical memory itself
+  __ports__        /dev/port                   the I/O ports of x86
+
+  Careful as root: writing to physical memory, ports, msr or a disk can stop the
+  computer or destroy data.
+
     if __loaded__ do: main()            # main() runs in a program, and not when you
                                         # open the file with "edit_lang -i FILE"
     print_string("#{__pwd__}/notes")
@@ -761,6 +796,12 @@ Time, chance, and other programs
                               "started" (for format_time), "program" and "folder".
                               The last two are "" for programs that aren't yours,
                               and process_list leaves them out
+  hardware_info()             what this computer is made of: a new map with "computer",
+                              "processor", "cores", "threads", "speed", "speed_max"
+                              (MHz), "memory", "memory_free" (bytes), and lists of maps:
+                              "caches", "temperatures", "disks", "pci", "usb". :help
+                              hardware_info says what's in those. What the computer
+                              doesn't tell is 0, "" or an empty list
 
     Never put text from someone else into a command: "; rm -rf ~" in it would run.
 
@@ -936,6 +977,9 @@ is the address of a text or binary that edit made, it shows that too:
   :processes               the 20 programs on this computer that use the most memory
   :processes fire          all with this in their name or command
   :processes 1234          everything about one of them
+  :hardware                what this computer is made of, in tables
+  :locations               where Linux tells about the hardware, the variable for each
+                           place, and whether you can read it
   :clear                   empty the window, and what was scrolled out of it. Ctrl+L
                            only empties the window
   :colors light            for a light window; or dark, or off

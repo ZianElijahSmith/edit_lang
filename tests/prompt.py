@@ -186,6 +186,23 @@ def clear_empties_the_window(s):
     s.typed("clear + 1", ["In [3]: clear + 1"])
 
 
+def tables_fit_the_window():
+    """In a narrow window, like a phone's, there are no lines around it."""
+    for columns, boxes in ((45, False), (80, True), (200, True)):
+        s = Session(columns, height=200)
+        try:
+            s.ready()
+            for command in (":locations", ":hardware"):
+                text = s.line(command)
+                rows = [row for row in text.split("\n") if not row.startswith(("Careful", "("))]    # those are sentences
+                same([row for row in rows if len(row) > columns], [])
+                same(len(rows) > 10, True)
+                if command == ":locations":
+                    same("┌" in text, boxes)
+                    for word in ("__physical_memory__", "/dev/mem", "/sys/bus/usb/devices"): same(word in text, True)
+        finally: s.close()
+
+
 @session
 def leaving_an_unfinished_block(s):
     s.typed("def f(x) do\r", ["In [1]: def f(x) do", "   ...:"])
@@ -275,7 +292,7 @@ def tab(s):
     s.typed("\x15string_sl\t\t", ["In [3]: string_slice", "string_slice(text, start, length)  that part, as a new text"])
     s.typed("\x15string_c\t", ["In [3]: string_con"])
     s.typed("\t", ["In [3]: string_con", "string_concat    string_contains"])
-    s.typed("\x15:h\t", ["In [3]: :h", "h        help     hex      history"])
+    s.typed("\x15:h\t", ["In [3]: :h", "h         hardware  help      hex       history"])
     s.typed("\x15:source ga\t", ["In [3]: :source gather"])
     s.typed("\x15:he\t mem\t", ["In [3]: :he mem"])           # :he is several commands
     s.typed("\x15__lo\t\t", ["In [3]: __loaded__", "__loaded__  true in a program run with edit_lang FILE, false in the interpreter"])
@@ -603,7 +620,7 @@ def ctrl_c_at_random_moments(body, seed, count=60):
 
 
 def main():
-    tests = [(f.__name__, f, ()) for f in (arrow_keys, clear_empties_the_window, leaving_an_unfinished_block, the_program_gets_a_normal_terminal, ctrl_c_while_it_waits, ctrl_c_gets_past_a_rescue, a_try_while_typing, ctrl_c_right_after_enter,
+    tests = [(f.__name__, f, ()) for f in (arrow_keys, clear_empties_the_window, tables_fit_the_window, leaving_an_unfinished_block, the_program_gets_a_normal_terminal, ctrl_c_while_it_waits, ctrl_c_gets_past_a_rescue, a_try_while_typing, ctrl_c_right_after_enter,
              output_without_a_new_line, blocks, numbers, undo_and_yank, finding_earlier_ones, tab, tab_in_modules_and_long_texts, tab_and_files, history_is_kept, colors,
              funcs_and_long_lines, another_window_size, a_paste_of_many_lines, a_long_paste, stopped_from_outside, a_terminal_without_cursor_keys)]
     tests += [(f"typing at random, {columns} columns, {height} rows", typing, (columns, height, SEED + columns + height)) for columns, height in ((11, 24), (20, 24), (80, 24), (20, 4), (11, 2), (60, 5))]

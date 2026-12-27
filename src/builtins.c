@@ -111,6 +111,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("process_list",      1, true,  rt_builtin_process_list_with),
     BUILTIN("process_info",      0, true,  rt_builtin_process_info_own),
     BUILTIN("process_info",      1, true,  rt_builtin_process_info),
+    BUILTIN("hardware_info",     0, true,  rt_builtin_hardware_info),
     BUILTIN("argument",          1, true,  rt_builtin_argument),
     BUILTIN("argument_count",    0, true,  rt_builtin_argument_count),
     BUILTIN("exit",              1, true,  rt_builtin_exit),

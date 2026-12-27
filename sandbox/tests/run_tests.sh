@@ -100,6 +100,17 @@ f=$(edit_file device 'print(open("/dev/sda", :read))')
 has "run: devices are refused" "open read: /dev/sda  (outside" "$(run "$f")"
 f=$(edit_file processes 'print(list_length(process_list()))')
 has "run: the other programs on the computer are not its business" "process_list: can't read /proc: Permission denied" "$(run "$f")"
+f=$(edit_file hardware 'fd = open(__physical_memory__, :read)
+for n in range(3) do: print_string(read_file("#{__i2c__}#{n}"))
+print_string(read_file(__cpu__ <> "/online"))
+hardware_info()')
+out=$("$BIN" check "$f")
+has "check: the names for hardware are paths" 'open("/dev/mem")' "$out"
+has "check: how a path starts" 'read_file("/dev/i2c-" and more, decided while running)' "$out"
+has "check: ... also with <>" 'read_file("/sys/devices/system/cpu" and more' "$out"
+has "check: hardware_info is listed" "looks at what this computer is made of" "$out"
+has "check: it notes the devices" "it names a path in /dev, /sys or /proc" "$out"
+f=$(edit_file processes 'print(list_length(process_list()))')
 has "check: process_list is listed" "looks at the programs that run" "$("$BIN" check "$f")"
 
 # network, processes, signals, blocked calls
