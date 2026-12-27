@@ -7,7 +7,7 @@
 # edit itself makes 64-bit machine code, and runs only that. The code here is for other
 # processors, so to edit it's just bytes: nothing of it is run. disassemble shows it, and
 # instructions gives it as a list, so that a program can ask questions about it.
-# The processors: 6502, z80, gameboy, avr, 8086, 80386, arm and thumb.
+# The processors: 6502, z80, gameboy, avr, 8086, 80386, x86-64, arm, thumb and arm64.
 
 # ---------- Questions to ask about any code ----------
 

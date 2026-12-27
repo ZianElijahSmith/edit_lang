@@ -25,8 +25,8 @@ static const Topic TOPICS[] = {
     { "json",     "JSON" },
     { "change",   "Changing code while it runs (:f names the function f, and :f/2 the one with 2 parameters)" },
     { "library",  "C libraries (EXTENDING.txt shows how to write one, and how to add to edit itself)" },
-    { "machine",  "Machine code" },
-    { "reverse",  "Reverse engineering: code of 8-bit, 16-bit and 32-bit machines" },
+    { "machine",  "Machine code of your functions, and of edit's own: inspect_asm(:source), with the colon (source alone would be a variable)" },
+    { "reverse",  "Reverse engineering: code of 8-bit, 16-bit, 32-bit and 64-bit machines" },
 };
 #define TOPIC_COUNT (sizeof(TOPICS) / sizeof(TOPICS[0]))
 
@@ -635,7 +635,12 @@ void help_show(void) {
            "  Ctrl+C           stops what's running, or drops what you're typing\n"
            "\n"
            "Every value is a 64-bit number. A text is the address of its bytes, so print(\"hi\") shows\n"
-           "an address, and print_string(\"hi\") shows the text.\n");
+           "an address, and print_string(\"hi\") shows the text.\n"
+           "\n"
+           "To look at a function, write its name with a colon: inspect_asm(:source) works, and\n"
+           "inspect_asm(source) doesn't, because source without a colon would be a variable. It works for\n"
+           "your functions and for edit's own. If a function comes in more than one form, say which one\n"
+           "you mean: inspect_asm(:range/2) is the one with 2 arguments.\n");
 }
 
 /* ---------- Names that are close to one another ---------- */
@@ -713,7 +718,7 @@ void hint_for_variable(Runtime *rt, const char *name, bool top_level, char *buff
         return;
     }
     const HelpEntry *entry = is_builtin_name(name) ? find_entry(name) : NULL;
-    if (entry) { snprintf(buffer, size, " (%s is a function: %s)", name, entry->usage); return; }
+    if (entry) { snprintf(buffer, size, " (%s is a function: %s calls it, and :%s is its name)", name, entry->usage, name); return; }
 
     Closest closest = { .wanted = name };
     for (size_t i = 0; i < rt->variable_count && top_level; i++) closest_offer(&closest, rt->variables[i]->name);
@@ -745,7 +750,8 @@ void hint_for_call(Runtime *rt, const char *name, char *buffer, size_t size) {
 void hint_for_function_name(Runtime *rt, const char *name, char *buffer, size_t size) {
     buffer[0] = '\0';
     if (is_builtin_name(name)) {
-        snprintf(buffer, size, " (%s is one of edit's own: it's written in C, so there's no edit code to show or change)", name);
+        if (is_memory_name(name) || is_byte_swap_name(name)) snprintf(buffer, size, " (%s is one of edit's own: it becomes an instruction in the function that uses it)", name);
+        else snprintf(buffer, size, " (%s is one of edit's own, written in C: inspect_asm(:%s) shows its machine code)", name, name);
         return;
     }
     const char *in_module = in_a_module(rt, name);

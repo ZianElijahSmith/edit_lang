@@ -28,7 +28,7 @@ That makes Edit_lang a good fit for:
 
 - **Reverse engineering and binary formats:** Open a firmware dump, an executable, or an unknown file format, map it into memory with `map_file`, and walk its structures at the prompt with `load_16`, `load_32`, `load_word`, `byte_swap` and `hex_dump`. Once you've worked out a structure, script it in a `.edit` file. [06_elf_header.edit](06_elf_header.edit) reads the ELF header and section table of `/bin/ls` this way and matches `readelf` field for field.
 
-- **Code of 8-bit, 16-bit and 32-bit machines:** Edit_lang itself is 64-bit raw machine code, and it can read the code of smaller machines: `disassemble(read_file("kernel7.img"), "arm", 0x8000)` shows the kernel of a Raspberry Pi 2 Model B V1.1 as instructions. It knows the 6502, Z80, Game Boy, AVR (Arduino Uno), 8086, 80386, 32-bit ARM and Thumb. `instructions` gives the same as a list of maps, so your own program can follow the jumps and calls, and `find_texts` finds the texts in a ROM. [11_other_machines.edit](11_other_machines.edit) does it for a Pi, DOS and a Commodore 64.
+- **Code of other machines, from 8-bit to 64-bit:** Edit_lang itself is 64-bit raw machine code, and it can read the code of other machines: `disassemble(read_file("kernel7.img"), "arm", 0x8000)` shows the kernel of a Raspberry Pi 2 Model B V1.1 as instructions. It knows the 6502, Z80, Game Boy, AVR (Arduino Uno), 8086, 80386, x86-64, 32-bit ARM, Thumb and ARM64. `instructions` gives the same as a list of maps, so your own program can follow the jumps and calls, and `find_texts` finds the texts in a ROM. [11_other_machines.edit](11_other_machines.edit) does it for a Pi, DOS and a Commodore 64.
 
 - **Security research, CTFs and cracking:** The same raw reading works on a compiled program's own machine code. Find a function in the ELF symbol table, read its instructions byte by byte with `load_byte`, `load_32` and `load_word`, and pull constants straight out of them: an XOR key, a length check, the file offset of some hidden data. Then read the whole binary with `read_file`, change the bytes you want with `store_byte` / `store_32`, and write it back with `write_file`, for example rewriting a password check to always pass. The demo video does this to a small password-checking program: it recovers the password out of the bytes of the check (which `strings` can't show, because they're stored scrambled), then writes a copy that opens with any password. It's a quick way to work a capture-the-flag challenge, study a piece of malware, or see how well your own program hides a secret. Do this only on programs you wrote, or that you have permission to test.
 
@@ -183,7 +183,7 @@ address.(x, y)                           # call the machine code at an address: 
 | Decimals | `print_float(x)`, `float_to_string(x)`, `float_to_string(x, digits)`, `string_to_float(text)`, `integer_to_float(x)`, `float_to_integer(x)`, `float_round(x)`, `float_round(x, digits)`, `float_sqrt(x)`, `float_absolute`, `float_minimum`, `float_maximum` |
 | Numbers | `absolute(x)`, `minimum(a, b)`, `maximum(a, b)` |
 | Strings | `string_length`, `string_equal`, `string_concat` (or `<>`), `string_byte`, `string_slice`, `string_contains`, `string_find`, `string_replace`, `string_split`, `string_upper`, `string_lower`, `string_trim`, `string_pad(text, width)`, `string_pad_left`, `string_repeat(text, times)`, `string_starts(text, part)`, `string_ends`, `integer_to_string`, `hex_to_string`, `string_to_integer` |
-| Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)` |
+| Machine code | `inspect_ast`, `inspect_asm`, `inspect_hex`, `inspect_binary`, `inspect_all`, `code_length`, `code_address`, `read_byte`, `patch_hex(:f, offset, byte, ...)`, `patch_bit(:f, offset, bit, value)`. All but `inspect_ast` and the patches work on Edit's own functions too: `inspect_asm(:print)`, with the colon |
 | Rewriting | `source(:f)`, `rewrite(text)`, `rename(:f, :old, :new)`, `versions(:f)`, `revert(:f)`, `snapshot(path)` |
 | Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close`, `http_get(url)`, `http_request(method, url, headers, body)`, `tls_connect(host, port)`, `tls_accept(fd, certificate, key)` |
 | JSON | `json_to_value(text)`, `value_to_json(x)`, `json_true()`, `json_false()`, `json_null()` |
@@ -438,7 +438,9 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/json.c` | JSON to values, and back |
 | `src/web.c`, `src/web.h` | https: OpenSSL, opened when a program asks for it, and HTTP |
 | `src/disassemble.c`, `src/disassemble.h` | Reading code of other processors: `disassemble`, `instructions`, `find_texts` |
-| `src/disassemble_8bit.c`, `src/disassemble_x86.c`, `src/disassemble_arm.c` | 6502, Z80, Game Boy and AVR; 8086 and 80386; ARM and Thumb |
+| `src/disassemble_8bit.c`, `src/disassemble_x86.c`, `src/disassemble_arm.c` | 6502, Z80, Game Boy and AVR; 8086, 80386 and x86-64; ARM and Thumb |
+| `src/disassemble_arm64.c` | 64-bit ARM |
+| `src/own_code.c`, `src/own_code.h` | Finds and shows the machine code of Edit's own functions: `inspect_asm(:print)` |
 | `src/main.c` | The command line |
 | `src/prompt.c`, `src/prompt.h` | The interactive prompt: its commands, and what it shows |
 | `src/line_editor.c` | Typing at the prompt: blocks, arrow keys, undo, search, pasted text |

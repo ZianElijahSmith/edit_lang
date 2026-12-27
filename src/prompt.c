@@ -1,4 +1,5 @@
 /* The prompt: reads a line or a block, runs it, shows what came of it, and keeps going whatever happened. */
+#include "own_code.h"
 #include "prompt.h"
 #include "builtins.h"
 
@@ -352,8 +353,12 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
     char *name = plain_name(argument);
     const TopVariable *variable = rt_find_cell_by_name(rt, name) ? NULL : rt_find_variable(rt, name);
     if (variable && rt_func_cell(variable->value)) name = (char *)(uintptr_t)variable->value;   /* f = func x -> x end, and :source f */
-    CodeCell *cell = rt_resolve_cell(rt, name, NULL, error, sizeof(error));
-    if (!cell) {
+    OwnCode own;
+    char why[320];
+    bool shows_code = command == COMMAND_ASM || command == COMMAND_HEX || command == COMMAND_BINARY || command == COMMAND_ALL;
+    bool is_own = shows_code && own_code_find(name, &own, why, sizeof(why)) != OWN_NOT;   /* :asm print */
+    CodeCell *cell = is_own ? NULL : rt_resolve_cell(rt, name, NULL, error, sizeof(error));
+    if (!cell && !is_own) {
         size_t used = strlen(error);
         if (!strchr(error, '(')) snprintf(error + used, sizeof(error) - used, " (:history functions lists yours)");
         show_error(error);
@@ -385,7 +390,11 @@ static void unknown_command(Runtime *rt, const char *word) {
         }
         closest_offer(&closest, COMMANDS[i].name);
     }
-    if (rt_find_cell_by_name(rt, word) || is_builtin_name(word)) hint_for_variable(rt, word, true, hint, sizeof(hint));
+    if (rt_find_cell_by_name(rt, word) || is_builtin_name(word)) {
+        hint_for_variable(rt, word, true, hint, sizeof(hint));
+        char *rest = strstr(hint, " calls it, and :");   /* ", and :print is its name" would only confuse here */
+        if (rest) strcpy(rest, ")");
+    }
     else if (closest.name[0]) snprintf(hint, sizeof(hint), " (did you mean :%s?)", closest.name);
     snprintf(message, sizeof(message), "unknown command :%s%s", word, *hint ? hint : " (try :help)");
     show_error(message);

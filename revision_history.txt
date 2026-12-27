@@ -788,8 +788,8 @@ tests now
   far, without https. Not run on the phone yet.
 
 
-2026-12-26: fixes for Android phones
-------------------------------------
+2026-12-26: fixes for Android phones  [2780b01]
+-----------------------------------------------
 
 fixed
 - On an Android phone, source(:f), revert(:f), patch_byte(:f, ...) and everything else that
@@ -801,3 +801,30 @@ fixed
 tests now
 - edit: 288 (1 new), and 287 on the phone. melbox: 113 (3 new).
   Three tests knew only how things are on other Linux systems.
+
+
+2026-12-26: the machine code of edit's own functions
+----------------------------------------------------
+
+new
+- inspect_asm(:source) works, and so do inspect_hex, inspect_binary, inspect_all, code_address,
+  code_length and read_byte on every function of edit's own (:asm source at the prompt too).
+  They're written in C, but the C compiler made machine code of them, and that's what you see,
+  with the names of the C functions they call and the texts they use.
+- If a function comes in more than one form, say which: inspect_asm(:range/2). Patches of
+  edit's own functions are refused, and load_word, store_byte, byte_swap and the like say that
+  they become an instruction in the function that uses them.
+- disassemble and instructions know two more processors: x86-64 (with SSE2, not AVX) and arm64.
+- Tab after inspect_asm(: or :asm offers edit's own functions too.
+
+changed
+- :help, :help machine and :help inspect_asm say that the name needs its colon:
+  inspect_asm(source) doesn't work, inspect_asm(:source) does. The error for the first one
+  says so too.
+- source(:print), versions(:print) and revert(:print) still stop, but now they point to
+  inspect_asm(:print) instead of saying there's nothing to show.
+
+tests now
+- edit: 297 (9 new), 292 for ARM64 in an emulator. melbox: 113. prompt at a terminal: 43.
+  All of edit's own functions were compared with objdump, on both processors. Not run on the
+  phone yet.

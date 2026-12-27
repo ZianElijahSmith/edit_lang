@@ -268,6 +268,8 @@ def tab(s):
     s.typed("\x15:help mem\t", ["In [3]: :help memory"])
     s.typed("\x15open(path, :ap\t", ["In [3]: open(path, :append"])
     s.typed("\x15inspect_asm(:ga\t", ["In [3]: inspect_asm(:gather"])
+    s.typed("\x15inspect_asm(:sou\t", ["In [3]: inspect_asm(:source"])    # edit's own functions have machine code too
+    s.typed("\x15:asm free_\t", ["In [3]: :asm free_all"])
     s.typed("\x15zzz\t# ga\t", ["In [3]: zzz# ga"])
     s.typed("\x15def f(first_one) do\rfir\t", ["In [3]: def f(first_one) do", "   ...:   first_one"])
     s.line("\x03", "")

@@ -1,3 +1,4 @@
+#include "own_code.h"
 #include "edit.h"
 #include "web.h"
 #include "colors.h"
@@ -922,7 +923,10 @@ CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, ch
         snprintf(base, sizeof(base), "%.*s", (int)(slash - name), name);
         CodeCell *exact = rt_find_cell(rt, base, slash[1] - '0');
         if (exact && exact->ast) return exact;
-        snprintf(error, error_size, "unknown function :%s", name);
+        bool is_own = is_builtin_call(base, (size_t)(slash[1] - '0'));
+        char hint[200] = "";
+        if (is_own) hint_for_function_name(rt, base, hint, sizeof(hint));
+        snprintf(error, error_size, "%s :%.120s%s", is_own ? "no edit code for" : "unknown function", name, hint);
         return NULL;
     }
 
@@ -944,7 +948,7 @@ CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, ch
     if (cell && cell->ast) return cell;
     char hint[200];
     hint_for_function_name(rt, name, hint, sizeof(hint));
-    snprintf(error, error_size, "unknown function :%.120s%s", name, hint);
+    snprintf(error, error_size, "%s :%.120s%s", is_builtin_name(name) ? "no edit code for" : "unknown function", name, hint);
     return NULL;
 }
 
@@ -2109,16 +2113,60 @@ static CodeCell *look_up_cell(Runtime *rt, const char *name) {
     return cell;
 }
 
-/* source, versions, code_address and the like, of one of edit's own builtins: it is written
- * in C, so there is no edit code to show. Say so and stop, as the inspect_* functions do,
- * instead of quietly answering "" or 0 as if the function had none. */
-static void need_not_builtin(Runtime *rt, const char *name) {
-    if (!rt_could_be_address((int64_t)(uintptr_t)name)) return;
-    if (!is_builtin_name(name)) return;
+/* edit's own functions are written in C, but they have machine code too, and that can be looked at like any other. For the
+ * inspect functions: true with "own" filled; or a message and "stop" when the name is edit's own and there's nothing to show. */
+static bool find_own_code(const char *name, OwnCode *own, bool *stop) {
     char why[320];
+    OwnAnswer answer = own_code_find(name, own, why, sizeof(why));
+    if (answer == OWN_UNCLEAR) complain("%s", why);
+    *stop = answer == OWN_UNCLEAR;
+    return answer == OWN_FOUND;
+}
+
+/* The same for code_address, read_byte and the like, which answer a number: a mistake stops the program, because a
+ * quiet 0 would look like an answer. */
+static bool need_own_code(const char *name, OwnCode *own) {
+    char why[320];
+    OwnAnswer answer = own_code_find(name, own, why, sizeof(why));
+    if (answer != OWN_UNCLEAR) return answer == OWN_FOUND;
+    snprintf(g_runtime_error, sizeof(g_runtime_error), "%s", why);
+    raise_runtime_error();
+    return false;
+}
+
+/* source(:print): there's no edit code, only the C it was written in */
+static void need_not_builtin(Runtime *rt, const char *name) {
+    OwnCode own;
+    char why[320];
+    if (own_code_find(name, &own, why, sizeof(why)) == OWN_NOT) return;
     rt_resolve_cell(rt, name, NULL, why, sizeof(why));
     snprintf(g_runtime_error, sizeof(g_runtime_error), "%s", why);
     raise_runtime_error();
+}
+
+static void show_hex(const uint8_t *code, size_t length) {
+    for (size_t i = 0; i < length && !rt_stop_wanted(); i += 16) {
+        printf("  %s+0x%03zx:%s", color(COLOR_INFO), i, color_end());
+        for (size_t j = 0; j < 16 && i + j < length; j++) printf(" %02x", code[i + j]);
+        fputc('\n', stdout);
+    }
+    fflush(stdout);
+}
+
+static void show_bits(const uint8_t *code, size_t length) {
+    for (size_t i = 0; i < length && !rt_stop_wanted(); i += 4) {
+        printf("  %s+0x%03zx:%s", color(COLOR_INFO), i, color_end());
+        for (size_t j = 0; j < 4 && i + j < length; j++) {
+            fputc(' ', stdout);
+            print_byte_bits(stdout, code[i + j]);
+        }
+        fputc('\n', stdout);
+    }
+    fflush(stdout);
+}
+
+static void show_own_title(const char *what, const OwnCode *own) {
+    printf("%s--- %s [%s/%zu, one of edit's own, in C, %zu bytes] ---%s\n", color(COLOR_INFO), what, own->builtin->name, own->builtin->arity, own->length, color_end());
 }
 
 int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
@@ -2139,6 +2187,10 @@ int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
 }
 
 int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
+    OwnCode own;
+    bool stop;
+    if (find_own_code(name, &own, &stop)) { own_code_show(&own); return 1; }
+    if (stop) return 0;
     CodeCell *cell = need_cell(rt, name, true);
     if (!cell) return 0;
     printf("%s--- " EDIT_MACHINE_NAME " [%s/%d v%llu, %zu bytes @ %p, trampoline @ %p%s] ---%s\n",
@@ -2167,37 +2219,34 @@ int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
 }
 
 int64_t rt_builtin_inspect_hex(Runtime *rt, const char *name) {
+    OwnCode own;
+    bool stop;
+    if (find_own_code(name, &own, &stop)) { show_own_title("hex", &own); show_hex(own.code, own.length); return 1; }
+    if (stop) return 0;
     CodeCell *cell = need_cell(rt, name, true);
     if (!cell) return 0;
     printf("%s--- hex [%s/%d v%llu, %zu bytes] ---%s\n", color(COLOR_INFO), cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length, color_end());
-    for (size_t i = 0; i < cell->code_length; i += 16) {
-        printf("  %s+0x%03zx:%s", color(COLOR_INFO), i, color_end());
-        for (size_t j = 0; j < 16 && i + j < cell->code_length; j++) printf(" %02x", cell->code[i + j]);
-        fputc('\n', stdout);
-    }
-    fflush(stdout);
+    show_hex(cell->code, cell->code_length);
     return 1;
 }
 
 int64_t rt_builtin_inspect_binary(Runtime *rt, const char *name) {
+    OwnCode own;
+    bool stop;
+    if (find_own_code(name, &own, &stop)) { show_own_title("binary", &own); show_bits(own.code, own.length); return 1; }
+    if (stop) return 0;
     CodeCell *cell = need_cell(rt, name, true);
     if (!cell) return 0;
     printf("%s--- binary [%s/%d v%llu, %zu bytes] ---%s\n", color(COLOR_INFO), cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length, color_end());
-    for (size_t i = 0; i < cell->code_length; i += 4) {
-        printf("  %s+0x%03zx:%s", color(COLOR_INFO), i, color_end());
-        for (size_t j = 0; j < 4 && i + j < cell->code_length; j++) {
-            fputc(' ', stdout);
-            print_byte_bits(stdout, cell->code[i + j]);
-        }
-        fputc('\n', stdout);
-    }
-    fflush(stdout);
+    show_bits(cell->code, cell->code_length);
     return 1;
 }
 
 int64_t rt_builtin_inspect_all(Runtime *rt, const char *name) {
-    if (!need_cell(rt, name, true)) return 0;
-    rt_builtin_inspect_ast(rt, name);
+    OwnCode own;
+    bool stop, found = find_own_code(name, &own, &stop);
+    if (stop || (!found && !need_cell(rt, name, true))) return 0;
+    if (!found) rt_builtin_inspect_ast(rt, name);   /* edit's own have no edit code to show */
     rt_builtin_inspect_asm(rt, name);
     rt_builtin_inspect_hex(rt, name);
     rt_builtin_inspect_binary(rt, name);
@@ -2292,25 +2341,38 @@ int64_t rt_builtin_revert(Runtime *rt, const char *name) {
 }
 
 int64_t rt_builtin_code_length(Runtime *rt, const char *name) {
-    need_not_builtin(rt, name);
+    OwnCode own;
+    if (need_own_code(name, &own)) return (int64_t)own.length;
     CodeCell *cell = look_up_cell(rt, name);
     return (cell && cell->code) ? (int64_t)cell->code_length : -1;
 }
 
 int64_t rt_builtin_code_address(Runtime *rt, const char *name) {
-    need_not_builtin(rt, name);
+    OwnCode own;
+    if (need_own_code(name, &own)) return (int64_t)(uintptr_t)own.code;
     CodeCell *cell = look_up_cell(rt, name);
     return (cell && cell->code) ? (int64_t)(uintptr_t)cell->code : 0;
 }
 
 int64_t rt_builtin_read_byte(Runtime *rt, const char *name, int64_t offset) {
-    need_not_builtin(rt, name);
+    OwnCode own;
+    if (need_own_code(name, &own)) return offset < 0 || (size_t)offset >= own.length ? -1 : (int64_t)own.code[offset];
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || offset < 0 || (size_t)offset >= cell->code_length) return -1;
     return (int64_t)cell->code[offset];
 }
 
+/* Patches are for the program's functions: edit needs its own ones to keep running */
+static bool may_patch(const char *who, const char *name) {
+    OwnCode own;
+    char why[320];
+    if (own_code_find(name, &own, why, sizeof(why)) == OWN_NOT) return true;
+    complain("%s: %s is one of edit's own: its machine code can be read, but not changed", who, name);
+    return false;
+}
+
 int64_t rt_builtin_patch_byte(Runtime *rt, const char *name, int64_t offset, int64_t byte_value) {
+    if (!may_patch("patch_hex", name)) return 0;
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || offset < 0) {
         complain("patch_byte: no machine code for :%s at %lld", name ? name : "?", (long long)offset);
@@ -2326,6 +2388,7 @@ int64_t rt_builtin_patch_byte(Runtime *rt, const char *name, int64_t offset, int
 }
 
 int64_t rt_builtin_patch_bit(Runtime *rt, const char *name, int64_t byte_offset, int64_t bit_index, int64_t bit_value) {
+    if (!may_patch("patch_bit", name)) return 0;
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->code || byte_offset < 0 || (size_t)byte_offset >= cell->code_length ||
         bit_index < 0 || bit_index > 7) {

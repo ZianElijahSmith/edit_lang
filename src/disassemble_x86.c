@@ -1,5 +1,6 @@
-/* 16-bit code of the 8086 up to 32-bit code of the 80386, 80486 and Pentium, with its decimals (x87), as NASM writes it.
- * One set of instructions: only the size of a word that isn't said to be another one differs. */
+/* 16-bit code of the 8086, 32-bit code of the 80386, 80486 and Pentium with its decimals (x87), and 64-bit code with SSE2,
+ * which is what C compilers make for any x86-64 processor. All as NASM writes it. One set of instructions: only the size of a
+ * word that isn't said to be another one differs, and 64-bit code has a prefix (rex) for more registers and wider numbers. */
 #include "disassemble.h"
 
 #include <stdio.h>
@@ -10,6 +11,7 @@
 static const char *const BYTES[8] = { "al", "cl", "dl", "bl", "ah", "ch", "dh", "bh" };
 static const char *const WORDS[8] = { "ax", "cx", "dx", "bx", "sp", "bp", "si", "di" };
 static const char *const DOUBLES[8] = { "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi" };
+static const char *const QUADS[8] = { "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi" };
 static const char *const SEGMENTS[8] = { "es", "cs", "ss", "ds", "fs", "gs", NULL, NULL };
 static const char *const CONDITIONS[16] = { "o", "no", "c", "nc", "z", "nz", "na", "a", "s", "ns", "pe", "po", "l", "nl", "ng", "g" };
 
@@ -44,14 +46,58 @@ static const char *const TWO_BYTES[256] = {
     [0xc0] = "xadd Eb,Gb", [0xc1] = "xadd Ev,Gv",
 };
 
+/* SSE and SSE2, after 0f. Which of the four an instruction is depends on the prefix: none, 66, f3 or f2. V is an xmm register,
+ * W one or memory of this size (x: 16 bytes), U only a register, y a register of 32 or 64 bits. "movhlps" and "movlhps" are what
+ * movlps and movhps are called between two registers. */
+static const char *const SSE[256][4] = {
+    [0x10] = { "movups V,Wx", "movupd V,Wx", "movss V,Wd", "movsd V,Wq" }, [0x11] = { "movups Wx,V", "movupd Wx,V", "movss Wd,V", "movsd Wq,V" },
+    [0x12] = { "movlps V,Mq", "movlpd V,Mq", "movsldup V,Wx", "movddup V,Wq" }, [0x13] = { "movlps Mq,V", "movlpd Mq,V" },
+    [0x14] = { "unpcklps V,Wx", "unpcklpd V,Wx" }, [0x15] = { "unpckhps V,Wx", "unpckhpd V,Wx" },
+    [0x16] = { "movhps V,Mq", "movhpd V,Mq", "movshdup V,Wx" }, [0x17] = { "movhps Mq,V", "movhpd Mq,V" },
+    [0x28] = { "movaps V,Wx", "movapd V,Wx" }, [0x29] = { "movaps Wx,V", "movapd Wx,V" }, [0x2a] = { NULL, NULL, "cvtsi2ss V,Ey!", "cvtsi2sd V,Ey!" },
+    [0x2b] = { "movntps M,V", "movntpd M,V" }, [0x2c] = { NULL, NULL, "cvttss2si Gy,Wd", "cvttsd2si Gy,Wq" }, [0x2d] = { NULL, NULL, "cvtss2si Gy,Wd", "cvtsd2si Gy,Wq" },
+    [0x2e] = { "ucomiss V,Wd", "ucomisd V,Wq" }, [0x2f] = { "comiss V,Wd", "comisd V,Wq" }, [0x50] = { "movmskps Gd,U", "movmskpd Gd,U" },
+    [0x51] = { "sqrtps V,Wx", "sqrtpd V,Wx", "sqrtss V,Wd", "sqrtsd V,Wq" }, [0x52] = { "rsqrtps V,Wx", NULL, "rsqrtss V,Wd" }, [0x53] = { "rcpps V,Wx", NULL, "rcpss V,Wd" },
+    [0x54] = { "andps V,Wx", "andpd V,Wx" }, [0x55] = { "andnps V,Wx", "andnpd V,Wx" }, [0x56] = { "orps V,Wx", "orpd V,Wx" }, [0x57] = { "xorps V,Wx", "xorpd V,Wx" },
+    [0x58] = { "addps V,Wx", "addpd V,Wx", "addss V,Wd", "addsd V,Wq" }, [0x59] = { "mulps V,Wx", "mulpd V,Wx", "mulss V,Wd", "mulsd V,Wq" },
+    [0x5a] = { "cvtps2pd V,Wq", "cvtpd2ps V,Wx", "cvtss2sd V,Wd", "cvtsd2ss V,Wq" }, [0x5b] = { "cvtdq2ps V,Wx", "cvtps2dq V,Wx", "cvttps2dq V,Wx" },
+    [0x5c] = { "subps V,Wx", "subpd V,Wx", "subss V,Wd", "subsd V,Wq" }, [0x5d] = { "minps V,Wx", "minpd V,Wx", "minss V,Wd", "minsd V,Wq" },
+    [0x5e] = { "divps V,Wx", "divpd V,Wx", "divss V,Wd", "divsd V,Wq" }, [0x5f] = { "maxps V,Wx", "maxpd V,Wx", "maxss V,Wd", "maxsd V,Wq" },
+    [0x60] = { NULL, "punpcklbw V,Wx" }, [0x61] = { NULL, "punpcklwd V,Wx" }, [0x62] = { NULL, "punpckldq V,Wx" }, [0x63] = { NULL, "packsswb V,Wx" },
+    [0x64] = { NULL, "pcmpgtb V,Wx" }, [0x65] = { NULL, "pcmpgtw V,Wx" }, [0x66] = { NULL, "pcmpgtd V,Wx" }, [0x67] = { NULL, "packuswb V,Wx" },
+    [0x68] = { NULL, "punpckhbw V,Wx" }, [0x69] = { NULL, "punpckhwd V,Wx" }, [0x6a] = { NULL, "punpckhdq V,Wx" }, [0x6b] = { NULL, "packssdw V,Wx" },
+    [0x6c] = { NULL, "punpcklqdq V,Wx" }, [0x6d] = { NULL, "punpckhqdq V,Wx" }, [0x6e] = { NULL, "movd|movq V,Ey!" }, [0x6f] = { NULL, "movdqa V,Wx", "movdqu V,Wx" },
+    [0x70] = { NULL, "pshufd V,Wx,Ib", "pshufhw V,Wx,Ib", "pshuflw V,Wx,Ib" }, [0x74] = { NULL, "pcmpeqb V,Wx" }, [0x75] = { NULL, "pcmpeqw V,Wx" }, [0x76] = { NULL, "pcmpeqd V,Wx" },
+    [0x7c] = { NULL, "haddpd V,Wx", NULL, "haddps V,Wx" }, [0x7d] = { NULL, "hsubpd V,Wx", NULL, "hsubps V,Wx" },
+    [0x7e] = { NULL, "movd|movq Ey!,V", "movq V,Wq" }, [0x7f] = { NULL, "movdqa Wx,V", "movdqu Wx,V" },
+    [0xc2] = { "cmpps V,Wx,Ib", "cmppd V,Wx,Ib", "cmpss V,Wd,Ib", "cmpsd V,Wq,Ib" }, [0xc3] = { "movnti M,Gy" }, [0xc4] = { NULL, "pinsrw V,Ek!,Ib" }, [0xc5] = { NULL, "pextrw Gd,U,Ib" },
+    [0xc6] = { "shufps V,Wx,Ib", "shufpd V,Wx,Ib" }, [0xd0] = { NULL, "addsubpd V,Wx", NULL, "addsubps V,Wx" },
+    [0xd1] = { NULL, "psrlw V,Wx" }, [0xd2] = { NULL, "psrld V,Wx" }, [0xd3] = { NULL, "psrlq V,Wx" }, [0xd4] = { NULL, "paddq V,Wx" }, [0xd5] = { NULL, "pmullw V,Wx" },
+    [0xd6] = { NULL, "movq Wq,V" }, [0xd7] = { NULL, "pmovmskb Gd,U" }, [0xd8] = { NULL, "psubusb V,Wx" }, [0xd9] = { NULL, "psubusw V,Wx" }, [0xda] = { NULL, "pminub V,Wx" },
+    [0xdb] = { NULL, "pand V,Wx" }, [0xdc] = { NULL, "paddusb V,Wx" }, [0xdd] = { NULL, "paddusw V,Wx" }, [0xde] = { NULL, "pmaxub V,Wx" }, [0xdf] = { NULL, "pandn V,Wx" },
+    [0xe0] = { NULL, "pavgb V,Wx" }, [0xe1] = { NULL, "psraw V,Wx" }, [0xe2] = { NULL, "psrad V,Wx" }, [0xe3] = { NULL, "pavgw V,Wx" }, [0xe4] = { NULL, "pmulhuw V,Wx" },
+    [0xe5] = { NULL, "pmulhw V,Wx" }, [0xe6] = { NULL, "cvttpd2dq V,Wx", "cvtdq2pd V,Wq", "cvtpd2dq V,Wx" }, [0xe7] = { NULL, "movntdq M,V" },
+    [0xe8] = { NULL, "psubsb V,Wx" }, [0xe9] = { NULL, "psubsw V,Wx" }, [0xea] = { NULL, "pminsw V,Wx" }, [0xeb] = { NULL, "por V,Wx" }, [0xec] = { NULL, "paddsb V,Wx" },
+    [0xed] = { NULL, "paddsw V,Wx" }, [0xee] = { NULL, "pmaxsw V,Wx" }, [0xef] = { NULL, "pxor V,Wx" }, [0xf0] = { NULL, NULL, NULL, "lddqu V,M" },
+    [0xf1] = { NULL, "psllw V,Wx" }, [0xf2] = { NULL, "pslld V,Wx" }, [0xf3] = { NULL, "psllq V,Wx" }, [0xf4] = { NULL, "pmuludq V,Wx" }, [0xf5] = { NULL, "pmaddwd V,Wx" },
+    [0xf6] = { NULL, "psadbw V,Wx" }, [0xf7] = { NULL, "maskmovdqu V,U" }, [0xf8] = { NULL, "psubb V,Wx" }, [0xf9] = { NULL, "psubw V,Wx" }, [0xfa] = { NULL, "psubd V,Wx" },
+    [0xfb] = { NULL, "psubq V,Wx" }, [0xfc] = { NULL, "paddb V,Wx" }, [0xfd] = { NULL, "paddw V,Wx" }, [0xfe] = { NULL, "paddd V,Wx" },
+};
+
 typedef struct {
     Instruction *out;
     size_t at;                      /* how many bytes have been read */
+    bool   quad;                    /* 64-bit code */
+    uint8_t rex;                    /* its prefix: 8 a 64-bit number, 4, 2 and 1 a higher register for G, an index and E; or 0 */
+    uint8_t first;                  /* 0x66, 0xf3 or 0xf2, which tell the SSE instructions apart, or 0 */
     bool   wide, wide_address, too_short, wide_code;
     int    segment;                 /* the one a prefix asks for, or -1 */
     bool   has_mode;                /* the byte that says what E and G are, and what follows it */
     uint8_t mode;
-    char   memory[64];
+    bool   is_sse;
+    bool   relative;                /* 64-bit: the address is this far from the next instruction */
+    int32_t distance;
+    char   memory[80];
 } X86;
 
 static uint32_t take(X86 *x, int size) {
@@ -59,6 +105,21 @@ static uint32_t take(X86 *x, int size) {
     if (x->at + (size_t)size > x->out->left) { x->too_short = true; return 0; }
     for (int i = 0; i < size; i++) number |= (uint32_t)x->out->bytes[x->at++] << (i * 8);
     return number;
+}
+
+static int64_t take_quad(X86 *x) {
+    uint64_t low = take(x, 4);
+    return (int64_t)(low | (uint64_t)take(x, 4) << 32);
+}
+/* One of the 16 registers, "size" bytes wide */
+static const char *register_name(X86 *x, unsigned number, int size) {
+    static const char *const LOW[8] = { "al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil" };
+    static char names[4][8];
+    static int which;
+    if (number < 8) return size == 1 ? (x->rex ? LOW : BYTES)[number] : size == 2 ? WORDS[number] : size == 4 ? DOUBLES[number] : QUADS[number];
+    which = (which + 1) % 4;
+    snprintf(names[which], sizeof(names[which]), "r%u%s", number & 15, size == 1 ? "b" : size == 2 ? "w" : size == 4 ? "d" : "");
+    return names[which];
 }
 
 static size_t add_distance(char *text, size_t size, int32_t distance) {
@@ -76,7 +137,28 @@ static void read_mode(X86 *x) {
 #define ADD(...) used += (size_t)snprintf(x->memory + used, sizeof(x->memory) - used, __VA_ARGS__)
     ADD("[");
     if (x->segment >= 0) ADD("%s:", SEGMENTS[x->segment]);
-    if (!x->wide_address) {
+    if (x->quad) {
+        int size = x->wide_address ? 8 : 4;
+        if (kind == 0 && base == 5) {   /* counted from the next instruction, which finish_memory knows */
+            x->relative = true;
+            x->distance = (int32_t)take(x, 4);
+            return;
+        }
+        bool no_base = false, empty = true;
+        if (base == 4) {
+            uint32_t parts = take(x, 1);
+            unsigned scale = parts >> 6, index = (parts >> 3 & 7) | (x->rex & 2 ? 8 : 0);
+            base = parts & 7;
+            no_base = base == 5 && kind == 0;
+            if (!no_base) { ADD("%s", register_name(x, base | (x->rex & 1 ? 8 : 0), size)); empty = false; }
+            if (index != 4) { ADD("%s%s", empty ? "" : "+", register_name(x, index, size)); if (scale) ADD("*%d", 1 << scale); empty = false; }
+        } else { ADD("%s", register_name(x, base | (x->rex & 1 ? 8 : 0), size)); empty = false; }
+        if (no_base && empty) {
+            int64_t address = (int32_t)take(x, 4);
+            ADD("0x%llx", (unsigned long long)address & (size == 8 ? ~0ULL : 0xffffffffULL));
+            if (address >= 0) { x->out->flow = FLOW_DATA; x->out->target = address; }
+        } else if (no_base || kind) used += add_distance(x->memory + used, sizeof(x->memory) - used, kind == 1 ? (int8_t)take(x, 1) : (int32_t)take(x, 4));
+    } else if (!x->wide_address) {
         static const char *const PAIRS[8] = { "bx+si", "bx+di", "bp+si", "bp+di", "si", "di", "bp", "bx" };
         if (kind == 0 && base == 6) {
             uint32_t address = take(x, 2);
@@ -109,18 +191,39 @@ static void read_mode(X86 *x) {
 #undef ADD
 }
 
-static const char *size_name(X86 *x, char size) { return size == 'b' ? "byte " : size == 'w' ? "word " : size == 'v' ? (x->wide ? "dword " : "word ") : size == 'q' ? "qword " : size == 't' ? "tword " : size == 'd' ? "dword " : ""; }
+/* An address that's counted from the next instruction, once the whole length is known: "ahead" bytes are still to come */
+static const char *memory_of(X86 *x, int ahead) {
+    if (!x->relative) return x->memory;
+    uint64_t address = (x->out->address + x->at + (uint64_t)ahead + (uint64_t)(int64_t)x->distance) & 0xffffffffffff;
+    x->out->flow = FLOW_DATA; x->out->target = (int64_t)address;
+    snprintf(x->memory, sizeof(x->memory), "[%s%srel 0x%llx]", x->segment >= 0 ? SEGMENTS[x->segment] : "", x->segment >= 0 ? ":" : "", (unsigned long long)address);
+    return x->memory;
+}
+
+static const char *size_name(X86 *x, char size) { return size == 'b' ? "byte " : size == 'w' || size == 'k' ? "word " : size == 'x' ? "oword " : size == 'y' ? (x->rex & 8 ? "qword " : "dword ") : size == 'n' ? (x->wide ? "qword " : "word ") : size == 'v' ? (x->rex & 8 ? "qword " : x->wide ? "dword " : "word ") : size == 'q' ? "qword " : size == 't' ? "tword " : size == 'd' ? "dword " : ""; }
 
 static void say_register(X86 *x, unsigned number, char size) {
     Instruction *out = x->out;
-    say("%s", size == 'b' ? BYTES[number] : size == 'w' || !x->wide ? WORDS[number] : DOUBLES[number]);
+    if (size == 'b') say("%s", register_name(x, number, 1));
+    else if (size == 'w') say("%s", register_name(x, number, 2));
+    else if (size == 'd' || size == 'k') say("%s", register_name(x, number, 4));
+    else if (size == 'n') say("%s", register_name(x, number, x->wide ? 8 : 2));   /* 64-bit code: push, pop, call and jmp */
+    else say("%s", register_name(x, number, x->rex & 8 ? 8 : size == 'y' || x->wide ? 4 : 2));
 }
 
 /* What a jump goes to. In 16-bit code addresses stay below 65536. */
-static uint32_t jump_target(X86 *x, int32_t distance) {
+static uint64_t jump_target(X86 *x, int32_t distance) {
+    if (x->quad) return (x->out->address + x->at + (uint64_t)(int64_t)distance) & 0xffffffffffff;
     uint32_t target = (uint32_t)x->out->address + (uint32_t)x->at + (uint32_t)distance;
     return x->wide ? target : x->wide_code ? target & 0xffff : ((uint32_t)x->out->address & ~0xffffu) | (target & 0xffff);
 }
+
+/* How many bytes of the operands after this one come after the address: the number at the end */
+static int bytes_ahead(X86 *x, const char *name) {
+    const char *number = strstr(name, ",I");
+    return !number ? 0 : number[2] == 'b' || number[2] == 's' ? 1 : number[2] == 'w' || !x->wide ? 2 : 4;
+}
+static void say_signed(X86 *x, int64_t number) { Instruction *out = x->out; say("%s0x%llx", number < 0 ? "-" : "", number < 0 ? 0ULL - (unsigned long long)number : (unsigned long long)number); }
 
 /* One operand from the tables; "sized": say how big the memory is, because no register shows it. False: not possible. */
 static bool say_operand(X86 *x, const char *name, uint8_t opcode, bool sized) {
@@ -131,12 +234,19 @@ static bool say_operand(X86 *x, const char *name, uint8_t opcode, bool sized) {
             read_mode(x);
             if (x->mode >> 6 == 3) {
                 if (name[0] == 'M') return false;
-                say_register(x, x->mode & 7, size);
-            } else say("%s%s", sized || strchr(name, '!') ? size_name(x, size) : "", x->memory);
+                say_register(x, (x->mode & 7) | (x->rex & 1 ? 8 : 0), size);
+            } else say("%s%s", sized || (name[1] && name[2] == '!') ? size_name(x, size) : "", memory_of(x, bytes_ahead(x, name)));
             return true;
-        case 'G': read_mode(x); say_register(x, x->mode >> 3 & 7, size); return true;
+        case 'G': read_mode(x); say_register(x, (x->mode >> 3 & 7) | (x->rex & 4 ? 8 : 0), size); return true;
+        case 'V': read_mode(x); say("xmm%u", (x->mode >> 3 & 7) | (x->rex & 4 ? 8 : 0)); return true;
+        case 'U': case 'W':
+            read_mode(x);
+            if (x->mode >> 6 == 3) say("xmm%u", (x->mode & 7) | (x->rex & 1 ? 8 : 0));
+            else if (name[0] == 'U') return false;
+            else say("%s%s", size == 'x' ? "" : size_name(x, size), memory_of(x, bytes_ahead(x, name)));
+            return true;
         case 'S': read_mode(x); if (!SEGMENTS[x->mode >> 3 & 7]) return false; say("%s", SEGMENTS[x->mode >> 3 & 7]); return true;
-        case 'Z': say_register(x, opcode & 7, size); return true;
+        case 'Z': say_register(x, (opcode & 7u) | (x->rex & 1 ? 8 : 0), size); return true;
         case 'A':
             if (size == 'v') { say_register(x, 0, 'v'); return true; }
             {
@@ -147,15 +257,23 @@ static bool say_operand(X86 *x, const char *name, uint8_t opcode, bool sized) {
             return true;
         case 'I':
             if (size == 's') { int32_t number = (int8_t)take(x, 1); say("%s0x%x", number < 0 ? "-" : "", number < 0 ? 0u - (uint32_t)number : (uint32_t)number); }
+            else if (size == 'q') say("0x%llx", (unsigned long long)take_quad(x));
+            else if (size == 'v' && x->rex & 8) say_signed(x, (int32_t)take(x, 4));
             else say("0x%x", take(x, size == 'b' ? 1 : size == 'w' || !x->wide ? 2 : 4));
             return true;
         case 'J': {
-            int32_t distance = size == 'b' ? (int8_t)take(x, 1) : x->wide ? (int32_t)take(x, 4) : (int16_t)take(x, 2);
-            out->target = jump_target(x, distance);
-            say("0x%x", (unsigned)out->target);
+            int32_t distance = size == 'b' ? (int8_t)take(x, 1) : x->wide || x->quad ? (int32_t)take(x, 4) : (int16_t)take(x, 2);
+            out->target = (int64_t)jump_target(x, distance);
+            say("0x%llx", (unsigned long long)out->target);
             return true;
         }
         case 'O': {
+            if (x->quad) {
+                int64_t place = x->wide_address ? take_quad(x) : take(x, 4);
+                say("[%s%s0x%llx]", x->segment >= 0 ? SEGMENTS[x->segment] : "", x->segment >= 0 ? ":" : "", (unsigned long long)place);
+                if (place >= 0) { out->flow = FLOW_DATA; out->target = place; }
+                return true;
+            }
             uint32_t address = take(x, x->wide_address ? 4 : 2);
             say("[%s%s0x%x]", x->segment >= 0 ? SEGMENTS[x->segment] : "", x->segment >= 0 ? ":" : "", address);
             out->flow = FLOW_DATA; out->target = address;
@@ -168,13 +286,18 @@ static bool say_operand(X86 *x, const char *name, uint8_t opcode, bool sized) {
 static bool say_form(X86 *x, const char *form, uint8_t opcode) {
     Instruction *out = x->out;
     size_t name = strcspn(form, " ");
-    const char *slash = memchr(form, '/', name);
-    if (slash) { if (x->wide) say("%.*s", (int)(name - (size_t)(slash + 1 - form)), slash + 1); else say("%.*s", (int)(slash - form), form); }
+    const char *slash = memchr(form, '/', name), *bar = memchr(form, '|', name);
+    if (bar) { if (x->rex & 8) say("%.*s", (int)(name - (size_t)(bar + 1 - form)), bar + 1); else say("%.*s", (int)(bar - form), form); }
+    else if (slash && x->quad && x->rex & 8) {   /* insd, stosd and the like: the same with a q */
+        size_t length = name - (size_t)(slash + 1 - form);
+        if (slash[length] != 'd') return false;
+        say("%.*sq", (int)length - 1, slash + 1);
+    } else if (slash) { if (x->wide) say("%.*s", (int)(name - (size_t)(slash + 1 - form)), slash + 1); else say("%.*s", (int)(slash - form), form); }
     else say("%.*s", (int)name, form);
     const char *operands = form + name;
     /* no register among them: then the memory has to say its size */
     bool shown = false;
-    for (const char *c = operands; *c; c++) if (*c == 'G' || *c == 'S' || *c == 'Z' || strncmp(c, "Av", 2) == 0 || strncmp(c, " al", 3) == 0 || strncmp(c, ",al", 3) == 0) shown = true;
+    for (const char *c = operands; *c; c++) if (*c == 'G' || *c == 'S' || *c == 'Z' || *c == 'V' || strncmp(c, "Av", 2) == 0 || strncmp(c, " al", 3) == 0 || strncmp(c, ",al", 3) == 0) shown = true;
     for (bool first = true; *operands; first = false) {
         operands++;
         say(first ? " " : ", ");
@@ -202,6 +325,7 @@ static bool say_float(X86 *x, uint8_t opcode) {
     read_mode(x);
     unsigned group = opcode - 0xd8u, what = x->mode >> 3 & 7, st = x->mode & 7;
     if (x->mode >> 6 != 3) {
+        memory_of(x, 0);
         if (group == 0 || group == 4) { say("%s %s%s", SUMS[what], group ? "qword " : "dword ", x->memory); return true; }
         return MEMORY[group][what] && say_form(x, MEMORY[group][what], opcode);
     }
@@ -258,8 +382,13 @@ static bool say_group(X86 *x, uint8_t opcode, bool two_bytes) {
     const char *name = NULL, *rest = "";
     if (two_bytes) {
         static const char *const TABLES[2][8] = { { "sldt Ew", "str Ew", "lldt Ew", "ltr Ew", "verr Ew", "verw Ew", NULL, NULL }, { "sgdt M", "sidt M", "lgdt M", "lidt M", "smsw Ew", NULL, "lmsw Ew", "invlpg M" } };
-        if (opcode == 0xba) { if (!BITS[what]) return false; say("%s ", BITS[what]); if (!say_operand(x, "Ev", opcode, true)) return false; say(", "); return say_operand(x, "Ib", opcode, false); }
-        if (opcode == 0xc7) { if (what != 1 || x->mode >> 6 == 3) return false; say("cmpxchg8b %s", x->memory); return true; }
+        if (opcode == 0xba) { if (!BITS[what]) return false; say("%s ", BITS[what]); if (!say_operand(x, "Ev,Ib", opcode, true)) return false; say(", "); return say_operand(x, "Ib", opcode, false); }
+        if (opcode == 0xc7) {
+            if (x->mode >> 6 == 3) { if (!x->quad || what < 6) return false; say("%s ", what == 6 ? "rdrand" : "rdseed"); return say_operand(x, "Ev", opcode, false); }
+            if (what != 1) return false;
+            say("cmpxchg%s %s", x->rex & 8 ? "16b" : "8b", memory_of(x, 0));
+            return true;
+        }
         return TABLES[opcode][what] && say_form(x, TABLES[opcode][what], opcode);
     }
     if (opcode >= 0x80 && opcode <= 0x83) { name = SUMS[what]; byte = opcode != 0x81 && opcode != 0x83; rest = opcode == 0x83 ? "Is" : byte ? "Ib" : "Iv"; }
@@ -275,28 +404,82 @@ static bool say_group(X86 *x, uint8_t opcode, bool two_bytes) {
         if (!name) return false;
         if ((what == 3 || what == 5) && x->mode >> 6 == 3) return false;
         say("%s ", name);
-        if (what == 3 || what == 5) say("%s", x->memory); else if (!say_operand(x, "Ev", opcode, true)) return false;
+        if (what == 3 || what == 5) say("%s", memory_of(x, 0)); else if (!say_operand(x, x->quad ? "En" : "Ev", opcode, true)) return false;
         if (what < 6) { out->flow = what < 4 ? FLOW_CALL : FLOW_JUMP; out->target = -1; }
         return true;
     }
     if (!name) return false;
     say("%s ", name);
-    if (!say_operand(x, byte ? "Eb" : "Ev", opcode, true)) return false;
+    char first[12];
+    snprintf(first, sizeof(first), "E%c,%s", byte ? 'b' : opcode == 0x8f && x->quad ? 'n' : 'v', rest);   /* what comes after it too: an address can depend on it */
+    if (!say_operand(x, first, opcode, true)) return false;
     if (*rest) { say(", "); return say_operand(x, rest, opcode, false); }
     return true;
+}
+
+/* Which of the instructions after 0f have a byte that says their operands: here all that need it before their name is known */
+static void read_mode_of_quad(X86 *x, uint8_t opcode) {
+    bool sse = opcode >= 0x10 && opcode < 0x18;
+    if (sse || opcode == 0x01 || opcode == 0x0d || opcode == 0x18 || opcode == 0x1e || opcode == 0x1f || opcode == 0xae || (opcode >= 0x71 && opcode <= 0x73)) read_mode(x);
 }
 
 static bool say_two_bytes(X86 *x) {
     Instruction *out = x->out;
     uint8_t opcode = (uint8_t)take(x, 1);
+    if (x->quad) {
+        read_mode_of_quad(x, opcode);
+        int which = x->first == 0x66 ? 1 : x->first == 0xf3 ? 2 : x->first == 0xf2 ? 3 : 0;
+        const char *sse = SSE[opcode][which];
+        bool registers = x->has_mode && x->mode >> 6 == 3;
+        x->is_sse = true;
+        if (sse && which == 0 && registers && (opcode == 0x12 || opcode == 0x16)) sse = opcode == 0x12 ? "movhlps V,U" : "movlhps V,U";
+        if (sse) return say_form(x, sse, opcode);
+        if (opcode >= 0x71 && opcode <= 0x73 && which == 1 && registers) {   /* by a fixed number of bits */
+            static const char *const SHIFTS[3][8] = { { NULL, NULL, "psrlw", NULL, "psraw", NULL, "psllw", NULL }, { NULL, NULL, "psrld", NULL, "psrad", NULL, "pslld", NULL }, { NULL, NULL, "psrlq", "psrldq", NULL, NULL, "psllq", "pslldq" } };
+            const char *name = SHIFTS[opcode - 0x71][x->mode >> 3 & 7];
+            if (!name) return false;
+            say("%s ", name);
+            if (!say_operand(x, "U", opcode, false)) return false;
+            say(", ");
+            return say_operand(x, "Ib", opcode, false);
+        }
+        if (which == 2 && opcode == 0x1e && x->has_mode && (x->mode == 0xfa || x->mode == 0xfb)) { say("endbr%s", x->mode == 0xfa ? "64" : "32"); return true; }
+        if (which == 2 && (opcode == 0xb8 || opcode == 0xbc || opcode == 0xbd)) return say_form(x, opcode == 0xb8 ? "popcnt Gv,Ev" : opcode == 0xbc ? "tzcnt Gv,Ev" : "lzcnt Gv,Ev", opcode);
+        x->is_sse = false;
+        if (opcode == 0x05) { say("syscall"); return true; }
+        if (opcode == 0x07) { say("sysret"); out->flow = FLOW_RETURN; return true; }
+        if (opcode == 0x1f) return say_form(x, "nop Ev", opcode);
+        if (opcode == 0x18 && !registers) {
+            static const char *const HINTS[4] = { "prefetchnta", "prefetcht0", "prefetcht1", "prefetcht2" };
+            unsigned what = x->mode >> 3 & 7;
+            if (what > 3) return say_form(x, "nop Ev", opcode);
+            say("%s %s", HINTS[what], memory_of(x, 0));
+            return true;
+        }
+        if (opcode == 0x0d && !registers) { say("%s %s", (x->mode >> 3 & 7) == 1 ? "prefetchw" : "prefetch", memory_of(x, 0)); return true; }
+        if (opcode == 0x01 && registers) {
+            const char *name = x->mode == 0xd0 ? "xgetbv" : x->mode == 0xf9 ? "rdtscp" : x->mode == 0xf8 ? "swapgs" : NULL;
+            if (name) { say("%s", name); return true; }
+        }
+        if (opcode == 0xae) {
+            static const char *const STATES[8] = { "fxsave", "fxrstor", "ldmxcsr", "stmxcsr", "xsave", "xrstor", "xsaveopt", "clflush" };
+            unsigned what = x->mode >> 3 & 7;
+            if (!registers) { say("%s%s %s", STATES[what], x->rex & 8 && what != 2 && what != 3 && what != 7 ? "64" : "", memory_of(x, 0)); return true; }
+            if (which == 0 && what >= 5) { say("%s", what == 5 ? "lfence" : what == 6 ? "mfence" : "sfence"); return true; }
+            return false;
+        }
+        if (opcode == 0xa0 || opcode == 0xa1 || opcode == 0xa8 || opcode == 0xa9) { say("%s %s", opcode & 1 ? "pop" : "push", opcode < 0xa8 ? "fs" : "gs"); return true; }
+        if (opcode == 0xb2 || opcode == 0xb4 || opcode == 0xb5) return say_form(x, opcode == 0xb2 ? "lss Gv,M" : opcode == 0xb4 ? "lfs Gv,M" : "lgs Gv,M", opcode);
+    }
     if (opcode <= 1 || opcode == 0xba || opcode == 0xc7) return say_group(x, opcode, true);
     if (opcode >= 0x20 && opcode <= 0x23) {
         read_mode(x);
         x->memory[0] = '\0';
         char other[8];
-        snprintf(other, sizeof(other), "%s%u", opcode & 1 ? "dr" : "cr", x->mode >> 3 & 7);
+        snprintf(other, sizeof(other), "%s%u", opcode & 1 ? "dr" : "cr", (x->mode >> 3 & 7u) | (x->rex & 4 ? 8 : 0));
+        const char *one = register_name(x, (x->mode & 7u) | (x->rex & 1 ? 8 : 0), x->quad ? 8 : 4);
         if (x->mode >> 6 != 3) return false;
-        if (opcode & 2) say("mov %s, %s", other, DOUBLES[x->mode & 7]); else say("mov %s, %s", DOUBLES[x->mode & 7], other);
+        if (opcode & 2) say("mov %s, %s", other, one); else say("mov %s, %s", one, other);
         return true;
     }
     char form[24];
@@ -304,22 +487,45 @@ static bool say_two_bytes(X86 *x) {
     if (opcode >> 4 == 4) snprintf(form, sizeof(form), "cmov%s Gv,Ev", condition);
     else if (opcode >> 4 == 8) { snprintf(form, sizeof(form), "j%s Jv", condition); out->flow = FLOW_BRANCH; }
     else if (opcode >> 4 == 9) snprintf(form, sizeof(form), "set%s Eb", condition);
-    else if (opcode >= 0xc8 && opcode <= 0xcf) { say("bswap %s", DOUBLES[opcode & 7]); return x->wide; }
+    else if (opcode >= 0xc8 && opcode <= 0xcf) { say("bswap "); say_register(x, (opcode & 7u) | (x->rex & 1 ? 8 : 0), 'y'); return x->wide || x->rex & 8; }
     else if (TWO_BYTES[opcode]) snprintf(form, sizeof(form), "%s", TWO_BYTES[opcode]);
     else return false;
     if (opcode == 0x0b) out->flow = FLOW_STOP;
     return say_form(x, form, opcode);
 }
 
-static size_t decode_x86(Instruction *out, bool wide) {
-    X86 x = { .out = out, .wide = wide, .wide_address = wide, .wide_code = wide, .segment = -1 };
+/* What 64-bit code does another way than 32-bit code. NULL: it's the same; "": there's no such instruction. */
+static const char *quad_form(const X86 *x, uint8_t opcode) {
+    switch (opcode) {
+        case 0x06: case 0x07: case 0x0e: case 0x16: case 0x17: case 0x1e: case 0x1f: case 0x27: case 0x2f: case 0x37: case 0x3f: case 0x60: case 0x61: case 0x62:
+        case 0x82: case 0x9a: case 0xc4: case 0xc5: case 0xce: case 0xd4: case 0xd5: case 0xd6: case 0xea: return "";
+        case 0x63: return x->rex & 8 ? "movsxd Gv,Ed!" : "movsxd Gv,Ed";
+        case 0x68: return "push Iv";
+        case 0x90: return x->rex & 1 ? "xchg Av,Zv" : NULL;
+        case 0x98: return x->rex & 8 ? "cdqe" : NULL;
+        case 0x99: return x->rex & 8 ? "cqo" : NULL;
+        case 0x9c: return x->wide ? "pushfq" : "pushf";
+        case 0x9d: return x->wide ? "popfq" : "popf";
+        case 0xc9: return "leave";
+        case 0xe3: return x->wide_address ? "jrcxz Jb" : "jecxz Jb";
+        default: break;
+    }
+    if (opcode >= 0x50 && opcode < 0x60) return opcode < 0x58 ? "push Zn" : "pop Zn";
+    if (opcode >= 0xb8 && opcode <= 0xbf && x->rex & 8) return "mov Zv,Iq";
+    return NULL;
+}
+
+static size_t decode_x86(Instruction *out, bool wide, bool quad) {
+    X86 x = { .out = out, .quad = quad, .wide = wide, .wide_address = wide, .wide_code = wide, .segment = -1 };
     static const char *const SUMS[8] = { "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp" };
     const char *repeat = "";
     bool lock = false;
     uint8_t opcode;
+    const char *other;
     for (;;) {   /* the prefixes */
         opcode = (uint8_t)take(&x, 1);
         if (x.too_short || x.at > 14) return 0;
+        if (opcode == 0x66 || opcode == 0xf2 || opcode == 0xf3) if (x.first == 0 || opcode != 0x66) x.first = opcode;
         if (opcode == 0x66) x.wide = !wide;
         else if (opcode == 0x67) x.wide_address = !wide;
         else if (opcode == 0xf0) lock = true;
@@ -329,14 +535,21 @@ static size_t decode_x86(Instruction *out, bool wide) {
         else if (opcode == 0x64 || opcode == 0x65) x.segment = opcode - 0x60;
         else break;
     }
+    if (quad && opcode >> 4 == 4) {
+        x.rex = opcode;
+        opcode = (uint8_t)take(&x, 1);
+        if (opcode >> 4 == 4 || x.too_short) return 0;   /* two of them: only the last would count, and no program has that */
+    }
     bool text_step = (opcode >= 0x6c && opcode <= 0x6f) || (opcode >= 0xa4 && opcode <= 0xa7) || (opcode >= 0xaa && opcode <= 0xaf) || opcode == 0xd7;
     if (lock) say("lock ");
     if (*repeat) say("%s", *repeat == 'r' && repeat[3] == ' ' && ((opcode & 0xfe) == 0xa6 || (opcode & 0xfe) == 0xae) ? "repe " : repeat);
     if (text_step && x.segment >= 0) say("%s ", SEGMENTS[x.segment]);
+    if (quad && opcode == 0x90 && x.first == 0xf3 && !(x.rex & 1)) { out->text_length = 0; say("pause"); return x.at; }
     size_t start = out->text_length;
     bool ok;
     char form[24];
-    if (opcode < 0x40 && (opcode & 7) < 6) {
+    if (quad && (other = quad_form(&x, opcode))) ok = *other && say_form(&x, other, opcode);
+    else if (opcode < 0x40 && (opcode & 7) < 6) {
         static const char *const SHAPES[6] = { "Eb,Gb", "Ev,Gv", "Gb,Eb", "Gv,Ev", "al,Ib", "Av,Iv" };
         snprintf(form, sizeof(form), "%s %s", SUMS[opcode >> 3], SHAPES[opcode & 7]);
         ok = say_form(&x, form, opcode);
@@ -353,6 +566,11 @@ static size_t decode_x86(Instruction *out, bool wide) {
     else if (ONE_BYTE[opcode]) ok = say_form(&x, ONE_BYTE[opcode], opcode);
     else ok = say_group(&x, opcode, false);
     if (!ok || x.too_short) return 0;
+    if (x.is_sse && *repeat && !lock) {   /* the prefix was a part of its name */
+        size_t length = strlen(repeat);
+        memmove(out->text, out->text + length, out->text_length - length + 1);
+        out->text_length -= length;
+    }
     if (x.segment >= 0 && !text_step && (opcode == 0x9a || opcode == 0xea || !strchr(out->text, ':'))) {   /* a segment for nothing: say so, or a byte would seem to be missing */
         char rest[sizeof(out->text)];
         snprintf(rest, sizeof(rest), "%s", out->text + start);
@@ -370,5 +588,6 @@ static size_t decode_x86(Instruction *out, bool wide) {
     return x.at;
 }
 
-size_t decode_x86_16(Instruction *out) { return decode_x86(out, false); }
-size_t decode_x86_32(Instruction *out) { return decode_x86(out, true); }
+size_t decode_x86_16(Instruction *out) { return decode_x86(out, false, false); }
+size_t decode_x86_32(Instruction *out) { return decode_x86(out, true, false); }
+size_t decode_x86_64(Instruction *out) { return decode_x86(out, true, true); }

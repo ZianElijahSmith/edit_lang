@@ -1742,16 +1742,28 @@ const HelpDetail HELP_DETAILS[] = {
       "library_function << load_32" },
     { "inspect_ast",
       "Shows the source of a function as edit keeps it. source(:f) gives the same as a text, for use in a "
-      "program.",
+      "program. edit's own functions are written in C, so they have none; inspect_asm(:print) shows their "
+      "machine code.",
       "def f(x) do: x + 1\n"
       "inspect_ast(:f)                     # (shows def f(x) do ...)\n",
       "source inspect_asm inspect_all" },
     { "inspect_asm",
       "Shows the machine code of a function as instructions: on each line the offset, the bytes, and what "
       "they do. That's what the processor really runs. The offsets are the ones that patch_hex wants. :asm "
-      "f is the same at the prompt.",
+      "f is the same at the prompt.\n"
+      "Write the name with a colon. inspect_asm(source) doesn't work, because source without a colon is "
+      "the name of a variable, and there's no such variable. inspect_asm(:source) works: :source is the "
+      "name of the function. The other functions that start with inspect_, code_address, code_length and "
+      "read_byte want the colon too.\n"
+      "It works for edit's own functions, like this one. They're written in C, so there's no edit code to "
+      "show, but the C compiler made machine code of them. What stands behind a ; is the C function "
+      "that's called there, or the text that's used. Their code can be read, but not patched. Some have "
+      "more than one form, and then you say which: inspect_asm(:range/2) is the range with 2 arguments. "
+      "load_word, store_byte, byte_swap and the like have no code of their own: each becomes an "
+      "instruction in the function that uses it.",
       "def f(x) do: x + 10\n"
-      "inspect_asm(:f)                     # (shows push rbp, mov rbp, rsp, ...)\n",
+      "inspect_asm(:f)                     # (shows push rbp, mov rbp, rsp, ...)\n"
+      "inspect_asm(:absolute)              # (one of edit's own: a few instructions)\n",
       "inspect_hex patch_hex code_address" },
     { "inspect_hex",
       "Shows the machine code of a function as bytes in hex, with the offset in front of each line. The "
@@ -1835,13 +1847,14 @@ const HelpDetail HELP_DETAILS[] = {
       "number of instructions.\n"
       "The processors: \"6502\" (Commodore 64, Apple II, NES), \"z80\" (ZX Spectrum, MSX, CP/M), \"gameboy\" and "
       "\"avr\" (Arduino Uno) have 8 bits, \"8086\" (DOS, boot sectors) has 16, and \"80386\" (PCs), \"arm\" (the "
-      "Raspberry Pi 1, 2 and Zero) and \"thumb\" (ARM with short instructions) have 32.\n"
+      "Raspberry Pi 1, 2 and Zero) and \"thumb\" (ARM with short instructions) have 32. \"x86-64\" (PCs of "
+      "today) and \"arm64\" (phones, Raspberry Pi 3, 4 and 5) have 64.\n"
       "The third argument is the address of the first byte in its own machine: 0x8000 for the kernel.img or "
       "kernel7.img of a Raspberry Pi, 0x7c00 for a boot sector, 0x100 for a .com file of DOS. The places that jumps go to "
       "are only right when that's right.\n"
       "Bytes that are no instruction are shown as .byte, .half or .word. Data between the code can look "
       "like instructions; edit only knows the constants that ARM code loads from behind itself. Numbers are "
-      "written 0x10 for every processor. For the code of edit itself, use inspect_asm.",
+      "written 0x10 for every processor. For the code of your functions and of edit's own, use inspect_asm.",
       "code = <<0xa9, 5, 0x8d, 0x20, 0xd0, 0x60>>\n"
       "disassemble(code, \"6502\", 0xc000)   # (0xc000: a9 05  lda #0x05, and 2 more lines)\n",
       "instructions find_texts hex_dump inspect_asm" },

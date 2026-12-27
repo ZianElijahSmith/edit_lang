@@ -1,5 +1,6 @@
 /* Reading the machine code of other processors: disassemble.c has the 8-bit ones and the functions of the language,
- * disassemble_x86.c the 8086 and 80386, disassemble_arm.c 32-bit ARM and Thumb. */
+ * disassemble_x86.c the 8086, 80386 and x86-64, disassemble_arm.c 32-bit ARM and Thumb,
+ * disassemble_arm64.c 64-bit ARM. */
 #ifndef EDIT_DISASSEMBLE_H
 #define EDIT_DISASSEMBLE_H
 
@@ -42,7 +43,9 @@ size_t decode_gameboy(Instruction *out);
 size_t decode_avr(Instruction *out);
 size_t decode_x86_16(Instruction *out);
 size_t decode_x86_32(Instruction *out);
+size_t decode_x86_64(Instruction *out);
 size_t decode_arm(Instruction *out);
 size_t decode_thumb(Instruction *out);
+size_t decode_arm64(Instruction *out);
 
 #endif

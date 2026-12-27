@@ -510,6 +510,15 @@ patch_bit change them in place:
     def plus_ten(x) do: x + 10
     inspect_asm(:plus_ten)              # --- (the listing)
 
+The name needs its colon: inspect_asm(:plus_ten). Without it, plus_ten would be the name
+of a variable. (Only a func in a variable goes in without one: g = func x -> x end, and
+then inspect_asm(g).)
+
+It works for edit's own functions too: inspect_asm(:source). They are written in C, so
+there's no edit code, but the C compiler made machine code of them, and that's what you
+see, with the names of the C functions that it calls. If a function has more than one
+form, say which: inspect_asm(:range/2). Their code can be read, not patched.
+
 A patch is a new version, so revert(:f) takes it back. The bytes are the
 machine's own: see 04_mel_patch.edit (x86-64) and 04_mel_patch_arm64.edit.
 
@@ -792,7 +801,9 @@ Changing code
 Machine code
   inspect_ast(:f)             shows its source; inspect_asm, inspect_hex and
                               inspect_binary show its instructions, bytes and
-                              bits, and inspect_all shows everything
+                              bits, and inspect_all shows everything. All but
+                              inspect_ast work for edit's own functions too, and
+                              so do the next three: inspect_asm(:source)
   code_address(:f)            where its code is, or 0
   code_length(:f)             in bytes, or -1
   read_byte(:f, offset)       a byte of its code (also called peek)
@@ -814,7 +825,7 @@ Code of other machines
   find_texts(binary)          a map from positions to the texts of 4 letters or more.
                               find_texts(binary, 8) wants 8 or more
 
-    edit only makes and runs 64-bit code. These read the code of others, and run nothing:
+    edit makes and runs the 64-bit code of the machine it's on. These only read:
 
     "6502"      8 bits    Commodore 64, Apple II, NES
     "z80"       8 bits    ZX Spectrum, MSX, CP/M
@@ -825,6 +836,9 @@ Code of other machines
     "arm"       32 bits   Raspberry Pi 1, 2 and Zero, and older ARM; up to ARMv7,
                           with VFP decimals; not NEON
     "thumb"     32 bits   ARM with instructions of 2 and 4 bytes (Thumb-2)
+    "x86-64"    64 bits   PCs and servers of today, with SSE2; not AVX
+    "arm64"     64 bits   phones, Raspberry Pi 3, 4 and 5; ARMv8 with atomics,
+                          decimals and the common vector instructions; not SVE
 
     - "flow" says what runs next: "next", "jump", "branch", "call", "return", "stop",
       "constant" (data that ARM code loads) or "unknown" (not an instruction).

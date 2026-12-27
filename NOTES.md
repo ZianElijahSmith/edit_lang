@@ -204,8 +204,16 @@ On my phone 51 tests failed that passed everywhere else, also on ARM64 in the em
 - **`[first | rest]` copies the rest.** Lists are arrays, not linked cells as in Elixir, so `rest` is a new list. Walking a long list that way costs time and memory; `for` doesn't.
 - **OpenSSL is opened at run time** (`dlopen`), so Edit still builds and runs without it. Certificates and host names are always checked; there is no switch to turn that off.
 - **No time limits on the network** yet, and one connection at a time, on purpose: this isn't what Edit is for.
-- **The disassemblers are written for Edit,** without a library, and only read. They were compared with others on random bytes: `llvm-mc` (ARM, Thumb, AVR), `ndisasm` (8086, 80386), GNU binutils (Z80, Game Boy) and `da65` (6502), until every instruction that both knew was the same, apart from spelling. ARM goes up to ARMv7 (the Cortex-A7 of the Pi 2) without NEON, and x86 has no MMX and SSE. What isn't valid on the machine is shown as data.
+- **The disassemblers are written for Edit,** without a library, and only read. They were compared with others on random bytes: `llvm-mc` (ARM, Thumb, AVR), `ndisasm` (8086, 80386), GNU binutils (Z80, Game Boy) and `da65` (6502), until every instruction that both knew was the same, apart from spelling. ARM goes up to ARMv7 (the Cortex-A7 of the Pi 2) without NEON, and 32-bit x86 has no MMX and SSE. x86-64 (compared with `ndisasm`) has SSE2 but no AVX; ARM64 (compared with `llvm-objdump`) has no SVE, and only the vector instructions that compilers use most. What isn't valid on the machine is shown as data.
 - **One way to write numbers.** `0x10` for every processor, instead of `$10` or `10h`, so that what you read can be typed into Edit.
+
+## Edit's own functions as machine code
+
+- **`inspect_asm(:print)` reads the running program.** The builtins are C, and there's no edit code to show, but there is machine code. The builtin table says where each function starts, and the program's unwind list (`.eh_frame_hdr`) how long it is. That list is there in a stripped program too, so nothing extra is stored when Edit is built.
+- **The names behind the `;`** come from the symbol table in the program file and from the relocations (`printf`). A stripped Edit shows fewer of them.
+- **Read, not patched.** `patch_hex(:print, ...)` is refused: Edit needs its own functions to keep running, to show the error too.
+- **Some builtins have no code of their own.** `load_word`, `store_byte` and `byte_swap` become an instruction in the function that uses them, and `inspect_asm(:load_word)` says so.
+- **Checked against** `objdump` and the symbol table: all of them, on x86-64 and ARM64, every instruction.
 
 ## Known Gaps and Open Questions
 

@@ -51,6 +51,23 @@ static void offer_own_functions(Runtime *rt, Offer *to) {
     for (int i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) offer(to, rt->cells[i]->name);
 }
 
+/* edit's own functions have machine code to look at too: all but the ones that become an instruction where they're used */
+static void offer_with_code(void *to, const char *name) {
+    if (is_builtin_name(name) && !is_memory_name(name) && !is_byte_swap_name(name)) offer(to, name);
+}
+
+/* Is this what stands before a function's name when its machine code is wanted? ":asm " or "inspect_asm(:" */
+static bool wants_code(const char *command, const char *text, size_t colon) {
+    static const char *const COMMANDS[] = { "asm", "hex", "binary", "all" };
+    static const char *const CALLS[] = { "inspect_asm", "inspect_hex", "inspect_binary", "inspect_all", "code_address", "code_length", "read_byte", "peek" };
+    for (size_t i = 0; command && i < sizeof(COMMANDS) / sizeof(COMMANDS[0]); i++) if (strcmp(command, COMMANDS[i]) == 0) return true;
+    if (command || colon == 0 || text[colon - 1] != '(') return false;
+    size_t end = colon - 1, first = end;
+    while (first > 0 && (isalnum((unsigned char)text[first - 1]) || text[first - 1] == '_')) first--;
+    for (size_t i = 0; i < sizeof(CALLS) / sizeof(CALLS[0]); i++) if (strlen(CALLS[i]) == end - first && strncmp(text + first, CALLS[i], end - first) == 0) return true;
+    return false;
+}
+
 /* The path typed so far, up to the last slash, and what's in that folder. */
 static void offer_files(Offer *to, bool only_code) {
     const char *slash = memrchr(to->typed, '/', to->length);
@@ -148,6 +165,7 @@ void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices
         if (argument && start <= argument + 1 && strspn(command, "abcdefghijklmnopqrstuvwxyz_") == strlen(command)) {
             if (strcmp(command, "colors") == 0) { offer(&to, "dark"); offer(&to, "light"); offer(&to, "off"); }
             else offer_own_functions(rt, &to);
+            if (wants_code(command, NULL, 0)) help_each_name(offer_with_code, &to);
             if (strcmp(command, "history") == 0) { offer(&to, "functions"); offer(&to, "variables"); }
             if (strcmp(command, "help") == 0 || strcmp(command, "h") == 0) {
                 help_each_name(offer, &to);
@@ -158,6 +176,7 @@ void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices
         } else if (before == ':') {
             static const char *const MODES[] = { "read", "write", "append", "read_write", "start", "current", "end" };
             if (start - 1 == strspn(text, " \t")) for (size_t i = 0; prompt_command(i); i++) offer(&to, prompt_command(i));
+            else if (wants_code(NULL, text, start - 1)) help_each_name(offer_with_code, &to);
             else for (size_t i = 0; i < sizeof(MODES) / sizeof(MODES[0]); i++) offer(&to, MODES[i]);
             offer_own_functions(rt, &to);
         } else if (before == '@') {

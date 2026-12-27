@@ -721,7 +721,7 @@ assert_eq "unknown commands" $'error: unknown command :func (did you mean :funct
   "$(prompt :func :hepl :print :zzz)"
 
 assert_eq "a function's name without its ( )" \
-  $'error: line 1: undefined variable \'print\' (print is a function: print(x))\nadd(x, y) is defined\nerror: line 1: undefined variable \'add\' (add is a function: add(x, y) calls it, and :add is its name)' \
+  $'error: line 1: undefined variable \'print\' (print is a function: print(x) calls it, and :print is its name)\nadd(x, y) is defined\nerror: line 1: undefined variable \'add\' (add is a function: add(x, y) calls it, and :add is its name)' \
   "$(prompt print "$ADD" 'inspect_asm(add)')"
 assert_eq "too few or too many arguments" \
   $'error: line 1: print(x) takes 1 argument, but got 0\nerror: line 1: store_byte(address, x) takes 2 arguments, but got 1\nerror: line 1: byte_swap(x) takes 1 argument, but got 2\nerror: line 1: poke(:f, offset, byte, ...) takes at least 3 arguments, but got 0\nerror: line 1: argument_count() takes 0 arguments, but got 1' \
@@ -730,7 +730,7 @@ assert_eq "names that are nearly right" \
   $'=> 5\nerror: line 1: undefined variable \'totl\' (did you mean total?)\nerror: undefined function prnt/1, called from top level, line 1 (did you mean print?)\nedit: unknown function :ad' \
   "$(prompt 'total = 5' 'totl' 'prnt(1)' 'inspect_asm(:ad)')"
 assert_eq "what isn't a function of the program" \
-  $'edit: this takes a function\'s name, like :f, and 4 is a number\nedit: unknown function :print (print is one of edit\'s own: it\'s written in C, so there\'s no edit code to show or change)' \
+  $'edit: this takes a function\'s name, like :f, and 4 is a number\nedit: no edit code for :print (print is one of edit\'s own, written in C: inspect_asm(:print) shows its machine code)' \
   "$(prompt 'inspect_ast(4)' 'inspect_ast(:print)')"
 assert_eq "code people try from other languages" \
   $'error: line 1:7: expected newline (a call needs parentheses: print(...))\nerror: line 1:1: unexpected character \'{\' (a list is [1, 2] and a map is %{"a" => 1}; 03_tuples_by_hand.edit makes tuples from memory)\nerror: line 1:7: unexpected character \'\xe2\x80\x9c\' (a text goes in straight double quotes)\nerror: line 1:1: expected expression, but here is \'end\'\nerror: line 1:4: expected expression, but the line ends here' \
@@ -881,9 +881,27 @@ assert_eq ":help explains a command" $'1 1 2 1' \
 assert_eq ":help knows the new names" "0 0 0" \
   "$(for n in __builtins__ __debug__ __debug__length__; do prompt ":help $n" | grep -c '^error'; done | paste -sd' ')"
 
-assert_eq "source/versions/code_address of a builtin say it's written in C, not a blank" $'3\n2' \
-  "$(for c in 'source(:print)' 'versions(:code_address)' 'code_address(:print)'; do code "$c"; done | grep -c "written in C"
-     for c in 'code_length(:print)' 'read_byte(:print, 0)' 'source(:while)'; do code "$c"; done | grep -c 'written in C\|^=> ')"
+assert_eq "source and versions of a builtin say it's written in C, not a blank" 2 \
+  "$(for c in 'source(:print)' 'versions(:code_address)'; do code "$c"; done | grep -c "written in C: inspect_asm(:")"
+# edit's own functions have machine code too: what the C compiler made of them
+code 'inspect_asm(:source)' > "$TMP/own.txt"
+assert_eq "inspect_asm(:source): edit's own functions" "1 1 1" \
+  "$(for line in "^--- .* \[source/1, one of edit's own, in C: rt_builtin_source, [0-9]* bytes @ 0x" '  ; copy_string$' ' ret$'; do grep -c -- "$line" "$TMP/own.txt"; done | paste -sd' ')"
+assert_eq "inspect_asm(source) says how to write it" "edit: line 1: undefined variable 'source' (source is a function: source(:f) calls it, and :source is its name)" "$(code 'inspect_asm(source)')"
+assert_eq ":help says that a function's name needs its colon" "1 1 1" \
+  "$(for topic in '' ' inspect_asm' ' machine'; do prompt ":help$topic" | tr '\n' ' ' | grep -c 'inspect_asm(source).*inspect_asm(:source)\|inspect_asm(:source).*variable'; done | paste -sd' ')"
+sed -nE 's/^ *BUILTIN\("([a-z_0-9]+)", *([0-9]+),.*/inspect_asm(:\1\/\2)/p' src/builtins.c > "$TMP/own.edit"
+run "$TMP/own.edit" > "$TMP/own.txt"
+assert_eq "all of edit's own functions can be shown, to their last byte" "all of them, 0 unknown" \
+  "$([ "$(grep -c '^--- ' "$TMP/own.txt")" = "$(wc -l < "$TMP/own.edit" | tr -d ' ')" ] && echo "all of them, $(grep -cE ' \.(byte|word) |^edit:' "$TMP/own.txt") unknown")"
+assert_eq "edit's own functions: which one, none, and no patches" \
+"edit: more than one function is named range: say which one (:range/1, :range/2, :range/3)
+edit: unknown function :range/9 (there's :range/1, :range/2, :range/3)
+edit: load_word has no code of its own: edit puts its instruction right into the function that uses it, and inspect_asm of that function shows it
+edit: patch_hex: print is one of edit's own: its machine code can be read, but not changed
+edit: patch_bit: print is one of edit's own: its machine code can be read, but not changed
+edit: revert: no edit code for :print (print is one of edit's own, written in C: inspect_asm(:print) shows its machine code)" \
+  "$(for c in 'code_length(:range)' 'inspect_hex(:range/9)' 'inspect_asm(:load_word)' 'patch_hex(:print, 0, 1)' 'patch_bit(:print, 0, 0, 1)' 'revert(:print)'; do code "$c"; done)"
 assert_eq "source still works on your functions, and stays lenient for unknown names" $'def f(x) do\n  (x + 1)\nend\n\n0' \
   "$(code $'def f(x) do: x + 1\nprint_string(source(:f))'
      code 'print(versions(:nope))')"
@@ -1194,6 +1212,17 @@ assert_eq "example 10 (decimals)" "7.7|0x3ff8000000000000|average: 21.6|21.5 C i
 # A program from the lines below the call, joined with | (or the separator you give)
 program() { cat > "$TMP/program.edit"; run "$TMP/program.edit" | sed 's/^edit: [^ ]*program.edit: /edit: /' | paste -sd"${1:-|}"; }
 
+# ---- edit's own functions as machine code ----
+assert_eq "the numbers about edit's own functions agree with their bytes" "1 1 -1 1" "$(program <<'EOF'
+size = code_length(:absolute)
+code = bytes_at(code_address(:absolute), size)
+same = string_length(code) == size and read_byte(:absolute, size - 1) == string_byte(code, size - 1)
+total = 0
+for i in instructions(code, if string_equal(__machine__, "ARM64") do: "arm64" else: "x86-64") do: total += map_get(i, "length")
+print_string("#{same} #{total == size} #{peek(:absolute, size)} #{code_address(:absolute).(-5) == 5}")
+EOF
+)"
+
 # ---- taking lists apart ----
 assert_eq "[a, b] = x and [first | rest] = x" "3|5 [6, 7]|[]|two 9|1 2 [3]" "$(program <<'EOF'
 [a, b] = [1, 2]
@@ -1425,6 +1454,12 @@ assert_eq "arm: conditions, shifts, many registers, decimals, the system" "push 
 assert_eq "thumb" "push {r4, lr}; movs r0, #5; ldr r1, [pc, #4]; bl 0x100; pop {r4, pc}; .word 0x20200000" "$(shown thumb '0x10, 0xb5, 5, 0x20, 1, 0x49, 0xff, 0xf7, 0xfb, 0xff, 0x10, 0xbd, 0, 0, 0x20, 0x20' 0x100)"
 assert_eq "arm: what ARMv7 added (Raspberry Pi 2)" "movw r0, #4660; movt r0, #16160; ubfx r1, r0, #4, #8; bfi r2, r1, #0, #5; udiv r3, r1, r2; mls r4, r3, r2, r1; dmb sy; vfma.f64 d16, d17, d18; vmov.f32 s0, #1" \
   "$(shown arm '0x34, 2, 1, 0xe3, 0x20, 0x0f, 0x43, 0xe3, 0x50, 0x12, 0xe7, 0xe7, 0x11, 0x20, 0xc4, 0xe7, 0x11, 0xf2, 0x33, 0xe7, 0x93, 0x12, 0x64, 0xe0, 0x5f, 0xf0, 0x7f, 0xf5, 0xa2, 0x0b, 0xe1, 0xee, 0, 0x0a, 0xb7, 0xee')"
+assert_eq "x86-64" "push r12; mov rbp, rsp; sub rsp, 0x10; mov r13, [rbp-0x8]; lea rax, [rel 0x401020]; mov rcx, 0x1122334455667788; movsd xmm0, qword [rax]; cvtsi2sd xmm1, rdx; movzx eax, r9b; call 0x401000; syscall; ret" \
+  "$(shown x86-64 '0x41, 0x54, 0x48, 0x89, 0xe5, 0x48, 0x83, 0xec, 0x10, 0x4c, 0x8b, 0x6d, 0xf8, 0x48, 0x8d, 5, 0x0c, 0, 0, 0, 0x48, 0xb9, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xf2, 0x0f, 0x10, 0, 0xf2, 0x48, 0x0f, 0x2a, 0xca, 0x41, 0x0f, 0xb6, 0xc1, 0xe8, 0xd0, 0xff, 0xff, 0xff, 0x0f, 5, 0xc3' 0x401000)"
+assert_eq "arm64" "stp x29, x30, [sp, #-32]!; adrp x8, 0x410000; ldr x0, [x8, #16]; add x1, x2, w3, sxtw #2; mov w0, #42; ubfx x1, x0, #4, #8; cbz x0, 0x400000; fadd d0, d1, d2; ldadd x1, x2, [x3]; bl 0x400000; ret" \
+  "$(shown arm64 '0xfd, 0x7b, 0xbe, 0xa9, 0x88, 0, 0, 0x90, 0, 9, 0x40, 0xf9, 0x41, 0xc8, 0x23, 0x8b, 0x40, 5, 0x80, 0x52, 1, 0x2c, 0x44, 0xd3, 0x40, 0xff, 0xff, 0xb4, 0x20, 0x28, 0x62, 0x1e, 0x62, 0, 0x21, 0xf8, 0xf7, 0xff, 0xff, 0x97, 0xc0, 3, 0x5f, 0xd6' 0x400000)"
+assert_eq "arm64: a constant of 16 bytes" "ldr q0, 0x8; ret; .double 0x0706050403020100; .double 0x0f0e0d0c0b0a0908" \
+  "$(shown arm64 '0x40, 0, 0, 0x9c, 0xc0, 3, 0x5f, 0xd6, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15')"
 assert_eq "arm: 32 registers fit in the text" "vldmia r0!, {d0, d15}" "$(shown arm '0x20, 0x0b, 0xb0, 0xec' | sed -E 's/(\{d0), .*, (d15\})/\1, \2/')"
 assert_eq "thumb: it, and instructions of 4 bytes" "cmp r0, #0; ite eq; moveq r1, #1; movne r1, #2; push {r4, r5, r6, r7, r8, lr}; ldr r0, [r1, r2, lsl #2]; movw r3, #4660; cbz r0, 0x18; bl 0x100" \
   "$(shown thumb '0, 0x28, 0x0c, 0xbf, 1, 0x21, 2, 0x21, 0x2d, 0xe9, 0xf0, 0x41, 0x51, 0xf8, 0x22, 0, 0x41, 0xf2, 0x34, 0x23, 0, 0xb1, 0, 0xf0, 0x73, 0xf8')"
@@ -1438,13 +1473,13 @@ EOF
 )"
 assert_eq "find_texts and the positions of hex_dump" '%{2 => "hello", 11 => "word"} %{2 => "hello", 8 => "ab", 11 => "word"} %{}|0000c000: 4142 |-1 127 -32768 5' \
   "$(code $'x = <<0, 1, "hello", 0, "ab", 0, "word">>\nwrite_string("")\nprint_value(find_texts(x))\nprint_value(find_texts(x, 2))\nprint_value(find_texts(""))\nhex_dump("AB", 2, 0xc000)\nprint_string("#{signed_8(255)} #{signed_8(127)} #{signed_16(0x8000)} #{signed_16(65541)}")' | sed 's/^\(0000c000: 4142 \).*/\1/' | paste -sd'|' | sed 's/}|%/} %/g')"
-assert_eq "mistakes with disassemble" "disassemble doesn't know the processor \"arm64\": it knows \"6502\", \"z80\", \"gameboy\", \"avr\", \"8086\", \"80386\", \"arm\", \"thumb\"
+assert_eq "mistakes with disassemble" "disassemble doesn't know the processor \"sparc\": it knows \"6502\", \"z80\", \"gameboy\", \"avr\", \"8086\", \"80386\", \"x86-64\", \"arm\", \"thumb\", \"arm64\"
 disassemble takes a binary, like <<0x01, 0x10, 0xa0, 0xe3>> or read_file(path); bytes_at(address, length) makes one from memory
-instructions takes the name of a processor as a text: \"6502\", \"z80\", \"gameboy\", \"avr\", \"8086\", \"80386\", \"arm\", \"thumb\"
+instructions takes the name of a processor as a text: \"6502\", \"z80\", \"gameboy\", \"avr\", \"8086\", \"80386\", \"x86-64\", \"arm\", \"thumb\", \"arm64\"
 instructions: a z80 has addresses from 0 to 0xffff
 find_texts: the shortest text has 1 letter or more, not 0" \
-  "$(for c in 'disassemble(<<1>>, "arm64")' 'disassemble(5, "arm")' 'instructions(<<1>>, 5)' 'instructions(<<1>>, "z80", 65536)' 'find_texts("abc", 0)'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
-assert_eq "no bytes from outside the code are read, whatever is in it" "8 fine" "$(program <<'EOF'
+  "$(for c in 'disassemble(<<1>>, "sparc")' 'disassemble(5, "arm")' 'instructions(<<1>>, 5)' 'instructions(<<1>>, "z80", 65536)' 'find_texts("abc", 0)'; do code "$c"; done | sed 's/^edit: //;s/, called from.*//')"
+assert_eq "no bytes from outside the code are read, whatever is in it" "10 fine" "$(program <<'EOF'
 seed = 7
 bytes = allocate(3000)
 for i in range(2999) do
@@ -1452,7 +1487,7 @@ for i in range(2999) do
   store_byte(bytes + i, (seed >> 16) & 255)
 end
 fine = 0
-for processor in ["6502", "z80", "gameboy", "avr", "8086", "80386", "arm", "thumb"] do
+for processor in ["6502", "z80", "gameboy", "avr", "8086", "80386", "x86-64", "arm", "thumb", "arm64"] do
   all = instructions(bytes_at(bytes, 2999), processor)
   sum = 0
   for i in all do: sum += map_get(i, "length")

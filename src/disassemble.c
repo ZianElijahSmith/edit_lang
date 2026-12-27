@@ -18,8 +18,10 @@ static const Processor PROCESSORS[] = {
     { "avr",     "8-bit: Arduino Uno and other ATmega chips",        decode_avr,     22, 2 },
     { "8086",    "16-bit: DOS, boot sectors, a BIOS",                decode_x86_16,  20, 1 },
     { "80386",   "32-bit: PCs from the 386 on",                      decode_x86_32,  32, 1 },
+    { "x86-64",  "64-bit: PCs and servers of today",                 decode_x86_64,  48, 1 },
     { "arm",     "32-bit: Raspberry Pi 1, 2 and Zero", decode_arm,     32, 4 },
     { "thumb",   "32-bit ARM with short instructions",   decode_thumb,   32, 2 },
+    { "arm64",   "64-bit ARM: phones, Raspberry Pi 3, 4 and 5",      decode_arm64,   48, 4 },
 };
 #define PROCESSOR_COUNT (sizeof(PROCESSORS) / sizeof(PROCESSORS[0]))
 
@@ -104,7 +106,7 @@ static bool walk_next(Walk *walk) {
         uint64_t place = (uint64_t)now->target - walk->start, size = (uint64_t)now->data_size;
         bool free_place = (uint64_t)now->target >= walk->start && place >= walk->at + walk->now_length && place + size <= walk->length;
         for (uint64_t i = 0; free_place && i < size; i++) if (walk->constants[place + i]) free_place = false;
-        if (free_place) walk->constants[place] = (uint8_t)size;
+        for (uint64_t i = 0; free_place && i < size; i += 8) walk->constants[place + i] = (uint8_t)(size < 8 ? size : 8);   /* 16 bytes, for a vector: two of 8 */
     }
     return true;
 }
@@ -119,7 +121,7 @@ static Walk walk_start(const Processor *processor, int64_t code, int64_t address
 /* What a load from the code itself gets: the number at now->target, if it's in these bytes */
 static bool constant_of(const Walk *walk, uint64_t *number) {
     const Instruction *now = &walk->now;
-    if (now->flow != FLOW_DATA || !now->data_size || now->target < 0 || (uint64_t)now->target < walk->start) return false;
+    if (now->flow != FLOW_DATA || !now->data_size || now->data_size > 8 || now->target < 0 || (uint64_t)now->target < walk->start) return false;
     uint64_t place = (uint64_t)now->target - walk->start;
     if (place + (uint64_t)now->data_size > walk->length) return false;
     *number = 0;
@@ -131,7 +133,7 @@ static int64_t show_code(Runtime *rt, void *caller, int64_t code, int64_t name, 
     const Processor *processor = check(rt, caller, "disassemble", code, name, address);
     if (!processor) return 0;
     Walk walk = walk_start(processor, code, address);
-    int digits = processor->bits <= 16 ? 4 : processor->bits <= 22 ? 5 : 8, room = processor->bits == 16 ? 4 : processor->step == 1 ? 7 : 4;
+    int digits = processor->bits <= 16 ? 4 : processor->bits <= 22 ? 5 : processor->bits <= 32 ? 8 : 12, room = processor->bits == 16 ? 4 : processor->step == 1 ? (processor->bits > 32 ? 10 : 7) : 4;
     int64_t count = 0;
     while (walk_next(&walk)) {
         const Instruction *now = &walk.now;
