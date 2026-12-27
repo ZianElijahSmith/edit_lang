@@ -94,27 +94,54 @@ make install                 # build, run both test suites, and install if every
 ./edit_lang tool.edit a b    # run a file with arguments: argument(0) is "a"
 ./edit_lang                  # interactive JIT prompt (:help shows how it works)
 ./edit_lang -e 'print(6 * 7)'
-./edit_lang --build tool.edit    # make the program ./tool, which runs without edit_lang
+./edit_lang --build tool.edit    # compile it to the program ./tool, which runs without edit_lang
+./edit_lang --build tool.edit --target=ARM64    # the same for another processor
 ```
 
 ## Make a program that runs by itself
 
 ```sh
-edit_lang --build hello.edit          # makes ./hello (-o NAME gives it another name)
+edit_lang --build hello.edit                   # makes ./hello (-o NAME gives it another name)
 ./hello
+edit_lang --build hello.edit --target=ARM64    # the same program, for a computer with an ARM64 processor
 ```
 
-`hello` is an ordinary Linux executable (ELF) of about 2 MB. Give it to someone with the same kind of computer, and it runs there without `edit_lang` and without the `.edit` files. Files that the program loads with `load_file("lib/lists.edit")` are put in too, and `--build` compiles everything once, so a mistake shows up before anyone runs it.
+This is what `gcc hello.c -o hello` does for C: your code becomes machine code, and goes into an ordinary Linux executable (ELF). Give it to someone with the same kind of computer, and it runs there without `edit_lang` and without the `.edit` files. Files that the program loads with `load_file("lib/lists.edit")` and packages that it imports are put in too. A mistake in the code shows up before anyone runs it.
 
-Inside is Edit_lang itself with your code behind it. The code becomes machine code when the program starts, in about a millisecond. That's on purpose: a program that uses `alter`, `rewrite` or `revert` needs the compiler while it runs. It also means that your code can be read in the file, so don't keep a password in it. [LANGUAGE.txt](LANGUAGE.txt), section 1, has the details.
+- **What's in the file:** the machine code of your functions, each under its own name, so `objdump -d hello` and `gdb` show `greet/1`. Next to it is what the code calls, like `print` and `string_split`. In C that's a library. Here it's Edit_lang itself, so the smallest program is about 1 MB.
+- **It can still rewrite itself.** `alter`, `rewrite`, `once` and `patch_hex` work as ever, because the compiler comes along. C can't do that.
+- **Your source stays with you,** with one exception: a program that uses `source`, `inspect_ast`, `inspect_all`, `rename`, `revert` or `snapshot` has to show or change its own source while it runs, so then the source of its functions goes in. `--build` tells you when it does. The names of functions and the texts in your code can always be read in the file, so don't keep a password in it.
+- **What it needs:** Linux, and a C library that isn't older than the one on the computer where `edit_lang` was built.
 
-`make install` puts `edit_lang`, `edit_sandbox` and `melbox` in `~/.local/bin`, and says so if that folder isn't on your `PATH` yet. If a test fails, nothing is installed. `make install PREFIX=/usr/local SUDO=sudo` installs for every user (only the copying is done with `sudo`), and `make uninstall`, with the same `PREFIX` and `SUDO`, removes the three programs.
+[LANGUAGE.txt](LANGUAGE.txt), section 1, has the details.
+
+### Programs for another processor
+
+`--target=ARM64` makes a program for ARM64 (Raspberry Pi with a 64-bit system, ARM servers), and `--target=x86-64` one for an ordinary PC. Without `--target`, it's for the computer you're on. `aarch64`, `x86_64` and `amd64` are fine as names too.
+
+Every `edit_lang` can write machine code for both processors. But a program also needs the builtins, which are written in C, so there has to be an `edit_lang` for the other processor to take them from. You make it once, with a C compiler for that processor:
+
+```sh
+sudo apt install gcc-aarch64-linux-gnu    # Debian and Ubuntu, on x86-64 (on ARM64: gcc-x86-64-linux-gnu)
+make                                      # now also makes targets/edit_lang-ARM64
+make install                              # puts it where the installed edit_lang finds it
+```
+
+`make targets` makes only that file, and `make targets CC_ARM64=/path/to/compiler` uses another compiler (`CC_X86_64` on ARM64). To keep that setting, write it in a file `local.mk` next to the Makefile. After you change or update Edit_lang, run `make` again: both have to come from the same source, and `--build` checks that.
+
+- **Try it without the other computer:** `sudo apt install qemu-user`, then `qemu-aarch64 -L /usr/aarch64-linux-gnu ./hello`. The tests do that too if you say how: `RUN_ARM64="qemu-aarch64 -L /usr/aarch64-linux-gnu" make test`.
+- **Android** has another C library, so such a program doesn't start there. Build it on the phone itself, in Termux: `edit_lang --build hello.edit`.
+- **Processors differ in a few places,** and your code decides what to do about them: `system_call` numbers, and the bytes you give to `patch_hex`. `__machine__` is `"ARM64"` or `"x86-64"`, for the computer where the program runs.
+
+## Install and test
+
+`make install` puts `edit_lang`, `edit_sandbox` and `melbox` in `~/.local/bin`, and says so if that folder isn't on your `PATH` yet. If a test fails, nothing is installed. `make install PREFIX=/usr/local SUDO=sudo` installs for every user (only the copying is done with `sudo`), and `make uninstall`, with the same `PREFIX` and `SUDO`, removes them again.
 
 `make test-memory` builds an `edit_lang` in which `clang` checks every use of memory (AddressSanitizer), and runs the tests with it. Do that after a change in the C code: it finds a write past the end of something, which the ordinary tests can miss. The Makefile says why some of its checks are off.
 
 ## Running on ARM64 (Raspberry Pi, Android)
 
-The same `make` builds an ARM64 `edit_lang` on an ARM64 machine: the Makefile picks the backend by `uname -m` (`src/codegen.c` for x86-64, `src/arm64.c` for ARM64). The language is the same, and so are the test results; the machine code is ARM's.
+The same `make` builds an ARM64 `edit_lang` on an ARM64 machine: `edit_lang` has a code generator for each processor in it (`src/codegen.c` for x86-64, `src/arm64.c` for ARM64), and uses the one for the machine it runs on. The language is the same, and so are the test results; the machine code is ARM's.
 
 - **Raspberry Pi:** needs the 64-bit Raspberry Pi OS (`uname -m` says `aarch64`; the 32-bit one says `armv7l`, and `make` says so). `sudo apt install gcc make`, then `make && make test`.
 
@@ -554,6 +581,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/ast.c` | AST helpers (cloning, freeing, `bake`, `rename`) |
 | `src/codegen.c` | Direct x86-64 emitter, inline memory ops, raw hex/bit patching |
 | `src/arm64.c`, `src/arm64.h` | The ARM64 emitter (the same functions as `codegen.c`) and its instruction encoders |
+| `src/backend.c`, `src/backend.h` | Picks the emitter: the one for this computer, or for `--target` |
 | `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/library.c` | Lists, maps, and the builtins for text, time and other programs |
@@ -566,7 +594,9 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/functions.c` | `func` values, and C libraries |
 | `src/decimals.c` | The functions for decimals: showing, rounding, converting |
 | `src/packages.c`, `src/packages.h` | Finds the file that `import money` means |
-| `src/build.c`, `src/build.h` | `--build`: a program that runs by itself |
+| `src/build.c`, `src/build.h` | `--build`: finds the files of a program and compiles them |
+| `src/image.c`, `src/image.h` | The machine code of a program in a form that can lie in a file, and how it starts again |
+| `src/executable.c`, `src/executable.h` | Writes the executable (ELF) of a built program |
 | `src/forensics.c` | The builtins that look for traces |
 | `src/hashes.c`, `src/hashes.h` | md5, sha1, sha256, sha512, crc32 |
 | `src/file_types.c`, `src/file_types.h` | What kind of file some bytes are, and where it ends |

@@ -226,6 +226,10 @@ arguments it takes in edit, and true means that the C function gets the Runtime 
     BUILTIN("string_repeat",     2, true,  rt_builtin_string_repeat),
 
 Both machines, x86-64 and ARM64, use this table: there's no machine code to write.
+A program made with --build finds the function by its name in this table too.
+
+(A C function that isn't a builtin, but that you let codegen.c or arm64.c write a call to,
+goes in the list HELPERS in src/image.c. Without that, --build stops and says so.)
 
 STEP 4. Its help, in the table ENTRIES in src/help.c, next to the other "text" ones.
 Tab, :functions and the messages about a wrong number of arguments use it too:

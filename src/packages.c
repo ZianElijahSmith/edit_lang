@@ -14,6 +14,7 @@
  * --build makes. Both have to come to the same answer. That's why the search is here, once. */
 #include "packages.h"
 #include "build.h"
+#include "image.h"
 
 #include <ctype.h>
 #include <stdlib.h>
@@ -43,10 +44,8 @@ static bool good_name(const char *name, char *error, size_t error_size) {
 
 /* Is there a file here? In a program that --build made, the files that it brought along are asked first (inside: only those). */
 static bool file_is_there(const char *path, bool inside) {
-    const char *shown;
-    size_t number;
     struct stat about;
-    if (inside) return built_file(path, &shown, &number) != NULL;
+    if (inside) return image_find_file(path, NULL) > 0;
     return stat(path, &about) == 0 && !S_ISDIR(about.st_mode);
 }
 

@@ -283,6 +283,9 @@ const Builtin *find_builtin_label(const char *label) {
     return NULL;
 }
 
+/* Row number "index" of the table, or NULL past its end. */
+const Builtin *builtin_at(size_t index) { return index < sizeof(BUILTINS) / sizeof(BUILTINS[0]) ? &BUILTINS[index] : NULL; }
+
 /* Would this call go to a builtin? If the name isn't in the table, it can still be one of those that the code generator makes itself, like
  * load8. */
 bool is_builtin_call(const char *name, size_t argument_count) {

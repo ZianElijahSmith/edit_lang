@@ -40,22 +40,24 @@ static int run_built(Runtime *rt, int argc, char **argv) {
     return 1;
 }
 
-/* edit_lang --build FILE.edit [-o NAME], with -o in either place */
+/* edit_lang --build FILE.edit [-o NAME] [--target=ARM64], in any order */
 static int build(Runtime *rt, int argc, char **argv) {
-    const char *path = NULL, *output = NULL;
+    const char *path = NULL, *output = NULL, *target = NULL;
     bool ok = true;
     for (int i = 2; i < argc; i++) {
         if (strcmp(argv[i], "-o") == 0 && i + 1 < argc && !output && *argv[i + 1]) output = argv[++i];
+        else if (strncmp(argv[i], "--target=", 9) == 0 && !target) target = argv[i] + 9;
+        else if (strcmp(argv[i], "--target") == 0 && i + 1 < argc && !target) target = argv[++i];
         else if (argv[i][0] != '-' && !path) path = argv[i];
         else ok = false;
     }
-    if (ok && path) return build_program(rt, path, output);
-    fprintf(stderr, "usage: edit_lang --build FILE.edit [-o NAME]\n");
+    if (ok && path) return build_program(rt, path, output, target);
+    fprintf(stderr, "usage: edit_lang --build FILE.edit [-o NAME] [--target=ARM64 or x86-64]\n");
     return 2;
 }
 
 /* Where everything starts: looks at the words on the command line, and then runs a file, a text or the prompt. The first check is for programs
- * made with --build: they are this same program with their files behind it, and all words belong to them. */
+ * made with --build: they have this same main() in them, and all words belong to them. */
 int main(int argc, char **argv) {
     rt_plain_addresses();
     if (!built_is_program() && argc >= 2 && strcmp(argv[1], "--version") == 0) {
@@ -93,6 +95,7 @@ int main(int argc, char **argv) {
                "  %s -i FILE.edit             run a file, then the prompt\n"
                "  %s -e 'CODE'                run code\n"
                "  %s --build FILE.edit        make a program of it that runs by itself (-o NAME names it)\n"
+               "      --target=ARM64                 for another processor than this one: ARM64 or x86-64\n"
                "  %s --version                which edit_lang this is\n", argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         putchar('\n');
         help_show_all();

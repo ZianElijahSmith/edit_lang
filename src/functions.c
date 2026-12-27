@@ -24,29 +24,41 @@ struct FuncValue {
 
 #define STUBS_RESTING 64   /* a stub isn't used again right away, so calling a func after free gives an error for a while */
 
-/* Compiles a func. It gets a cell like any other function, but in a list of its own: it has no name that anyone could look for. */
-CodeCell *rt_compile_func(Runtime *rt, FnDef *fn, char *error, size_t error_size) {
+/* A func gets a cell like any other function, but in a list of its own: it has no name that anyone could look for. This makes the cell, still
+ * without code. */
+CodeCell *rt_new_func_cell(Runtime *rt, FnDef *fn, char *error, size_t error_size) {
     CodeCell *cell = calloc(1, sizeof(CodeCell));
     if (!cell) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     snprintf(cell->name, EDIT_MAX_NAME, "%s", fn->name);
     cell->arity = fn->param_count;
     cell->ast = fn;
+    if (arena_take(rt, &rt->trampolines, EDIT_TRAMPOLINE_SIZE, &cell->trampoline, &cell->trampoline_writable)) return cell;
+    snprintf(error, error_size, "cannot map memory for a func");
+    free(cell);
+    return NULL;
+}
+
+/* And when its code is there too, the cell goes on the list. */
+void rt_func_cell_ready(Runtime *rt, CodeCell *cell) {
+    if (rt->func_count == rt->func_capacity) {
+        rt->func_capacity = rt->func_capacity ? rt->func_capacity * 2 : 16;
+        rt->funcs = realloc(rt->funcs, rt->func_capacity * sizeof(CodeCell *));
+        if (!rt->funcs) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    }
+    rt->funcs[rt->func_count++] = cell;
+    if (cell->ast->captures.count > 0) return;
+    FuncValue *value = calloc(1, sizeof(FuncValue));
+    if (!value) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    value->cell = cell;
+    rt_hand_out(cell->trampoline, HANDED_FUNCTION, (size_t)(uintptr_t)value);
+}
+
+/* Compiles a func. It takes fn, also when it fails. */
+CodeCell *rt_compile_func(Runtime *rt, FnDef *fn, char *error, size_t error_size) {
+    CodeCell *cell = rt_new_func_cell(rt, fn, error, error_size);
     CodeVersion previous;
-    if (!arena_take(rt, &rt->trampolines, EDIT_TRAMPOLINE_SIZE, &cell->trampoline, &cell->trampoline_writable)) {
-        snprintf(error, error_size, "cannot map memory for a func");
-    } else if (codegen_compile_cell(rt, cell, &previous, error, error_size)) {
-        if (rt->func_count == rt->func_capacity) {
-            rt->func_capacity = rt->func_capacity ? rt->func_capacity * 2 : 16;
-            rt->funcs = realloc(rt->funcs, rt->func_capacity * sizeof(CodeCell *));
-            if (!rt->funcs) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-        }
-        rt->funcs[rt->func_count++] = cell;
-        if (fn->captures.count == 0) {
-            FuncValue *value = calloc(1, sizeof(FuncValue));
-            if (!value) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-            value->cell = cell;
-            rt_hand_out(cell->trampoline, HANDED_FUNCTION, (size_t)(uintptr_t)value);
-        }
+    if (cell && codegen_compile_cell(rt, cell, &previous, error, error_size)) {
+        rt_func_cell_ready(rt, cell);
         return cell;
     }
     fndef_free(fn);

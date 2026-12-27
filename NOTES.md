@@ -57,7 +57,7 @@ I think Edit's best use is reverse engineering and hardware work: reading binary
 
 I want Edit to run on the device itself, not only on my laptop talking to it. A Raspberry Pi with the 64-bit OS and an Android phone are the same machine to Edit (Linux on ARM64), so one backend covers both.
 
-- **ARM has its own files:** `src/arm64.h` (instruction encoders, each checked against `llvm-mc`) and `src/arm64.c` (the emitter: the same six `codegen_*` functions as `codegen.c`). The Makefile builds one or the other by `uname -m`. The builtin table moved out of `codegen.c` into `src/builtins.c` / `builtins.h` so both emitters share it. Everything else changed only inside `#if defined(__aarch64__)` blocks: the crash handler reads ARM's `pc`, `sp` and `x29`, the "called from" scan looks for `blr x16` instead of `call r10`, `system_call` uses `svc #0`, and the banner says which machine it is. x86-64 builds exactly as before.
+- **ARM has its own files:** `src/arm64.h` (instruction encoders, each checked against `llvm-mc`) and `src/arm64.c` (the emitter: the same six `codegen_*` functions as `codegen.c`). The Makefile builds one or the other by `uname -m` (since 2026-12-27 both are built, and `src/backend.c` picks one). The builtin table moved out of `codegen.c` into `src/builtins.c` / `builtins.h` so both emitters share it. Everything else changed only inside `#if defined(__aarch64__)` blocks: the crash handler reads ARM's `pc`, `sp` and `x29`, the "called from" scan looks for `blr x16` instead of `call r10`, `system_call` uses `svc #0`, and the banner says which machine it is. x86-64 builds exactly as before.
 - **Numbers in a pool:** every ARM64 instruction is 4 bytes, so a 64-bit number can't sit inside one the way `mov rax, 10` holds it. Each function keeps its numbers in 8-byte slots after its code and loads each with one `ldr`. That keeps the Mel idea: `10` is still `0a 00 00 00 00 00 00 00` in the machine code, and patching it changes the number. `@attributes` are those slots; `@name = value` rewrites them. Calls load their target from the pool too (`ldr x16, =target; blr x16`).
 - **Same registers, new names:** `x0` is the result (`rax`), `x1` the second value (`rcx`), arguments go in `x0`–`x5` (six again), `x29`/`x30` are the frame pointer and return address.
 - **Division by zero:** ARM's `sdiv` quietly answers 0, so Edit checks first and raises the same signal x86-64 gives (`SIGFPE`), from inside the function, so the error names the right function and line.
@@ -225,7 +225,9 @@ The ideas come from ERESI, a set of tools for ELF files, debugging and tracing. 
 - **A running program you own.** `live_function(pid, path, name)` finds where a function of a program that's already running sits in its memory this run (it reads `/proc/PID/maps` and the file; the load address differs every time). `open` on `/proc/PID/mem` then reads or rewrites its code in place — live patching, the way a debugger works. The kernel allows it only for your own programs, or as root. It goes by the function's offset in the file, so it's the same arithmetic for a fixed-address program and one loaded anywhere.
 - **Left out on purpose:** reaching into a program you don't own or the kernel, and hiding a change from the program or from the tools that look at it. Edit changes itself, its own files, and programs you run or are allowed to.
 
-## 2026-12-27: `--build`, a program that runs by itself
+## 2026-12-27: `--build`, a program that runs by itself (the first version)
+
+The first two points changed later that day: see "`--build` puts machine code in the file" below.
 
 - **The compiler comes along.** A built program is a copy of `edit_lang` with the text of its files behind it. Machine code alone would be smaller, but `alter`, `rewrite`, `source` and `revert` need the compiler and the source while the program runs, and they are what Edit is for. Compiling at the start takes about a millisecond.
 - **A mark in the program says where the text is** (`g_built` in `src/build.c`). `--build` fills in two numbers behind it in the copy. An ordinary `edit_lang` sees a 0 there, and never opens its own file, so nothing changes for it or for melbox.
@@ -242,6 +244,19 @@ The ideas come from ERESI, a set of tools for ELF files, debugging and tracing. 
 - **`list_sort(list, func)` didn't crash.** With clang's `-fsanitize=undefined`, about one run in fifty did. Its "function" check reads the 8 bytes *in front of* every function that's called through a pointer. Edit's functions have nothing there, and one that starts a page has no memory there at all. An ordinary build has no such check: 0 crashes in 3,000 runs. `make test-memory` leaves that check out (`-fno-sanitize=function`): 0 in 800.
 - **1,900 operators in a row** failed only with AddressSanitizer too, because it makes the stack frames of C much bigger. `make test-memory` uses a stack of 64 MB.
 
+## 2026-12-27: `--build` puts machine code in the file, also for another processor
+
+The first `--build`, earlier the same day, put the source text in the file and compiled it at every start. Now it works like a C compiler: machine code goes in, and nothing is compiled at the start. A program of 5,000 functions starts in 0.6 seconds instead of 1.3.
+
+- **Three parts.** `src/build.c` finds the files and compiles them. `src/image.c` keeps the machine code, and starts it again in the built program. `src/executable.c` writes the ELF file.
+- **Addresses are the hard part.** Machine code is full of them (a builtin, a text, a variable of a `func`), and Linux puts everything somewhere else at each start. So the file has a 0 there and a note beside it, "here goes `rt_builtin_print`", and the start fills it in. Linkers call that a relocation. Both emitters write every address through one function, so none can be forgotten. Building twice gives the same bytes, and the tests compare them: a forgotten address would differ.
+- **The code runs from the same memory as ever.** At the start it's copied into Edit's own code memory. So `alter`, `once`, `@name =`, `patch_hex` and `trace` needed no second version.
+- **The trees stay out** unless something needs them. `alter` templates and patterns are always in, because they're data for the program. The source of functions is in only if the program uses a builtin that works with source.
+- **Both emitters are in every `edit_lang`.** They write bytes and never run them, so the one for ARM64 works on x86-64 too. `src/backend.c` is a table of functions for each.
+- **The builtins for the other processor come from an `edit_lang` for it,** because they're C, and Edit has no C compiler. `make targets` makes that file once. It holds a number made from the source (`SOURCE_ID`), and `--build` refuses one from another version, because the numbers of builtins and the layout of the tables could differ.
+- **How I tested it:** the whole test suite ran with each piece of code built first and then run, on x86-64 and as `--target=ARM64` in `qemu-aarch64`. 340 of 355 tests gave the same on x86-64, and 336 of 349 on ARM64. I read the others one by one: the order of messages, texts that depend on where the file is, tests about the prompt or about `--build` itself, and one real difference, on purpose: a mistake in a file that `load_file` or `import` runs stops `--build`, where `edit_lang FILE` only gives an error when it gets there (`try` can catch that one). A program built for ARM64 is the same file, byte for byte, whether x86-64 or ARM64 built it. 251 programs with damaged tables ran with AddressSanitizer: no bad use of memory.
+- **Not tried yet:** a program built with `--target=ARM64` on a real ARM64 computer.
+
 ## Known Gaps and Open Questions
 
 - **Packages have no versions.** `import` takes whatever is in the folder. A program that needs a certain version keeps a copy of it in `packages/`.
@@ -249,5 +264,4 @@ The ideas come from ERESI, a set of tools for ELF files, debugging and tracing. 
 - **Error locations after tail calls:** "called from" names the caller's caller because a tail jump doesn't push a new return address.
 - **Dynamic string lifetime:** Strings created by `<>` or `#{}` inside loops stay allocated unless freed with `free(s)`.
 - **Clause prepending syntax:** The engine already has `EXPR_CLAUSE_PREPEND`, but Edit's Elixir-like syntax doesn't expose an operator for it yet.
-- **Machine code in a built program:** it holds source text, and compiles at the start. Putting the machine code itself in the file would need a list of every address in it, because the program is loaded somewhere else each time.
 - **Shared core with Alter:** None yet. Once both languages settle, the dual-mapped arenas, trampolines, and signal handler could become a shared C base.

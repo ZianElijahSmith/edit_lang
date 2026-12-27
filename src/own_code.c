@@ -293,6 +293,12 @@ OwnAnswer own_code_find(const char *name, OwnCode *own, char *error, size_t erro
 #define SMALLEST 1
 #endif
 
+void own_code_instruction(const uint8_t *code, size_t left, char *text, size_t size) {
+    Instruction now = { .bytes = code, .left = left, .address = (uintptr_t)code, .target = -1 };
+    if (DECODE(&now)) snprintf(text, size, "%s", now.text);
+    else snprintf(text, size, "(no instruction)");   /* ARM64: a number behind the function */
+}
+
 /* Shows that code, with the names of what it calls. */
 void own_code_show(const OwnCode *own) {
     printf("%s--- " EDIT_MACHINE_NAME " [%s/%zu, one of edit's own, in C: %s, %zu bytes @ %p] ---%s\n", color(COLOR_INFO), own->builtin->name, own->builtin->arity,

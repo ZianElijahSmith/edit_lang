@@ -674,31 +674,48 @@ assert_eq "example 07 (a tool with arguments)" $'00000000: 6263                 
 # ---------- --build: a program that runs by itself ----------
 # EDIT_RUNNER: what starts a program of the machine edit_lang is for (run-arm64 under qemu); usually nothing
 mkdir -p "$TMP/build/from/lib/deep" "$TMP/build/to"
-cat > "$TMP/build/from/tool.edit" << 'EOF'
+cat > "$TMP/build/from/tool.edit" << 'EOF_TOOL'
 load_file("lib/lists.edit")
 def answer() do
-  n = 41
-  alter answer() do bake(n + 1) end
-  n
+  very_private_name = 41
+  alter answer() do bake(very_private_name + 1) end
+  very_private_name
 end
 answer()
 print_string("#{answer()} #{double(4)} #{__loaded__} #{argument_count()}")
-print_string(string_replace(source(:answer), "\n", ""))
 if argument_count() > 0 do: print_string(argument(0))
 if argument_count() > 1 do: crash(16)
 exit(3)
-EOF
+EOF_TOOL
 printf 'load_file("deep/../deep/more.edit")\ndef double(x) do: twice(x)\ndef crash(x) do\n  load_word(x)\nend\n' > "$TMP/build/from/lib/lists.edit"
 printf 'def twice(x) do: x * 2\n' > "$TMP/build/from/lib/deep/more.edit"
 assert_eq "--build says what it made" "made $TMP/build/to/tool from tool.edit, lib/lists.edit and lib/deep/more.edit (run it with $TMP/build/to/tool)" \
   "$("$BIN" --build "$TMP/build/from/tool.edit" -o "$TMP/build/to/tool" 2>&1)"
+"$BIN" --build "$TMP/build/from/tool.edit" -o "$TMP/build/to/twin" > /dev/null
+# An address of this run that stayed in the file would be another one the next time: Linux puts everything somewhere else.
+assert_eq "--build twice: the same bytes" "same" "$(cmp "$TMP/build/to/tool" "$TMP/build/to/twin" && echo same)"
 mv "$TMP/build/from" "$TMP/build/away"
 built() { ${EDIT_RUNNER:-} "$@" 2>&1; }
-assert_eq "a built program needs no .edit files, and can still rewrite itself" $'42 8 1 1\ndef answer() do  42end\n--version\nexit 3' \
+assert_eq "a built program needs no .edit files, and can still rewrite itself" $'42 8 1 1\n--version\nexit 3' \
   "$(built "$TMP/build/to/tool" --version; echo "exit $?")"
 assert_eq "an error in a built program names the file and the line" "edit: tool.edit: $SEGFAULT in crash/1 (lists.edit), line 4" \
   "$(built "$TMP/build/to/tool" a b | tail -1 | sed 's/ (hint.*//')"
 assert_eq "a built program doesn't tell where it was made" "0" "$(grep -c "$TMP/build/from" "$TMP/build/to/tool")"
+printf 'def f(very_private_name) do\n  other_private_name = very_private_name  # a very private comment\n  other_private_name\nend\nprint(f(5))\n' > "$TMP/build/bare.edit"
+assert_eq "it has the names of parameters in it, but not the source" "5 0" \
+  "$("$BIN" --build "$TMP/build/bare.edit" -o "$TMP/build/to/bare" > /dev/null; echo "$(built "$TMP/build/to/bare") $(grep -c 'other_private\|very private comment' "$TMP/build/to/bare")")"
+# the machine code is in the file, under the name of its function, and other tools find it there
+[ "$MACHINE" = aarch64 ] && first_bytes=fd7bbfa9 || first_bytes=554889e5
+assert_eq "the file has the machine code of each function, with its name" "$first_bytes f/1 top_level:bare.edit" \
+  "$("$BIN" -e 'path = argument(0)
+print_string(string_slice(bytes_to_hex(map_get(elf_function(path, "f/1"), "code")), 0, 8) <> " " <> list_join(list_filter(list_map(elf_symbols(path), func s -> map_get(s, "name") end), func n -> string_contains(n, "f/1") or string_contains(n, "top_level:") end), " "))' "$TMP/build/to/bare" 2>&1)"
+if command -v objdump > /dev/null && [ "$MACHINE" = x86_64 ] && [ "$(uname -m)" = x86_64 ]; then
+  assert_eq "objdump shows it too, and finds nothing wrong with the file" "1" "$(objdump -d "$TMP/build/to/bare" 2>&1 | grep -c '<f/1>:$\|^objdump:')"
+fi
+if command -v strip > /dev/null && [ -z "${EDIT_RUNNER:-}" ] && strip -o "$TMP/build/to/stripped" "$TMP/build/to/tool" 2> /dev/null; then
+  assert_eq "a stripped program still runs" "42 8 1 0" "$(built "$TMP/build/to/stripped")"
+fi
+
 printf 'print_string(__file__)\nname = "plugin"\nload_file("#{name}.edit")\nload_file("later.edit")\n' > "$TMP/build/open.edit"
 assert_eq "--build says which files it can't put in" "edit: open.edit: line 3: this load_file gets its path while the program runs, so that file can't be put in: the program will look for it next to itself
 edit: open.edit: line 4: load_file(\"later.edit\"): No such file or directory, so it isn't put in: the program will look for it next to itself" \
@@ -714,12 +731,116 @@ assert_eq "--build stops at a mistake, and writes nothing over its own files" "e
 edit: --build: this would write over open.edit itself: choose another name with -o NAME
 edit: --build: to is a folder: choose another name with -o NAME
 edit: --build: plain doesn't end in .edit, so say what to call the program: --build plain -o NAME
-usage: edit_lang --build FILE.edit [-o NAME]
+usage: edit_lang --build FILE.edit [-o NAME] [--target=ARM64 or x86-64]
 first.edit link open.edit plain to wrong.edit" \
-  "$(self=$(realpath "$BIN"); cd "$TMP/build" && rm -r away && { "$self" --build first.edit; echo $?; "$self" --build open.edit -o open.edit; "$self" --build open.edit -o to
+  "$(self=$(realpath "$BIN"); cd "$TMP/build" && rm -r away bare.edit && { "$self" --build first.edit; echo $?; "$self" --build open.edit -o open.edit; "$self" --build open.edit -o to
      "$self" --build plain; "$self" --build plain extra; } 2>&1 | grep -v 'next to itself'; ls | paste -sd' ')"
-if command -v strip > /dev/null && [ -z "${EDIT_RUNNER:-}" ] && strip -o "$TMP/build/bare" "$TMP/build/to/tool" 2> /dev/null; then
-  assert_eq "a stripped program says what's wrong" "edit: $TMP/build/bare: the program that was in this file isn't there any more (strip takes it away): build it again" "$(built "$TMP/build/bare")"
+
+# Everything that needs something from outside its machine code: patterns, funcs, @names, once, for, try, special names, errors
+cat > "$TMP/build/hard.edit" << 'EOF_HARD'
+defmodule Money do
+  @rate = 3
+  def add(a, b) do: a + b * @rate
+  def rate(x) do: @rate = x
+end
+def shape([w, h | _]) when w > 100 do: "big #{w}x#{h}"
+def shape([w, h]) do: "small #{w}x#{h}"
+def shape("text") do: "a text"
+def shape(3.5) do: "a decimal"
+def shape(:atom) do: "an atom"
+def header(<<4::4, size::4, rest::binary-size(size), "end">>) do: "#{size} #{rest}"
+def header(_) do: "no"
+def nested(n) do
+  outer = func x -> lambda y -> x * y + n end end
+  inner = outer.(10)
+  inner.(4)
+end
+def loops() do
+  total = 0
+  for x in range(1, 10) do
+    if x == 3 do: continue
+    if x == 7 do: break
+    total = total + x
+  end
+  for key, value in %{"a" => 1, "b" => 2} do: total = total + value + string_length(key)
+  total
+end
+def why(f) do
+  try do
+    f.()
+  rescue problem
+    problem
+  end
+end
+print(Money.add(1, 2))
+Money.rate(100)
+print(Money.add(1, 2))
+print_string("#{shape([200, 5, 6])}, #{shape([1, 2])}, #{shape("te" <> "xt")}, #{shape(3.5)}, #{shape(:atom)}")
+print_string("#{header(<<0x43, "abc", "end">>)} #{header("?")} #{nested(5)} #{loops()}")
+load_file("again.edit")
+load_file("again.edit")
+print(versions(:again))
+print_string(why(func -> shape(17) end))
+print_string(why(func -> missing(17) end))
+print_string(why(func -> load_word(16) end))
+print_string("#{__file__} #{__machine__} #{__line__} #{__pci__} #{__version__} #{__debug__length__}")
+__debug__length__ = 3
+rewrite("def fresh(x) do: x + 1000")
+print(fresh(1))
+print(list_reduce(list_map([1, 2, 3], func x -> x * 2 end), 0, func a, b -> a + b end))
+assert([1, 2] == [3])
+EOF_HARD
+printf 'def again(x) do\n  once do print_string("once in #{__file__}") end\n  x + 1\nend\nagain(5)\n' > "$TMP/build/again.edit"
+WANT=$("$BIN" "$TMP/build/hard.edit" 2>&1 | sed "s|^edit: $TMP/build/|edit: |")
+"$BIN" --build "$TMP/build/hard.edit" -o "$TMP/build/hard" > /dev/null
+assert_eq "a built program does what the file does: patterns, funcs, @names, once, try, errors" "$WANT" "$(built "$TMP/build/hard")"
+assert_eq "... and that's not only errors" "7" "$(head -1 <<< "$WANT")"
+
+# A program that looks at itself
+cat > "$TMP/build/look.edit" << 'EOF_LOOK'
+def f(x) do
+  y = x + 5
+  y * 2
+end
+alter f(x) do x + bake(40 + 2) end
+print_string(source(:f))
+print_string("#{revert(:f)} #{f(1)}")
+rename(:f, :y, :why)
+inspect_all(:f)
+EOF_LOOK
+hide_addresses() { sed -E 's/0x[0-9a-f]{6,}/ADDRESS/g; s/^(  \+0x[0-9a-f]+: ).*(ADDRESS.*)$/\1\2/'; }
+assert_eq "source goes in when the program asks for it, and --build says so" "edit: look.edit: line 6: source needs the source of functions while the program runs, so that goes in too" \
+  "$("$BIN" --build "$TMP/build/look.edit" -o "$TMP/build/look" 2>&1 > /dev/null)"
+assert_eq "then source, revert, rename and inspect_all work as ever" "$("$BIN" "$TMP/build/look.edit" 2>&1 | hide_addresses | grep -v '^  +0x[0-9a-f]*:[0-9a-f ]*$')" \
+  "$(built "$TMP/build/look" | hide_addresses | grep -v '^  +0x[0-9a-f]*:[0-9a-f ]*$')"
+printf 'def f(x) do: x\nrewrite("def show(x) do: print_string(source(x))")\nrewrite("def asm(x) do: inspect_asm(x)")\nasm(:f)\nshow(:f)\n' > "$TMP/build/late.edit"
+assert_eq "code that comes later can ask for a source that isn't there: a clear error, and a listing without comments" "1 1" \
+  "$("$BIN" --build "$TMP/build/late.edit" -o "$TMP/build/late" > /dev/null; built "$TMP/build/late" > "$TMP/build/late.txt"
+     echo "$(grep -c "source: the source of f/1 isn't in this program. edit_lang --build puts it in when" "$TMP/build/late.txt") $(grep -cE '\+0x[0-9a-f]+: .* ret$' "$TMP/build/late.txt")")"
+
+# ---------- --build --target: for another processor ----------
+machine_of() { od -An -tx1 -j18 -N1 "$1" | tr -d ' '; }   # in an ELF file: 3e is x86-64, b7 is ARM64
+[ "$MACHINE" = aarch64 ] && { here=b7; other=x86-64; other_number=3e; } || { here=3e; other=ARM64; other_number=b7; }
+[ "$here" = b7 ] && names="arm64 ARM64 aarch64" || names="x86-64 X86_64 amd64"
+assert_eq "--target with a name for this computer: the same as without" "same same same" \
+  "$(for name in $names; do "$BIN" --build --target=$name "$TMP/build/hard.edit" -o "$TMP/build/other" > /dev/null; cmp "$TMP/build/other" "$TMP/build/hard" && echo same; done | paste -sd' ')"
+assert_eq "--target: unknown" "edit: --build: --target=mips: edit makes programs for x86-64 and for ARM64" "$("$BIN" --build "$TMP/build/hard.edit" --target mips 2>&1)"
+cp "$BIN" "$TMP/build/alone" 2> /dev/null
+if [ -z "${EDIT_RUNNER:-}" ]; then
+  assert_eq "--target without the edit_lang for it says what to do" "edit: --build: a program for $other needs an edit_lang for $other in it, and there's none here. \"make targets\" in edit's source folder makes $(realpath "$TMP/build")/targets/edit_lang-$other. README.md says what it needs, under \"Programs for another processor\"" \
+    "$(HOME=/nosuch XDG_DATA_HOME= "$TMP/build/alone" --build "$TMP/build/hard.edit" --target=$other -o "$TMP/build/other" 2>&1)"
+  mkdir -p "$TMP/build/targets"; cp "$TMP/build/alone" "$TMP/build/targets/edit_lang-$other"
+  assert_eq "an edit_lang for the wrong processor isn't used" "1" "$("$TMP/build/alone" --build "$TMP/build/hard.edit" --target=$other -o "$TMP/build/other" 2>&1 | grep -c "is an edit_lang for .*, and not for $other")"
+fi
+if [ -f "$(dirname "$BIN")/targets/edit_lang-$other" ]; then
+  assert_eq "--target=$other makes a program for $other" "made $TMP/build/other for $other from hard.edit and again.edit (it runs on Linux on $other) $other_number" \
+    "$("$BIN" --build "$TMP/build/hard.edit" --target=$other -o "$TMP/build/other") $(machine_of "$TMP/build/other")"
+  # RUN_ARM64: what can run such a program here, for example "qemu-aarch64 -L /usr/aarch64-linux-gnu"
+  if [ "$other" = ARM64 ] && [ -n "${RUN_ARM64:-}" ]; then
+    assert_eq "and it does the same there" "${WANT//x86-64/ARM64}" "$($RUN_ARM64 "$TMP/build/other" 2>&1)"
+    "$BIN" --build "$TMP/build/look.edit" --target=ARM64 -o "$TMP/build/look64" > /dev/null 2>&1
+    assert_eq "also when it looks at itself" "$("$BIN" "$TMP/build/look.edit" 2>&1 | head -5)" "$($RUN_ARM64 "$TMP/build/look64" 2>&1 | head -5)"
+  fi
 fi
 
 # ---------- __file__, __loaded__ and __pwd__ ----------

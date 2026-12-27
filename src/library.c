@@ -1,5 +1,6 @@
 /* Builtins that need nothing from the engine but memory: lists, maps, text, time, and the system. */
 #include "edit.h"
+#include "image.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -459,6 +460,7 @@ const BytesPattern *rt_make_bytes_pattern(Runtime *rt, const Expr *pattern) {
         int earlier = size && size->kind == EXPR_VAR ? bytes_name_index(pattern, i, size->as.var.name) : -1;
         if (earlier >= 0) part->size_slot = (size_t)earlier;
     }
+    if (rt->image) image_add_pattern(rt, pattern);
     rt->patterns = grow(rt->patterns, (rt->pattern_count + 1) * sizeof(BytesPattern *));
     rt->patterns[rt->pattern_count++] = made;
     return made;
@@ -589,6 +591,7 @@ const ListPattern *rt_make_list_pattern(Runtime *rt, const Expr *pattern) {
     names.made->count = 0;
     names.made->tree = expr_clone(pattern);
     pattern_visit_names(pattern, add_pattern_name, &names);
+    if (rt->image) image_add_pattern(rt, pattern);
     rt->list_patterns = grow(rt->list_patterns, (rt->list_pattern_count + 1) * sizeof(ListPattern *));
     rt->list_patterns[rt->list_pattern_count++] = names.made;
     return names.made;

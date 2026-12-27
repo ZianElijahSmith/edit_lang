@@ -1,36 +1,44 @@
-/* edit_lang --build FILE.edit: makes a program that runs by itself, without edit_lang on the computer.
+/* edit_lang --build FILE.edit [-o NAME] [--target=ARM64]: makes a program that runs by itself, without edit_lang on the computer.
  *
- * The program is a copy of edit_lang, with the text of FILE.edit and of every file that it loads or imports behind it. A program can
- * rewrite itself, and for that it needs the compiler while it runs: so the compiler comes along. When it starts, it
- * compiles its files, as edit_lang FILE.edit does.
+ *   1. Finds the files: FILE.edit, and every file that it loads or imports.
+ *   2. Compiles them, as always, but nothing runs. While rt->image is there, image.c gets a copy of all the machine code.
+ *   3. executable.c puts that code in a copy of edit_lang's own file, which has the builtins in it. For another processor it takes the
+ *      edit_lang for that one, from a folder named "targets".
  *
- *   edit_lang, all of its bytes; in g_built, where the rest is
- *   "edit files 1\n\0\0\0", then for each file: two lengths, its name and a 0, its text and a 0 */
+ * And when such a program starts, main() calls built_open. From then on runtime.c takes the program's files out of the image, and nothing
+ * has to be read or compiled. */
 #include "build.h"
+#include "backend.h"
+#include "executable.h"
+#include "image.h"
 #include "packages.h"
 
-#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/auxv.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* In edit_lang itself, the offset is 0. --build looks for the mark in the copy, and writes both numbers behind it. The
- * mark may be in the program only once, so nothing else may write it out. volatile: the numbers aren't what the C compiler sees. */
-typedef struct { char mark[32]; uint64_t offset, length; } Built;
-static const volatile Built g_built = { "\x7f" "edit_lang: a program in here?\n", 0, 0 };
+/* ---------- Running a built program ---------- */
 
-static const char FILES_START[16] = "edit files 1\n";
+/* Is this a program made with --build, and not edit_lang itself? main asks this first. */
+bool built_is_program(void) { return executable_has_program(); }
+
+/* Its files are where they'd be if they lay next to the program. So __file__ leads to what does lie there. */
+const char *built_open(Runtime *rt, char *error, size_t error_size) {
+    const uint8_t *tables, *code;
+    size_t tables_length, code_length;
+    executable_get_image(&tables, &tables_length, &code, &code_length);
+    return image_open(rt, tables, tables_length, code, code_length, executable_folder(), error, error_size) ? image_first_file() : NULL;
+}
+
+/* ---------- The files of the program ---------- */
 
 typedef struct {
     const char *name;    /* from the folder of the first file: "lib/tools.edit"; or from the root folder: "/home/..." */
-    const char *place;   /* build: where it is on this computer. In a built program: where it would be */
-    const char *text;
-    size_t      length;
+    const char *place;   /* where it is on this computer */
 } BuiltFile;
 
 static BuiltFile *g_files;
@@ -44,97 +52,8 @@ static void add_file(BuiltFile file) {
     g_files[g_file_count++] = file;
 }
 
-/* ---------- The file this program was started from ---------- */
-
-/* In Termux, /proc/self/exe can be Android's own program that starts programs, so there's more than one place to look. */
-static const char *own_path(int which) {
-    Dl_info about;
-    if (which == 0) return "/proc/self/exe";
-    if (which == 1) return (const char *)getauxval(AT_EXECFN);
-    return dladdr((const void *)&g_built, &about) ? about.dli_fname : NULL;
-}
-
-/* The path of this program itself. */
-static const char *own_real_path(int which) {   /* without links, to know its folder */
-    static char kept[PATH_MAX];
-    const char *path = own_path(which);
-    if (!path || !realpath(path, kept)) snprintf(kept, sizeof(kept), "%s", path ? path : "");
-    return kept;
-}
-#define OWN_PATHS 3
-
-/* Reads a part of a file. Linux may give less than was asked for, so it goes on until everything is there. */
-static bool read_part(int file, void *to, size_t length, uint64_t offset) {
-    for (size_t done = 0; done < length;) {
-        ssize_t count = pread(file, (char *)to + done, length - done, (off_t)(offset + done));
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) return false;
-        done += (size_t)count;
-    }
-    return true;
-}
-
-/* ---------- Running a built program ---------- */
-
-/* Is this a program made with --build, and not edit_lang itself? main asks this first. */
-bool built_is_program(void) { return g_built.offset != 0; }
-
-/* Reads the list of files behind the program, and checks every length in it. */
-static bool take_files(const char *bytes, size_t length) {
-    size_t at = sizeof(FILES_START);
-    if (length < at || memcmp(bytes, FILES_START, at) != 0) return false;
-    while (at < length) {
-        uint64_t sizes[2];
-        if (length - at < sizeof(sizes)) return false;
-        memcpy(sizes, bytes + at, sizeof(sizes));
-        at += sizeof(sizes);
-        if (sizes[0] >= length - at || sizes[1] >= length - at - sizes[0] - 1) return false;
-        BuiltFile file = { .name = bytes + at, .text = bytes + at + sizes[0] + 1, .length = sizes[1] };
-        if (file.name[sizes[0]] || file.text[sizes[1]]) return false;
-        add_file(file);
-        at += sizes[0] + sizes[1] + 2;
-    }
-    return g_file_count > 0;
-}
-
-/* Takes the files out, and gives the name of the one to start with. */
-const char *built_open(Runtime *rt, char *error, size_t error_size) {
-    size_t length = g_built.length;
-    char *bytes = malloc(length ? length : 1);   /* stays: the texts are in it */
-    for (int which = 0; bytes && which < OWN_PATHS; which++) {
-        const char *path = own_path(which);
-        int file = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
-        if (file < 0) continue;
-        bool there = read_part(file, bytes, length, g_built.offset) && take_files(bytes, length);
-        close(file);
-        if (!there) { g_file_count = 0; continue; }
-        /* Its files are where they'd be if they lay next to the program. So __file__ leads to what does lie there. */
-        const char *real = own_real_path(which), *slash = strrchr(real, '/');
-        for (size_t i = 0; i < g_file_count; i++) {
-            char place[2 * PATH_MAX];
-            snprintf(place, sizeof(place), "%.*s/%s", slash ? (int)(slash - real) : 0, real, g_files[i].name);
-            g_files[i].place = rt_full_path(rt, g_files[i].name[0] == '/' ? g_files[i].name : place);
-        }
-        return g_files[0].place;
-    }
-    free(bytes);
-    snprintf(error, error_size, "the program that was in this file isn't there any more (strip takes it away): build it again");
-    return NULL;
-}
-
-/* The text of a file in the program, or NULL. load_file and import ask here before they look on the disk. */
-const char *built_file(const char *full, const char **shown, size_t *number) {
-    if (!built_is_program()) return NULL;
-    for (size_t i = 0; i < g_file_count; i++) {
-        if (strcmp(g_files[i].place, full) != 0) continue;
-        *shown = g_files[i].name;
-        *number = i + 1;
-        return g_files[i].text;
-    }
-    return NULL;
-}
-
-/* ---------- Which files a program loads ---------- */
+/* Two things that a program can ask about itself while it runs. If it does, they have to go in too. */
+static bool g_uses_source, g_uses_listings;
 
 typedef struct { Runtime *rt; const char *from, *name; } Search;   /* the file that's read now: its place and its name */
 
@@ -218,38 +137,84 @@ static void found_import(const Expr *call, const Search *search) {
     add_file((BuiltFile){ .name = name, .place = copy_string(found.path) });
 }
 
-/* Looks for load_file and import everywhere in a tree. */
-static void search_loads(void *context, const Expr *expr) {
-    if (!expr) return;
-    if (expr->kind == EXPR_CALL && strcmp(expr->as.call.callee, "load_file") == 0) found_load(expr, context);
-    if (expr->kind == EXPR_CALL && strcmp(expr->as.call.callee, "import") == 0) found_import(expr, context);
-    expr_each_child(expr, search_loads, context);
+/* source(:f) and the like: the machine code isn't enough for these. The person who builds the program should know that its source is in it. */
+static void found_question(const Expr *call, const Search *search) {
+    static const char *const SOURCE[] = { "source", "inspect_ast", "inspect_all", "rename", "revert", "snapshot" };
+    const char *callee = call->as.call.callee;
+    if (strcmp(callee, "inspect_asm") == 0 || strcmp(callee, "inspect_all") == 0) g_uses_listings = true;
+    for (size_t i = 0; i < sizeof(SOURCE) / sizeof(SOURCE[0]) && !g_uses_source; i++) {
+        if (strcmp(callee, SOURCE[i]) != 0) continue;
+        g_uses_source = true;
+        fprintf(stderr, "edit: %s: line %d: %s needs the source of functions while the program runs, so that goes in too\n", search->name, call->line, callee);
+    }
 }
 
-/* Reads file number "index", puts the files that it loads on the list, and compiles it without running it. */
-static bool read_and_check(Runtime *rt, size_t index) {
+/* Looks for load_file, import and source everywhere in a tree. */
+static void search_tree(void *context, const Expr *expr) {
+    if (!expr) return;
+    if (expr->kind == EXPR_CALL) {
+        if (strcmp(expr->as.call.callee, "load_file") == 0) found_load(expr, context);
+        else if (strcmp(expr->as.call.callee, "import") == 0) found_import(expr, context);
+        else found_question(expr, context);
+    }
+    expr_each_child(expr, search_tree, context);
+}
+
+/* Reads file number "index", puts the files that it loads on the list, and compiles it without running it. Then the same with those files: in the
+ * order in which they'd be loaded when the program runs, because a file can use what the ones before it made. */
+static bool compile_file(Runtime *rt, size_t index) {
     char error[512];
     char *text = NULL;
     size_t length = 0;
     const char *name = g_files[index].name, *place = g_files[index].place;
-    bool ok = rt_read_text(place, &text, &length, error, sizeof(error));
+    size_t first_new = g_file_count;
     Program program;
-    if (ok && (ok = rt->syntax->parse(text, &program, error, sizeof(error)))) {
+    bool ok = rt_read_text(place, &text, &length, error, sizeof(error)) && rt->syntax->parse(text, &program, error, sizeof(error));
+    free(text);
+    if (ok) {
         Search search = { .rt = rt, .from = place, .name = name };
+        for (size_t i = 0; i < program.top_stmts.count; i++) search_tree(&search, program.top_stmts.items[i]);
         for (size_t i = 0; i < program.def_count; i++) {
             for (size_t k = 0; k < program.defs[i]->clause_count; k++) {
-                search_loads(&search, program.defs[i]->clauses[k].guard);
-                search_loads(&search, program.defs[i]->clauses[k].body);
+                search_tree(&search, program.defs[i]->clauses[k].guard);
+                search_tree(&search, program.defs[i]->clauses[k].body);
             }
         }
-        for (size_t i = 0; i < program.top_stmts.count; i++) search_loads(&search, program.top_stmts.items[i]);
-        ok = rt_check_program(rt, &program, index == 0, place, error, sizeof(error));
+        image_start_file(rt, index, name);
+        const char *shown = index == 0 ? NULL : (const char *)(uintptr_t)rt_intern_string(rt, name);
+        ok = rt_compile_program(rt, &program, shown, image_file_path(rt, name), error, sizeof(error));
         program_free(&program);
     }
-    if (!ok) { fprintf(stderr, "edit: %s: %s\n", place, error); free(text); return false; }
-    g_files[index].text = text;
-    g_files[index].length = length;
+    if (!ok) { fprintf(stderr, "edit: %s: %s\n", place, error); return false; }
+    size_t after = g_file_count;   /* the list grows meanwhile */
+    for (size_t i = first_new; i < after; i++) if (!compile_file(rt, i)) return false;
     return true;
+}
+
+/* ---------- For which processor ---------- */
+
+/* The places where an edit_lang for another processor can be: next to this one, where "make" puts it; and where "make install" does. */
+static bool target_path(int which, const char *machine, char *path, size_t size) {
+    const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    if (which == 0) snprintf(path, size, "%s/targets/edit_lang-%s", executable_folder(), machine);
+    else if (which == 1) snprintf(path, size, "%s/../share/edit_lang/targets/edit_lang-%s", executable_folder(), machine);
+    else if (which == 2 && data && *data) snprintf(path, size, "%s/edit_lang/targets/edit_lang-%s", data, machine);
+    else if (which == 2 && home && *home) snprintf(path, size, "%s/.local/share/edit_lang/targets/edit_lang-%s", home, machine);
+    else return false;
+    return true;
+}
+
+/* The edit_lang that goes into the program. */
+static uint8_t *find_engine(const Backend *backend, size_t *length, char *error, size_t error_size) {
+    if (backend == backend_here()) return executable_read_engine(NULL, backend->machine, length, error, error_size);
+    char path[PATH_MAX + 100];
+    for (int which = 0; target_path(which, backend->machine, path, sizeof(path)); which++) {
+        if (access(path, F_OK) == 0) return executable_read_engine(path, backend->machine, length, error, error_size);
+    }
+    target_path(0, backend->machine, path, sizeof(path));
+    snprintf(error, error_size, "a program for %s needs an edit_lang for %s in it, and there's none here. \"make targets\" in edit's source folder makes %s. "
+             "README.md says what it needs, under \"Programs for another processor\"", backend->machine, backend->machine, path);
+    return NULL;
 }
 
 /* ---------- Writing the program ---------- */
@@ -260,69 +225,36 @@ static bool same_file(const char *a, const char *b) {
     return stat(a, &one) == 0 && stat(b, &other) == 0 && one.st_dev == other.st_dev && one.st_ino == other.st_ino;
 }
 
-/* All the bytes of edit_lang, and in them the place of the mark. */
-static char *read_self(size_t *length, size_t *mark) {
-    char needle[sizeof(g_built.mark)];
-    for (size_t i = 0; i < sizeof(needle); i++) needle[i] = g_built.mark[i];
-    for (int which = 0; which < OWN_PATHS; which++) {
-        const char *path = own_path(which);
-        int file = path ? open(path, O_RDONLY | O_CLOEXEC) : -1;
-        struct stat about;
-        if (file < 0) continue;
-        char *bytes = fstat(file, &about) == 0 && about.st_size > 0 ? malloc((size_t)about.st_size) : NULL;
-        bool ok = bytes && read_part(file, bytes, (size_t)about.st_size, 0);
-        close(file);
-        char *found = ok ? memmem(bytes, (size_t)about.st_size, needle, sizeof(needle)) : NULL;
-        size_t place = found ? (size_t)(found - bytes) : 0, after = place + sizeof(needle);
-        if (found && !memmem(bytes + after, (size_t)about.st_size - after, needle, sizeof(needle))) {
-            *length = (size_t)about.st_size;
-            *mark = place;
-            return bytes;
-        }
-        free(bytes);
-    }
-    return NULL;
-}
-
-/* Writes a copy of edit_lang with the files behind it. It's written under another name first and then renamed, so there's never half a program. */
-static bool write_program(const char *output, char *error, size_t error_size) {
-    size_t length = 0, mark = 0;
-    char *self = read_self(&length, &mark);
-    if (!self) { snprintf(error, error_size, "can't read edit_lang's own file to make a copy of it"); return false; }
-
-    char *files = NULL;
-    size_t files_length = 0;
-    FILE *out = open_memstream(&files, &files_length);
-    if (!out) { free(self); snprintf(error, error_size, "out of memory"); return false; }
-    fwrite(FILES_START, 1, sizeof(FILES_START), out);
-    for (size_t i = 0; i < g_file_count; i++) {
-        uint64_t sizes[2] = { strlen(g_files[i].name), g_files[i].length };
-        fwrite(sizes, sizeof(sizes), 1, out);
-        fwrite(g_files[i].name, 1, sizes[0] + 1, out);
-        fwrite(g_files[i].text, 1, sizes[1] + 1, out);
-    }
-    bool ok = fclose(out) == 0;
-    uint64_t where[2] = { length, files_length };
-    memcpy(self + mark + offsetof(Built, offset), where, sizeof(where));
-
-    /* Written under another name first: a program that's running can't be overwritten, but it can be replaced. */
+/* Writes the file under another name first and then renames it. So there's never half a program, and one that's running can be replaced. */
+static bool write_file(const char *output, const uint8_t *bytes, size_t length, char *error, size_t error_size) {
     char other[PATH_MAX + 32];
     snprintf(other, sizeof(other), "%s.%ld.tmp", output, (long)getpid());
-    int file = ok ? open(other, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0777) : -1;
+    int file = open(other, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0777);
     FILE *to = file >= 0 ? fdopen(file, "wb") : NULL;
-    if (!to) snprintf(error, error_size, "%s: %s", output, strerror(errno));
-    else {
-        ok = fwrite(self, 1, length, to) == length && fwrite(files, 1, files_length, to) == files_length;
-        ok = fclose(to) == 0 && ok && rename(other, output) == 0;
-        if (!ok) { snprintf(error, error_size, "%s: %s", output, strerror(errno)); unlink(other); }
+    if (!to) { snprintf(error, error_size, "%s: %s", output, strerror(errno)); return false; }
+    bool ok = fwrite(bytes, 1, length, to) == length;
+    ok = fclose(to) == 0 && ok && rename(other, output) == 0;
+    if (!ok) { snprintf(error, error_size, "%s: %s", output, strerror(errno)); unlink(other); }
+    return ok;
+}
+
+/* Is there something at "output" that shouldn't be overwritten? Says so. */
+static bool is_in_the_way(const char *output) {
+    struct stat there;
+    if (stat(output, &there) == 0 && !S_ISREG(there.st_mode)) {
+        fprintf(stderr, "edit: --build: %s is %s: choose another name with -o NAME\n", output, S_ISDIR(there.st_mode) ? "a folder" : "not an ordinary file");
+        return true;
     }
-    free(files);
-    free(self);
-    return to && ok;
+    bool own = false;
+    const char *self;
+    for (int which = 0; (self = executable_own_path(which)); which++) own = own || same_file(output, self);
+    for (size_t i = 0; i < g_file_count; i++) own = own || same_file(output, g_files[i].place);
+    if (own) fprintf(stderr, "edit: --build: this would write over %s itself: choose another name with -o NAME\n", output);
+    return own;
 }
 
 /* edit_lang --build FILE. */
-int build_program(Runtime *rt, const char *path, const char *output) {
+int build_program(Runtime *rt, const char *path, const char *output, const char *target) {
     const char *slash = strrchr(path, '/'), *name = slash ? slash + 1 : path;
     char made[PATH_MAX];
     if (!output) {
@@ -334,27 +266,35 @@ int build_program(Runtime *rt, const char *path, const char *output) {
         snprintf(made, sizeof(made), "%.*s", (int)(length - 5), name);
         output = made;
     }
+    const Backend *backend = target ? backend_find(target) : backend_here();
+    if (!backend) { fprintf(stderr, "edit: --build: --target=%s: edit makes programs for x86-64 and for ARM64\n", target); return 2; }
 
+    /* From here on the code is for the target. It's put in memory as always, but nothing calls it. */
+    rt->backend = backend;
+    rt->loaded = true;   /* the __loaded__ of the program */
+    image_start(rt);
     add_file((BuiltFile){ .name = name, .place = path });
-    for (size_t i = 0; i < g_file_count; i++) if (!read_and_check(rt, i)) return 1;   /* the list grows meanwhile */
+    if (!compile_file(rt, 0) || is_in_the_way(output)) return 1;
 
-    struct stat there;
-    if (stat(output, &there) == 0 && !S_ISREG(there.st_mode)) {
-        fprintf(stderr, "edit: --build: %s is %s: choose another name with -o NAME\n", output, S_ISDIR(there.st_mode) ? "a folder" : "not an ordinary file");
-        return 1;
-    }
-    bool own = false;
-    for (int which = 0; which < OWN_PATHS; which++) { const char *self = own_path(which); own = own || (self && same_file(output, self)); }
-    for (size_t i = 0; i < g_file_count; i++) own = own || same_file(output, g_files[i].place);
-    if (own) {
-        fprintf(stderr, "edit: --build: this would write over %s itself: choose another name with -o NAME\n", output);
-        return 1;
-    }
+    char error[2 * PATH_MAX + 600];
+    Image image;
+    size_t engine_length = 0, length = 0;
+    uint8_t *engine = NULL, *program = NULL;
+    bool ok = image_finish(rt, g_uses_source, g_uses_listings, &image, error, sizeof(error));
+    if (ok) engine = find_engine(backend, &engine_length, error, sizeof(error));
+    if (engine) program = executable_make(engine, engine_length, &image, &length, error, sizeof(error));
+    ok = program && write_file(output, program, length, error, sizeof(error));
+    free(program);
+    free(engine);
+    free(image.tables);
+    free(image.code);
+    free(image.symbols);
+    if (!ok) { fprintf(stderr, "edit: --build: %s\n", error); return 1; }
 
-    char error[PATH_MAX + 200];
-    if (!write_program(output, error, sizeof(error))) { fprintf(stderr, "edit: --build: %s\n", error); return 1; }
-    printf("made %s from %s", output, g_files[0].name);
+    bool here = backend == backend_here();
+    printf("made %s%s%s from %s", output, here ? "" : " for ", here ? "" : backend->machine, g_files[0].name);
     for (size_t i = 1; i < g_file_count; i++) printf("%s%s", i + 1 < g_file_count ? ", " : " and ", g_files[i].name);
-    printf(" (run it with %s%s)\n", strchr(output, '/') ? "" : "./", output);
+    if (here) printf(" (run it with %s%s)\n", strchr(output, '/') ? "" : "./", output);
+    else printf(" (it runs on Linux on %s)\n", backend->machine);
     return 0;
 }

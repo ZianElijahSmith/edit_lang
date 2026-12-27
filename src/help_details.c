@@ -581,7 +581,8 @@ const HelpDetail HELP_DETAILS[] = {
       "FILE runs main(). In a file with other code, call it yourself. \"if __loaded__ do: main()\" at the "
       "end runs it in a program, but not when you open the file with edit_lang -i FILE to try its "
       "functions.\n"
-      "In your shell, edit_lang --build FILE.edit makes a program of a file, which runs by itself.",
+      "In your shell, edit_lang --build FILE.edit compiles a file to a program that runs by itself. With "
+      "--target=ARM64 or --target=x86-64 it's for that processor.",
       "def main() do\n"
       "  print_string(\"the program starts here\")\n"
       "end\n"

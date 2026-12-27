@@ -5,3 +5,5 @@ src/*.o
 /sandbox/melbox
 *.so
 /edit_checked
+/targets/
+/local.mk

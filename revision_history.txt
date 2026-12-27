@@ -928,8 +928,8 @@ new
 nothing changed in edit_lang itself, so the numbers of the tests are the same
 
 
-2026-12-27: programs that run by themselves
--------------------------------------------
+2026-12-27: programs that run by themselves  [1466d0e]
+------------------------------------------------------
 
 new
 - edit_lang --build FILE.edit makes a program of a file: an executable that runs without
@@ -946,8 +946,8 @@ tests now
   Not run on the phone yet.
 
 
-2026-12-27: import, looking for traces, and comments in the source
-------------------------------------------------------------------
+2026-12-27: import, looking for traces, and comments in the source  [1466d0e]
+-----------------------------------------------------------------------------
 
 new
 - import NAME runs a package: NAME.edit or NAME/NAME.edit, next to the file, in packages/ next
@@ -977,3 +977,29 @@ looked into
 tests now
 - edit: 357 (20 new), 349 for ARM64 in an emulator, 354 with the sanitizers. melbox: 124. prompt at
   a terminal: 46. Not run on the phone yet.
+
+
+2026-12-27: --build makes machine code, also for ARM64
+------------------------------------------------------
+
+new
+- edit_lang --build FILE.edit puts machine code in the program, as a C compiler does. Before, it
+  put the source in, and compiled that at every start. The program is about 1 MB instead of 2,
+  and starts sooner. objdump and gdb show its functions by name.
+- --target=ARM64 or --target=x86-64 makes the program for that processor. Without it, it's for
+  the computer you're on. For the other processor, "make" also makes an edit_lang in targets/
+  if there's a C compiler for it; "make targets" makes only that. README.md has the steps.
+- The source is only in the program if it uses source, inspect_ast, inspect_all, rename, revert
+  or snapshot. --build says when it puts it in.
+- strip no longer breaks a built program.
+
+for people and AI that work on edit_lang
+- src/backend.c picks the emitter, src/image.c keeps the machine code of a program, and
+  src/executable.c writes the ELF file. A C function that machine code calls, and that isn't a
+  builtin, goes in the list HELPERS in src/image.c (EXTENDING.txt, section 6).
+- local.mk, if there is one, holds make settings for one computer. git leaves it out.
+
+tests now
+- edit: 373 (16 more), 359 for ARM64 in an emulator, 367 with the sanitizers. melbox: 124. prompt at
+  a terminal: 46. Two of the 373 run an ARM64 program, and need RUN_ARM64 (README.md).
+  Not run on the phone or on another ARM64 computer yet.

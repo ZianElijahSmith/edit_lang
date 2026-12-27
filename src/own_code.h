@@ -23,4 +23,7 @@ OwnAnswer own_code_find(const char *name, OwnCode *own, char *error, size_t erro
 /* Its instructions, one on each line, with the names of what they call */
 void own_code_show(const OwnCode *own);
 
+/* One instruction at an address, for a listing that has no text for it: a program made with --build leaves those out if it never asks for them. */
+void own_code_instruction(const uint8_t *code, size_t left, char *text, size_t size);
+
 #endif

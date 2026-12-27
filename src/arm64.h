@@ -5,6 +5,8 @@
 #ifndef EDIT_ARM64_H
 #define EDIT_ARM64_H
 
+#include "edit.h"
+
 #include <stdint.h>
 
 enum {
@@ -121,5 +123,9 @@ static inline uint32_t arm64_brk(uint32_t value) { return 0xd4200000u | ((value 
 
 /* Linux system call numbers on ARM64 (they differ from x86-64's). */
 enum { ARM64_SYSTEM_CALL_TGKILL = 131, ARM64_SYSTEM_CALL_GETPID = 172, ARM64_SYSTEM_CALL_GETTID = 178 };
+
+/* Two C functions that only ARM64 machine code calls. They're not static because image.c has to know them by name. */
+int64_t arm64_set_attribute(int64_t value, int64_t **table_address, Runtime *rt);
+void    arm64_patch_word(Runtime *rt, uint8_t *executable, uint32_t word);
 
 #endif

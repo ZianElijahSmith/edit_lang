@@ -1205,6 +1205,7 @@ FnDef *fndef_clone(const FnDef *fn) {
     copy->path = fn->path;
     copy->is_cell = fn->is_cell;
     copy->is_func = fn->is_func;
+    copy->source_missing = fn->source_missing;
     for (size_t i = 0; i < fn->captures.count; i++) expr_list_push(&copy->captures, expr_clone(fn->captures.items[i]));
     copy->param_count = fn->param_count;
     copy->clause_count = fn->clause_count;

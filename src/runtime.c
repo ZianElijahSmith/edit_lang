@@ -17,7 +17,8 @@
  *
  * edit never frees anything behind the program's back. That's on purpose: a program decides about its own memory. */
 #include "own_code.h"
-#include "build.h"
+#include "backend.h"
+#include "image.h"
 #include "packages.h"
 #include "edit.h"
 #include "web.h"
@@ -872,6 +873,7 @@ static void print_byte_bits(FILE *out, uint8_t byte) {
 bool rt_init(Runtime *rt, char *error, size_t error_size) {
     memset(rt, 0, sizeof(*rt));
     rt->syntax = &SYNTAX_ELIXIR;
+    rt->backend = backend_here();
     rt->debug_length = 16;
     g_runtime = rt;
     rt->code.name = "edit-code";
@@ -1192,6 +1194,47 @@ void rt_push_history(CodeCell *cell, CodeVersion version) {
     cell->history[cell->history_count++] = version;
 }
 
+/* Gives a function new machine code: from this moment on, every call goes there. The code itself is already in memory: a code generator made it
+ * just now, or image.c took it out of a program made with --build. */
+void rt_set_cell_code(Runtime *rt, CodeCell *cell, uint8_t *code, size_t length, InsnInfo *insns, size_t insn_count, CodeVersion *previous_out) {
+    memset(previous_out, 0, sizeof(*previous_out));
+    /* There was a version before: its code stays in memory, and "previous_out" tells the caller about it, for the history. */
+    if (cell->code) {
+        /* the old code's @attribute sites will never be read again: stop patching them */
+        rt_forget_attr_sites(rt, arena_writable(&rt->code, cell->code), cell->code_length);
+        previous_out->version = cell->version;
+        previous_out->code = cell->code;
+        previous_out->code_length = cell->code_length;
+        previous_out->insns = cell->insns;
+        previous_out->insn_count = cell->insn_count;
+    } else {
+        free(cell->insns);
+    }
+
+    cell->insns = insns;
+    cell->insn_count = insn_count;
+    cell->insn_capacity = insn_count;
+    cell->patch_count = 0;
+    cell->raw_patched = false;
+    cell->is_cell = cell->ast->is_cell;
+    cell->code = code;
+    cell->code_length = length;
+    cell->version++;
+
+    codegen_patch_trampoline(rt, cell, code);
+}
+
+/* What happens to the version before: it's kept for revert. "old" is its source. */
+void rt_keep_previous(CodeCell *cell, FnDef *old, CodeVersion previous) {
+    if (previous.code && old) {
+        previous.ast = old;
+        rt_push_history(cell, previous);
+    } else {
+        fndef_free(old);
+        free(previous.insns);
+    }
+}
+
 /* For a module that's opened again, at the prompt or in another file: its functions and @names may exist already. */
 static bool live_name_exists(void *context, const char *full_name, const char *name, int arity, int line) {
     (void)name; (void)line;
@@ -1225,14 +1268,15 @@ bool rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_siz
         fndef_free(fn);
         return false;
     }
-    if (previous.code && old_ast) {
-        previous.ast = old_ast;
-        rt_push_history(cell, previous);
-    } else {
-        fndef_free(old_ast);
-        free(previous.insns);
-    }
+    rt_keep_previous(cell, old_ast, previous);
     return true;
+}
+
+/* A program made with --build only has the source of its functions in it if it uses one of these builtins somewhere. Code that came later, from
+ * a rewrite or a load_file, can still ask for a source that isn't there. */
+static void explain_missing_source(const CodeCell *cell, char *error, size_t error_size) {
+    snprintf(error, error_size, "the source of %s/%d isn't in this program. edit_lang --build puts it in when one of the program's own files uses source, inspect_ast, rename, revert or snapshot",
+             cell->name, cell->arity);
 }
 
 /* Revert recompiles the previous version's source, so @attributes and raw
@@ -1243,6 +1287,7 @@ bool rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_siz
     if (cell->history_count == 0) { snprintf(error, error_size, "%s/%d has no previous version to revert to", cell->name, cell->arity); return false; }
 
     CodeVersion target = cell->history[cell->history_count - 1];
+    if (target.ast->source_missing) { explain_missing_source(cell, error, error_size); return false; }
     FnDef *current_ast = cell->ast;
     cell->ast = target.ast;
     CodeVersion replaced;
@@ -1284,21 +1329,22 @@ void rt_print_history(Runtime *rt, const char *name) {
     fflush(stdout);
 }
 
-/* Compiles one piece of code outside any function (a "thunk"), runs it once, and gives its value. */
-bool rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, size_t error_size) {
-    uint8_t *code = NULL;
-    size_t length = 0;
-    InsnInfo *insns = NULL;
-    size_t insn_count = 0;
-    if (!codegen_compile_thunk(rt, expr, &code, &length, &insns, &insn_count, error, error_size)) return false;
+/* Runs machine code from outside any function, once, and gives its value. */
+static bool run_top_code(Runtime *rt, TopCode code, int64_t *result_out, char *error, size_t error_size) {
     TopCode *outer = rt->top;
-    push_top_code(rt, (TopCode){ .code = code, .length = length, .insns = insns, .insn_count = insn_count,
-                                 .file = rt->source ? rt->source->shown : NULL });
+    push_top_code(rt, code);
     typedef int64_t (*ThunkFunction)(void);
-    ThunkFunction function = (ThunkFunction)(uintptr_t)code;
+    ThunkFunction function = (ThunkFunction)(uintptr_t)code.code;
     bool ok = call_native_guarded(rt, function, result_out, error, error_size);
     pop_top_code(rt, outer);
     return ok;
+}
+
+/* Compiles one piece of code outside any function (a "thunk"), runs it once, and gives its value. */
+bool rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, size_t error_size) {
+    TopCode code = { .file = rt->source ? rt->source->shown : NULL };
+    if (!codegen_compile_thunk(rt, expr, &code.code, &code.length, &code.insns, &code.insn_count, error, error_size)) return false;
+    return run_top_code(rt, code, result_out, error, error_size);
 }
 
 /* Compiles the functions of a program (and takes them out of it). */
@@ -1336,11 +1382,19 @@ static void as_block(Expr *block, const Program *program) {
     block->as.block.stmts = program->top_stmts;
 }
 
-/* Compiles a program and doesn't run it, for --build. is_program: the one that starts, not one it loads. */
-bool rt_check_program(Runtime *rt, Program *program, bool is_program, const char *path, char *error, size_t error_size) {
-    char module_main[EDIT_MAX_NAME];
-    if (is_program && !find_module_main(program, module_main, error, error_size)) return false;
-    SourceFile source = { .path = path, .full = rt_full_path(rt, path), .outer = rt->source };
+/* Compiles a file and doesn't run it, for --build: rt->image collects the machine code. shown: its name in error messages, or NULL for the
+ * program itself. path: what its __file__ will be. */
+bool rt_compile_program(Runtime *rt, Program *program, const char *shown, const char *path, char *error, size_t error_size) {
+    if (!shown) {
+        char module_main[EDIT_MAX_NAME];
+        if (!find_module_main(program, module_main, error, error_size)) return false;
+        image_set_main(rt, module_main);
+    }
+    for (size_t i = 0; i < program->def_count; i++) {
+        program->defs[i]->file = shown;
+        program->defs[i]->path = path;
+    }
+    SourceFile source = { .path = path, .shown = shown, .full = path, .outer = rt->source };
     rt->source = &source;
     bool ok = rt_define_functions(rt, program, error, error_size);
     if (ok && program->top_stmts.count > 0) {
@@ -1356,6 +1410,16 @@ bool rt_check_program(Runtime *rt, Program *program, bool is_program, const char
     return ok;
 }
 
+/* A program without top-level lines starts with main(), or with the main() of a module. Without one of those, nothing happens. */
+static bool run_main(Runtime *rt, const char *module_main, int64_t *result, char *error, size_t error_size) {
+    CodeCell *main_cell = rt_find_cell(rt, "main", 0);
+    if ((!main_cell || !main_cell->code) && *module_main) main_cell = rt_find_cell(rt, module_main, 0);
+    if (!main_cell || !main_cell->code) return true;
+    typedef int64_t (*MainFunction)(void);
+    MainFunction main_function = (MainFunction)(uintptr_t)main_cell->trampoline;
+    return call_native_guarded(rt, main_function, result, error, error_size);
+}
+
 /* Runs a parsed program: first all its functions are compiled, so their order doesn't matter, then its top-level lines run. */
 bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size) {
     char module_main[EDIT_MAX_NAME];
@@ -1366,17 +1430,19 @@ bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *er
         Expr block;
         as_block(&block, program);
         if (!rt_eval_expr(rt, &block, &result, error, error_size)) return false;
-    } else {
-        CodeCell *main_cell = rt_find_cell(rt, "main", 0);
-        if ((!main_cell || !main_cell->code) && *module_main) main_cell = rt_find_cell(rt, module_main, 0);
-        if (main_cell && main_cell->code) {
-            typedef int64_t (*MainFunction)(void);
-            MainFunction main_function = (MainFunction)(uintptr_t)main_cell->trampoline;
-            if (!call_native_guarded(rt, main_function, &result, error, error_size)) return false;
-        }
-    }
+    } else if (!run_main(rt, module_main, &result, error, error_size)) return false;
     if (last_value) *last_value = result;
     return true;
+}
+
+/* The same for a file that --build put in this program: its machine code is there already. */
+static bool run_built_file(Runtime *rt, const SourceFile *source, int64_t *last_value, char *error, size_t error_size) {
+    TopCode code = { .file = source->shown };
+    int64_t result = 0;
+    if (!image_define_functions(rt, source->built, error, error_size) || !image_top_code(rt, source->built, &code, error, error_size)) return false;
+    bool ok = code.code ? run_top_code(rt, code, &result, error, error_size) : run_main(rt, image_module_main(), &result, error, error_size);
+    if (ok && last_value) *last_value = result;
+    return ok;
 }
 
 /* ---------- Source files ---------- */
@@ -1418,8 +1484,10 @@ int64_t rt_special_value(Runtime *rt, const char *name, const char *path, const 
     if (strcmp(name, "__line__") == 0) return line;
     if (strcmp(name, "__function__") == 0) return function ? rt_intern_string(rt, function) : 0;
     if (strcmp(name, "__version__") == 0) return rt_intern_string(rt, EDIT_VERSION);
-    if (strcmp(name, "__machine__") == 0) return rt_intern_string(rt, EDIT_MACHINE_NAME);
     if (strcmp(name, "__loaded__") == 0) return rt->loaded;
+    /* --build: the program can run on another computer than this one, so it looks these up when it starts */
+    if (rt->image && strcmp(name, "__file__") != 0) return image_special_text(rt, name);
+    if (strcmp(name, "__machine__") == 0) return rt_intern_string(rt, EDIT_MACHINE_NAME);
     const Location *location = find_location(name);
     if (location) return rt_intern_string(rt, location_path(location));
     return path ? rt_intern_string(rt, path) : 0;
@@ -1519,24 +1587,24 @@ bool rt_read_text(const char *path, char **text_out, size_t *length_out, char *e
 #define IN_THIS_PROGRAM UINT64_MAX   /* the "device" of a file that --build put in the program */
 
 /* Which file is at this path? Its two numbers, the way Linux tells files apart. For one that --build put in this program there are
- * no such numbers: it gets IN_THIS_PROGRAM and its place in the list, and "inside" gets its text. False: there's no file. */
-static bool which_file(Runtime *rt, const char *path, uint64_t *device, uint64_t *inode, const char **inside, const char **shown) {
-    const char *name;
-    size_t number = 0;
+ * no such numbers: it gets IN_THIS_PROGRAM and its place in the list, and "inside" gets that too. False: there's no file. */
+static bool which_file(Runtime *rt, const char *path, uint64_t *device, uint64_t *inode, size_t *inside, const char **shown) {
     struct stat information;
-    const char *text = built_file(rt_full_path(rt, path), &name, &number);
-    if (inside) *inside = text;
-    if (text && shown) *shown = name;
-    if (!text && stat(path, &information) != 0) return false;
-    *device = text ? IN_THIS_PROGRAM : (uint64_t)information.st_dev;
-    *inode = text ? number : (uint64_t)information.st_ino;
+    size_t number = image_find_file(rt_full_path(rt, path), shown);
+    if (inside) *inside = number;
+    if (!number && stat(path, &information) != 0) return false;
+    *device = number ? IN_THIS_PROGRAM : (uint64_t)information.st_dev;
+    *inode = number ? number : (uint64_t)information.st_ino;
     return true;
 }
 
-/* Reads and parses a file, and fills in "source" (which file it is). The caller puts it on rt->source. */
+/* Reads and parses a file, and fills in "source" (which file it is). The caller puts it on rt->source. If the file is in this program
+ * (source->built), there's nothing to read, and "program" stays empty. */
 static bool read_source_file(Runtime *rt, const char *path, SourceFile *source, Program *program, char *error, size_t error_size) {
-    const char *full = rt_full_path(rt, path), *shown = path, *inside = NULL;
+    const char *full = rt_full_path(rt, path), *shown = path;
+    size_t inside = 0;
     uint64_t device = 0, inode = 0;
+    memset(program, 0, sizeof(*program));
     size_t length = 0;
     bool there = which_file(rt, path, &device, &inode, &inside, &shown);
     for (const SourceFile *running = rt->source; there && running; running = running->outer) {
@@ -1552,8 +1620,10 @@ static bool read_source_file(Runtime *rt, const char *path, SourceFile *source, 
     source->full = full;
     source->device = device;
     source->inode = inode;
+    source->built = inside;
     source->outer = rt->source;
-    bool ok = rt->syntax->parse(inside ? inside : text, program, error, error_size);
+    if (inside) return true;
+    bool ok = rt->syntax->parse(text, program, error, error_size);
     free(text);
     return ok;
 }
@@ -1569,7 +1639,7 @@ bool rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_v
         program.defs[i]->path = source.full;
     }
     rt->source = &source;
-    bool ok = rt_run_program(rt, &program, last_value, error, error_size);
+    bool ok = source.built ? run_built_file(rt, &source, last_value, error, error_size) : rt_run_program(rt, &program, last_value, error, error_size);
     rt->source = source.outer;
     program_free(&program);
     return ok;
@@ -1965,7 +2035,7 @@ static int64_t run_other_file(Runtime *rt, void *return_address, const char *wha
         return 0;
     }
     rt->source = &source;   /* if an error jumps out of here, call_native_guarded puts the old one back */
-    bool ok = true;
+    bool ok = !source.built || image_define_functions(rt, source.built, error, sizeof(error));
     for (size_t i = 0; i < program.def_count && ok; i++) {
         FnDef *fn = program.defs[i];
         program.defs[i] = NULL;
@@ -1974,6 +2044,7 @@ static int64_t run_other_file(Runtime *rt, void *return_address, const char *wha
         ok = rt_define_and_compile(rt, fn, error, sizeof(error));
     }
     TopCode code = { .file = source.shown };
+    if (ok && source.built) ok = image_top_code(rt, source.built, &code, error, sizeof(error));
     if (ok && program.top_stmts.count > 0) {
         Expr block;
         memset(&block, 0, sizeof(block));
@@ -2458,11 +2529,20 @@ static void show_own_title(const char *what, const OwnCode *own) {
     printf("%s--- %s [%s/%zu, one of edit's own, in C, %zu bytes] ---%s\n", color(COLOR_INFO), what, own->builtin->name, own->builtin->arity, own->length, color_end());
 }
 
+/* For the builtins that show a source or work with it: an error if it stayed behind when --build made this program. */
+static bool need_source(Runtime *rt, void *return_address, const char *who, const CodeCell *cell) {
+    if (!cell->ast || !cell->ast->source_missing) return true;
+    char why[320];
+    explain_missing_source(cell, why, sizeof(why));
+    builtin_error(rt, return_address, "%s: %s", who, why);
+    return false;
+}
+
 /* inspect_ast(:f): the source of the function as it is now, after all changes. If someone changed its bytes directly, the source doesn't know
  * that, and a note says so. */
 int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
     CodeCell *cell = need_cell(rt, name, false);
-    if (!cell) return 0;
+    if (!cell || !need_source(rt, __builtin_return_address(0), "inspect_ast", cell)) return 0;
     printf("%s--- source [%s/%d v%llu%s] ---%s\n", color(COLOR_INFO), cell->name, cell->arity,
            (unsigned long long)cell->version, cell->raw_patched ? ", raw-patched" : "", color_end());
     show_source(rt, cell->ast);
@@ -2503,7 +2583,10 @@ int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
             }
         }
         fputc(' ', stdout);
-        show_instruction(stdout, insn->nasm);
+        char text[192];
+        if (*insn->nasm) snprintf(text, sizeof(text), "%s", insn->nasm);
+        else own_code_instruction(cell->code + insn->offset, insn->length, text, sizeof(text));
+        show_instruction(stdout, text);
         printf("%s%s%s\n", color(COLOR_ERROR), patched ? "   ; [patched live]" : "", color_end());
     }
     fflush(stdout);
@@ -2553,6 +2636,7 @@ int64_t rt_builtin_source(Runtime *rt, const char *name) {
     need_not_builtin(rt, name);
     CodeCell *cell = look_up_cell(rt, name);
     if (!cell || !cell->ast) return hand_out_text(copy_string(""));
+    if (!need_source(rt, __builtin_return_address(0), "source", cell)) return 0;
     return hand_out_text(syntax_fndef_to_string(rt->syntax, cell->ast));
 }
 
@@ -2605,7 +2689,7 @@ int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var,
         return 0;
     }
     CodeCell *cell = need_cell(rt, fn_name, false);
-    if (!cell) return 0;
+    if (!cell || !need_source(rt, __builtin_return_address(0), "rename", cell)) return 0;
 
     FnDef *cloned = fndef_clone(cell->ast);
     int changes = fndef_rename_var(cloned, old_var, new_var, NULL);
@@ -2748,7 +2832,8 @@ int64_t rt_builtin_snapshot(Runtime *rt, const char *path) {
         if (!cell->ast) continue;
         fprintf(file, "# %s/%d (version %llu, %zu bytes of " EDIT_MACHINE_NAME ")\n",
                 cell->name, cell->arity, (unsigned long long)cell->version, cell->code_length);
-        rt->syntax->print_fndef(file, cell->ast);
+        if (cell->ast->source_missing) fputs("# (its source isn't in this program)\n", file);
+        else rt->syntax->print_fndef(file, cell->ast);
         fputc('\n', file);
     }
     bool any_raw = false;
@@ -2792,6 +2877,7 @@ int64_t rt_builtin_alter_apply(Runtime *rt, int64_t template_id, const int64_t *
 
     FnDef *next_fn = NULL;
     if (mode == 1 && existing && existing->ast) {
+        if (!need_source(rt, __builtin_return_address(0), "alter", existing)) return 0;
         next_fn = fndef_clone(existing->ast);
         if (next_fn->clause_count == next_fn->clause_capacity) {
             size_t next_capacity = next_fn->clause_capacity ? next_fn->clause_capacity * 2 : 4;

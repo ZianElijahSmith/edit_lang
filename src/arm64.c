@@ -1,6 +1,6 @@
-/* The ARM64 (AArch64) backend: the same six codegen_* functions as codegen.c (x86-64),
+/* The ARM64 (AArch64) backend: the same functions as codegen.c (x86-64),
  * for Linux on ARM64: a Raspberry Pi with a 64-bit OS, or an Android phone (Termux).
- * The Makefile builds one backend or the other, by the machine it's built for.
+ * It's in every edit_lang, also on x86-64, for edit_lang --build --target=ARM64 (see backend.c).
  *
  * Same plan as codegen.c, translated:
  *   x86-64            ARM64
@@ -20,6 +20,8 @@
 #include "edit.h"
 #include "builtins.h"
 #include "arm64.h"
+#include "backend.h"
+#include "image.h"
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -44,6 +46,7 @@ typedef struct {
     LiteralKind kind;
     uint64_t    value;          /* LITERAL_VALUE: the value; LITERAL_CODE_ADDRESS: the code offset */
     AttrEntry  *attr;           /* an @attr site: registered once the code is in place */
+    bool        is_address;     /* only right in this run of edit: --build has to know (load_address) */
     char        note[EDIT_MAX_NAME + 32];
 } Literal;
 
@@ -67,6 +70,7 @@ typedef struct Scope {
 
 typedef struct {
     Runtime   *rt;
+    CodeCell  *cell;         /* the function; NULL for top-level code */
     uint8_t   *buffer;
     size_t     length;
     size_t     capacity;
@@ -301,6 +305,12 @@ static Literal *load_constant(Emitter *e, int reg, uint64_t value, const char *n
     return add_literal(e, e->insns[index].offset, LITERAL_VALUE, value, note);
 }
 
+/* load_constant for an address. Every address has to go through here: with load_constant the code would work today, and crash in a program made
+ * with --build, which puts the code in a file and fills in other addresses when it starts (image.c). */
+static void load_address(Emitter *e, int reg, uint64_t address, const char *note) {
+    load_constant(e, reg, address, note)->is_address = true;
+}
+
 /* xzr is a register that's always 0. */
 static void load_zero(Emitter *e, int reg) {
     emit_word(e, arm64_mov(reg, ARM64_ZERO), "mov x%d, xzr", reg);
@@ -308,7 +318,7 @@ static void load_zero(Emitter *e, int reg) {
 
 /* Calls a C function whose address is known now. */
 static void call_address(Emitter *e, const void *target, const char *label) {
-    load_constant(e, ARM64_X16, (uint64_t)(uintptr_t)target, label);
+    load_address(e, ARM64_X16, (uint64_t)(uintptr_t)target, label);
     emit_word(e, ARM64_BLR_X16, "blr x16  ; %s", label);
 }
 
@@ -379,7 +389,7 @@ static uint8_t *executable_of(Runtime *rt, uint8_t *writable) {
 
 /* @name = value: store the value into every site (the literal slots in machine code,
  * plus the stored value itself), and tell the CPU the code changed. */
-static int64_t arm64_set_attribute(int64_t value, int64_t **table_address, Runtime *rt) {
+int64_t arm64_set_attribute(int64_t value, int64_t **table_address, Runtime *rt) {
     int64_t *table = *table_address;
     int64_t count = table[0];
     for (int64_t site = 1; site <= count; site++) {
@@ -394,7 +404,7 @@ static int64_t arm64_set_attribute(int64_t value, int64_t **table_address, Runti
 }
 
 /* once: replace one instruction (the branch at the start of the block) and tell the CPU. */
-static void arm64_patch_word(Runtime *rt, uint8_t *executable, uint32_t word) {
+void arm64_patch_word(Runtime *rt, uint8_t *executable, uint32_t word) {
     uint8_t *writable = arena_writable(&rt->code, executable);
     if (!writable) return;
     arena_write_begin(rt, &rt->code, executable, 4);
@@ -450,7 +460,7 @@ static void emit_c_call(Emitter *e, bool pass_rt, void *function, const char *la
         store_slot(e, slots[i], ARM64_X0);
     }
     int reg_index = 0;
-    if (pass_rt) load_constant(e, ARG_REGS[reg_index++], (uint64_t)(uintptr_t)e->rt, "runtime");
+    if (pass_rt) load_address(e, ARG_REGS[reg_index++], (uint64_t)(uintptr_t)e->rt, "runtime");
     for (size_t i = 0; i < argc; i++) load_slot(e, ARG_REGS[reg_index++], slots[i]);
     call_address(e, function, label);
 }
@@ -493,7 +503,7 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
                 load_constant(e, ARM64_X9, (uint64_t)(k - 2), "byte index");
                 emit_word(e, arm64_add(ARM64_X2, ARM64_X2, ARM64_X9), "add x2, x2, x9");
             }
-            load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+            load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
             load_slot(e, ARM64_X1, function_slot);
             load_slot(e, ARM64_X3, value_slot);
             call_address(e, (void *)(uintptr_t)rt_builtin_patch_byte, "rt_builtin_patch_byte");
@@ -520,8 +530,8 @@ static bool room_for_jump(Emitter *e, size_t count, size_t most) {
 
 /* rt_list_match and the others: runtime, pattern, slots, and what else they take */
 static void emit_list_call(Emitter *e, const ListPattern *pattern, int base, int value_slot, int must, void *function, const char *label) {
-    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
-    load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)pattern, "[...] as a pattern");
+    load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+    load_address(e, ARM64_X1, (uint64_t)(uintptr_t)pattern, "[...] as a pattern");
     slot_address(e, ARM64_X2, base);
     if (value_slot) load_slot(e, ARM64_X3, value_slot);
     if (must >= 0) load_constant(e, ARM64_X4, (uint64_t)must, must ? "it has to fit" : "it may not fit");
@@ -604,7 +614,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pattern, int value_slot, 
     }
     if (pattern->kind == EXPR_INT || pattern->kind == EXPR_FLOAT || pattern->kind == EXPR_ATOM) {
         if (pattern->kind != EXPR_ATOM) load_constant(e, ARM64_X1, (uint64_t)pattern->as.int_value, NULL);
-        else load_constant(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, pattern->as.string_value), pattern->as.string_value);
+        else load_address(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, pattern->as.string_value), pattern->as.string_value);
         load_slot(e, ARM64_X0, value_slot);
         emit_word(e, arm64_cmp(ARM64_X0, ARM64_X1), "cmp x0, x1");
         if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = emit_b_ne(e);
@@ -612,7 +622,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pattern, int value_slot, 
     }
     if (pattern->kind == EXPR_STRING) {
         load_slot(e, ARM64_X0, value_slot);
-        load_constant(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, pattern->as.string_value), pattern->as.string_value);
+        load_address(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, pattern->as.string_value), pattern->as.string_value);
         call_address(e, (void *)(uintptr_t)rt_text_fits, "rt_text_fits");
         if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = emit_cbz(e, ARM64_X0);
         return;
@@ -685,7 +695,7 @@ static void store_variable(Emitter *e, const char *name) {
     if (e->top_level && find_local(e, name) < 0) {
         /* a top-level variable: store it at its fixed address, where the next input finds it */
         TopVariable *variable = rt_get_or_create_variable(e->rt, name);
-        load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)&variable->value, name);
+        load_address(e, ARM64_X1, (uint64_t)(uintptr_t)&variable->value, name);
         emit_word(e, arm64_store(8, ARM64_X0, ARM64_X1), "str x0, [x1]  ; %s", name);
         return;
     }
@@ -718,7 +728,7 @@ static bool inside_once_or_try(const Emitter *e) {
 static void emit_once_done(Emitter *e, Scope *once) {
     int value_slot = alloc_slot(e);
     store_slot(e, value_slot, ARM64_X0);
-    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+    load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
     size_t address_index = emit_word(e, arm64_ldr_literal(ARM64_X1, 0), "ldr x1, =<the once branch>");
     add_literal(e, e->insns[address_index].offset, LITERAL_CODE_ADDRESS, once->jump_offset, "the once branch");
     load_constant(e, ARM64_X2, 0, "the branch past the block");
@@ -785,7 +795,7 @@ static void emit_func(Emitter *e, const Expr *expr) {
     if (!cell) { e->failed = true; return; }
     const ExprList *captures = &cell->ast->captures;
     if (captures->count == 0) {
-        load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)cell->trampoline, "a func");
+        load_address(e, ARM64_X0, (uint64_t)(uintptr_t)cell->trampoline, "a func");
         return;
     }
     int base = alloc_slots_contiguous(e, (int)captures->count);
@@ -794,8 +804,8 @@ static void emit_func(Emitter *e, const Expr *expr) {
         if (e->failed) return;
         store_slot(e, base - (int)i * 8, ARM64_X0);
     }
-    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
-    load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)cell, "a func");
+    load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+    load_address(e, ARM64_X1, (uint64_t)(uintptr_t)cell, "a func");
     slot_address(e, ARM64_X2, base);
     call_address(e, (void *)(uintptr_t)rt_func_new, "rt_func_new  ; the func, with the variables it uses");
 }
@@ -812,8 +822,8 @@ static int emit_bytes_match(Emitter *e, const Expr *pattern, int value_slot, boo
         if (e->failed) return base;
         store_slot(e, base - (int)i * 8, ARM64_X0);
     }
-    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
-    load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)rt_make_bytes_pattern(e->rt, pattern), "<<...>> as a pattern");
+    load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+    load_address(e, ARM64_X1, (uint64_t)(uintptr_t)rt_make_bytes_pattern(e->rt, pattern), "<<...>> as a pattern");
     slot_address(e, ARM64_X2, base);
     load_slot(e, ARM64_X3, value_slot);
     load_constant(e, ARM64_X4, must, must ? "it has to fit" : "it may not fit");
@@ -854,8 +864,8 @@ static void emit_assert(Emitter *e, const Expr *condition) {
     size_t to_end = emit_jump(e);
     aim_branch(e, to_fail, e->length);
     char *text = expr_to_text(condition);
-    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
-    load_constant(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, text), "what was asserted");
+    load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+    load_address(e, ARM64_X1, (uint64_t)rt_intern_string(e->rt, text), "what was asserted");
     if (kind == ASSERT_PLAIN) { load_zero(e, ARM64_X2); load_zero(e, ARM64_X3); }
     else { load_slot(e, ARM64_X2, left_slot); load_slot(e, ARM64_X3, right_slot); }
     load_constant(e, ARM64_X4, (uint64_t)kind, "what to show");
@@ -918,7 +928,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         /* "text" and :name: the value is the address of the text, which stays in memory as long as edit runs. */
         case EXPR_ATOM:
         case EXPR_STRING:
-            load_constant(e, ARM64_X0, (uint64_t)rt_intern_string(e->rt, expr->as.string_value), expr->as.string_value);
+            load_address(e, ARM64_X0, (uint64_t)rt_intern_string(e->rt, expr->as.string_value), expr->as.string_value);
             break;
 
         /* x: one of the special names, or a variable of this function (on the stack), or a top-level one (at a fixed address). */
@@ -930,9 +940,13 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 else if (strcmp(special, "__builtins__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_builtins_text, "__builtins__", &none);
                 else if (strcmp(special, "__debug__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_debug_text, "__debug__", &none);
                 else if (strcmp(special, "__debug__length__") == 0) {
-                    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)&e->rt->debug_length, special);
+                    load_address(e, ARM64_X0, (uint64_t)(uintptr_t)&e->rt->debug_length, special);
                     emit_word(e, arm64_load(8, ARM64_X0, ARM64_X0), "ldr x0, [x0]  ; __debug__length__");
-                } else load_constant(e, ARM64_X0, (uint64_t)rt_special_value(e->rt, special, e->path, e->function, expr->line), special);
+                } else {   /* __line__ and __loaded__ are numbers, and the others are texts */
+                    int64_t value = rt_special_value(e->rt, special, e->path, e->function, expr->line);
+                    if (rt_is_text(value)) load_address(e, ARM64_X0, (uint64_t)value, special);
+                    else load_constant(e, ARM64_X0, (uint64_t)value, special);
+                }
                 break;
             }
             int offset = find_local(e, expr->as.var.name);
@@ -945,7 +959,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 return;
             }
             /* a top-level variable: load it from its fixed address */
-            load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)&variable->value, expr->as.var.name);
+            load_address(e, ARM64_X0, (uint64_t)(uintptr_t)&variable->value, expr->as.var.name);
             emit_word(e, arm64_load(8, ARM64_X0, ARM64_X0), "ldr x0, [x0]  ; %s", expr->as.var.name);
             break;
         }
@@ -999,7 +1013,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_expr(e, expr->as.collection.items.items[i], false);
                 if (e->failed) return;
                 store_slot(e, value_slot, ARM64_X0);
-                load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
                 load_slot(e, ARM64_X1, builder_slot);
                 load_slot(e, ARM64_X2, value_slot);
                 call_address(e, (void *)(uintptr_t)rt_text_add, "rt_text_add");
@@ -1052,7 +1066,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_expr(e, expr->as.bytes.items.items[i], false);
                 if (e->failed) return;
                 store_slot(e, value_slot, ARM64_X0);
-                load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
                 load_slot(e, ARM64_X1, builder_slot);
                 load_slot(e, ARM64_X2, value_slot);
                 load_constant(e, ARM64_X3, expr->as.bytes.formats[i], expr->as.bytes.formats[i] & BYTES_BINARY ? "::binary" : "its size in bits");
@@ -1082,8 +1096,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.attr_set.name);
             char label[EDIT_MAX_NAME + 10];
             snprintf(label, sizeof(label), "@%s entry", expr->as.attr_set.name);
-            load_constant(e, ARM64_X1, (uint64_t)(uintptr_t)&entry->table, label);
-            load_constant(e, ARM64_X2, (uint64_t)(uintptr_t)e->rt, "runtime");
+            load_address(e, ARM64_X1, (uint64_t)(uintptr_t)&entry->table, label);
+            load_address(e, ARM64_X2, (uint64_t)(uintptr_t)e->rt, "runtime");
             call_address(e, (void *)(uintptr_t)arm64_set_attribute, "arm64_set_attribute  ; patch every site in code!");
             break;
         }
@@ -1125,7 +1139,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                     if (e->failed) return;
                     store_slot(e, slots[1 + part], ARM64_X0);
                 }
-                load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
                 for (size_t part = 0; part <= parts; part++) load_slot(e, ARG_REGS[1 + part], slots[part]);
                 if (map) call_address(e, (void *)(uintptr_t)rt_builtin_map_set, "rt_builtin_map_set");
                 else     call_address(e, (void *)(uintptr_t)rt_builtin_list_add, "rt_builtin_list_add");
@@ -1166,7 +1180,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 int slot = alloc_slot(e);
                 store_slot(e, slot, ARM64_X0);
                 load_slot(e, ARM64_X1, slot);
-                load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
                 call_address(e, (void *)(uintptr_t)rt_set_debug_length, "rt_set_debug_length");
                 break;
             }
@@ -1289,7 +1303,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (target && find_local(e, target->name) >= 0) target->named_like_variable = true;
             if (!target) { emit_error(e, "cannot map memory for %s/%zu", expr->as.call.callee, argc); return; }
             if (tail) {
-                load_constant(e, ARM64_X16, (uint64_t)(uintptr_t)target->trampoline, target->name);
+                load_address(e, ARM64_X16, (uint64_t)(uintptr_t)target->trampoline, target->name);
                 emit_word_tagged(e, ARM64_DROP_FRAME, false, true, "mov sp, x29");
                 emit_word_tagged(e, ARM64_POP_FRAME, false, true, "ldp x29, x30, [sp], #16");
                 emit_word_tagged(e, arm64_br(ARM64_X16), false, true, "br x16  ; tail call %s", target->name);
@@ -1389,7 +1403,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 if (steps) {
                     emit_expr(e, arguments[2], false);
                     store_slot(e, step, ARM64_X0);
-                    load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                    load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
                     load_slot(e, ARM64_X1, at);
                     load_slot(e, ARM64_X2, end);
                     load_slot(e, ARM64_X3, step);
@@ -1416,7 +1430,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_word(e, arm64_cset(ARM64_X1, ARM64_LT), "cset x1, lt");
                 to_done = emit_cbz(e, ARM64_X1);
             } else {
-                load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+                load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
                 load_slot(e, ARM64_X1, end);
                 slot_address(e, ARM64_X2, at);
                 if (value_name) call_address(e, (void *)(uintptr_t)rt_for_pair, "rt_for_pair  ; the next key and value; 0: no more");
@@ -1537,7 +1551,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 }
             }
             int64_t mode = (expr->kind == EXPR_CLAUSE_PREPEND) ? 1 : 0;
-            load_constant(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
+            load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
             load_constant(e, ARM64_X1, (uint64_t)template_id, template_function->name);
             if (bake_count > 0) slot_address(e, ARM64_X2, base_offset);
             else load_zero(e, ARM64_X2);
@@ -1607,6 +1621,24 @@ static bool finalize_to_arena(Runtime *rt, Emitter *e, size_t frame_index, uint8
     }
     arena_write_end(rt, &rt->code, executable, total);
 
+    /* --build: this code has to go into the program that's being made, with a note about each slot that's only right in this run. */
+    if (rt->image) {
+        CodeLink *links = malloc((e->literal_count + 1) * sizeof(CodeLink));
+        if (!links) out_of_memory();
+        size_t count = 0;
+        for (size_t i = 0; i < e->literal_count; i++) {
+            const Literal *literal = &e->literals[i];
+            CodeLink link = { .kind = LINK_ADDRESS, .offset = pool_start + i * 8, .value = literal->value };
+            if (literal->attr) { link.kind = LINK_ATTRIBUTE; link.value = (uint64_t)(uintptr_t)literal->attr; }
+            else if (literal->kind == LITERAL_CODE_ADDRESS) link.kind = LINK_CODE;
+            else if (!literal->is_address) continue;
+            links[count++] = link;
+        }
+        image_add_code(rt, &(MadeCode){ .cell = e->cell, .bytes = e->buffer, .executable = executable, .length = total, .insns = e->insns, .insn_count = e->insn_count,
+                                        .pool_start = pool_start, .links = links, .link_count = count });
+        free(links);
+    }
+
     *code_out = executable;
     *length_out = total;
     if (insns_out && insn_count_out) {
@@ -1639,7 +1671,7 @@ static bool block_ends_with_return(const Expr *expr) {
 }
 
 /* A trampoline: ldr x16, [pc + 8]; br x16; then the 8-byte target address. */
-void codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
+static void arm64_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
     uint8_t code[EDIT_FUNC_STUB_SIZE];
     put_u32(code + 0, arm64_ldr_literal(as_argument ? ARM64_X0 : ARM64_X9, 16));
     put_u32(code + 4, arm64_ldr_literal(ARM64_X16, 20));
@@ -1655,7 +1687,7 @@ void codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t 
 /* The code between edit and a C function with decimals, for library_function(m, "double pow(double x, double y)"). Edit
  * puts every value in the ordinary registers. C wants its decimals in d0, d1, ..., and the rest in the ordinary ones,
  * without gaps. Gives the length. */
-size_t codegen_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target) {
+static size_t arm64_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target) {
     size_t n = 0;
     int words = 0, floats = 0;
 #define PUT(word) do { put_u32(code + n, word); n += 4; } while (0)
@@ -1709,7 +1741,7 @@ static void bind_captures(Emitter *e, const FnDef *fn, const int *slots) {
 
 /* Every call of a function goes through its trampoline, which only jumps to the newest code. Changing where it jumps changes the function for
  * every caller at once. Here it's two instructions and the address behind them. */
-void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
+static void arm64_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
     if (cell->traced && target != cell->undefined_stub) target = cell->trace_stub;
     uint8_t stub[EDIT_TRAMPOLINE_SIZE];
     put_u32(stub, arm64_ldr_literal(ARM64_X16, 8));
@@ -1724,7 +1756,7 @@ void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
  * runtime, the function, and the caller's return address (still in x30, because the
  * trampoline jumped with br) to a C handler that reports "undefined function f/2,
  * called from ..." and stops the program. */
-bool codegen_install_undefined_stub(Runtime *rt, CodeCell *cell) {
+static bool arm64_install_undefined_stub(Runtime *rt, CodeCell *cell) {
     uint8_t stub[48];
     put_u32(stub + 0,  arm64_ldr_literal(ARM64_X0, 24));    /* ldr x0, runtime */
     put_u32(stub + 4,  arm64_ldr_literal(ARM64_X1, 28));    /* ldr x1, cell */
@@ -1742,12 +1774,12 @@ bool codegen_install_undefined_stub(Runtime *rt, CodeCell *cell) {
     memcpy(writable, stub, sizeof(stub));
     arena_write_end(rt, &rt->code, executable, sizeof(stub));
     cell->undefined_stub = executable;
-    codegen_patch_trampoline(rt, cell, executable);
+    arm64_patch_trampoline(rt, cell, executable);
     return true;
 }
 
 /* rt_traced_call(the 6 values, the function): the values are where they were, and the 7th goes into x6. */
-bool codegen_install_trace_stub(Runtime *rt, CodeCell *cell) {
+static bool arm64_install_trace_stub(Runtime *rt, CodeCell *cell) {
     uint8_t stub[48];
     put_u32(stub + 0,  ARM64_PUSH_FRAME);
     put_u32(stub + 4,  ARM64_SET_FRAME);
@@ -1788,11 +1820,12 @@ static void free_emitter(Emitter *e) {
 
 /* Compiles cell->ast into new machine code and points the trampoline at it.
  * The replaced code is handed back in *previous_out (the caller keeps or frees it). */
-bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size) {
+static bool arm64_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size) {
     memset(previous_out, 0, sizeof(*previous_out));
     Emitter e;
     memset(&e, 0, sizeof(e));
     e.rt = rt;
+    e.cell = cell;
     e.error = error;
     e.error_size = error_size;
 
@@ -1842,8 +1875,8 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
             char who[EDIT_MAX_NAME + 80];
             fndef_describe(function, who, sizeof(who));
             int64_t name_address = rt_intern_string(rt, who);
-            load_constant(&e, ARM64_X0, (uint64_t)(uintptr_t)rt, "runtime");
-            load_constant(&e, ARM64_X1, (uint64_t)name_address, who);
+            load_address(&e, ARM64_X0, (uint64_t)(uintptr_t)rt, "runtime");
+            load_address(&e, ARM64_X1, (uint64_t)name_address, who);
             load_constant(&e, ARM64_X2, (uint64_t)(function->clause_count ? function->clauses[0].body->line : 0), "line");
             call_address(&e, (void *)(uintptr_t)rt_builtin_no_match_error, "rt_builtin_no_match_error");
             emit_epilogue(&e);
@@ -1859,34 +1892,12 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
     free_emitter(&e);
     if (!ok) return false;
 
-    /* There was a version before: its code stays in memory, and "previous_out" tells the caller about it, for the history. */
-    if (cell->code) {
-        /* the old code's @attribute sites will never be read again: stop patching them */
-        rt_forget_attr_sites(rt, arena_writable(&rt->code, cell->code), cell->code_length);
-        previous_out->version = cell->version;
-        previous_out->code = cell->code;
-        previous_out->code_length = cell->code_length;
-        previous_out->insns = cell->insns;
-        previous_out->insn_count = cell->insn_count;
-    } else {
-        free(cell->insns);
-    }
-
-    cell->insns = insns;
-    cell->insn_count = insn_count;
-    cell->insn_capacity = insn_count;
-    cell->patch_count = 0;
-    cell->raw_patched = false;
-    cell->is_cell = function->is_cell;
-    cell->code = code;
-    cell->code_length = code_length;
-    cell->version++;
-
-    codegen_patch_trampoline(rt, cell, code);
+    rt_set_cell_code(rt, cell, code, code_length, insns, insn_count, previous_out);
     return true;
 }
 
-bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
+/* The same for the code outside any function. It has no trampoline: it runs once, right after this. */
+static bool arm64_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
                            InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
     Emitter e;
     memset(&e, 0, sizeof(e));
@@ -1910,91 +1921,13 @@ bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *
     return ok;
 }
 
-/* Raw byte patches (patch_hex, patch_bit): the same as in codegen.c, nothing in it is x86.
- * arena_write_end tells the CPU the code changed. */
-bool codegen_patch_bytes(
-    Runtime *rt,
-    CodeCell *cell,
-    size_t offset,
-    const uint8_t *bytes,
-    size_t count,
-    const char *note,
-    char *error,
-    size_t error_size
-) {
-    if (!cell || !cell->code) {
-        snprintf(error, error_size, "function has no machine code");
-        return false;
-    }
-    if (offset + count > cell->code_length) {
-        snprintf(error, error_size, "patch at byte %zu (+%zu) is outside %s/%d (%zu bytes)",
-                 offset, count, cell->name, cell->arity, cell->code_length);
-        return false;
-    }
-
-    /* Warnings, never refusals: edit lets you break things on purpose. */
-    for (size_t i = 0; i < cell->insn_count; i++) {
-        const InsnInfo *insn = &cell->insns[i];
-        if (offset < insn->offset + insn->length && offset + count > insn->offset) {
-            if (insn->is_prologue) {
-                fprintf(stderr, "edit: warning: raw patch at +0x%zx changes the setup code of %s/%d (%s)\n",
-                        offset, cell->name, cell->arity, insn->nasm);
-            } else if (insn->is_epilogue) {
-                fprintf(stderr, "edit: warning: raw patch at +0x%zx changes the exit code of %s/%d (%s)\n",
-                        offset, cell->name, cell->arity, insn->nasm);
-            }
-        }
-    }
-
-    /* Before the first raw patch, keep the clean version so revert(:f) can go back. */
-    if (!cell->raw_patched) {
-        uint8_t *backup = NULL, *backup_writable = NULL;
-        if (arena_take(rt, &rt->code, cell->code_length, &backup, &backup_writable)) {
-            arena_write_begin(rt, &rt->code, backup, cell->code_length);
-            memcpy(backup_writable, cell->code, cell->code_length);
-            arena_write_end(rt, &rt->code, backup, cell->code_length);
-            InsnInfo *insns_copy = NULL;
-            if (cell->insn_count > 0) {
-                insns_copy = malloc(cell->insn_count * sizeof(InsnInfo));
-                if (!insns_copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-                memcpy(insns_copy, cell->insns, cell->insn_count * sizeof(InsnInfo));
-            }
-            rt_push_history(cell, (CodeVersion){
-                .version = cell->version,
-                .ast = fndef_clone(cell->ast),
-                .code = backup,
-                .code_length = cell->code_length,
-                .insns = insns_copy,
-                .insn_count = cell->insn_count
-            });
-        }
-    }
-
-    uint8_t *writable = arena_writable(&rt->code, cell->code);
-    if (!writable) {
-        snprintf(error, error_size, "cannot find the writable mapping of %s/%d", cell->name, cell->arity);
-        return false;
-    }
-    arena_write_begin(rt, &rt->code, cell->code + offset, count);
-    for (size_t i = 0; i < count; i++) {
-        uint8_t old_byte = writable[offset + i];
-        writable[offset + i] = bytes[i];
-
-        if (cell->patch_count == cell->patch_capacity) {
-            size_t next = cell->patch_capacity ? cell->patch_capacity * 2 : 8;
-            cell->patches = realloc(cell->patches, next * sizeof(RawPatch));
-            if (!cell->patches) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-            cell->patch_capacity = next;
-        }
-        RawPatch *raw_patch = &cell->patches[cell->patch_count++];
-        raw_patch->offset = offset + i;
-        raw_patch->old_byte = old_byte;
-        raw_patch->new_byte = bytes[i];
-        snprintf(raw_patch->note, sizeof(raw_patch->note), "%s", note ? note : "raw");
-    }
-    arena_write_end(rt, &rt->code, cell->code + offset, count);
-
-    cell->raw_patched = true;
-    cell->version++;
-    return true;
-}
+const Backend BACKEND_ARM64 = {
+    .machine = "ARM64",
+    .compile_cell = arm64_compile_cell,
+    .compile_thunk = arm64_compile_thunk,
+    .write_stub = arm64_write_stub,
+    .make_c_stub = arm64_make_c_stub,
+    .patch_trampoline = arm64_patch_trampoline,
+    .install_undefined_stub = arm64_install_undefined_stub,
+    .install_trace_stub = arm64_install_trace_stub,
+};

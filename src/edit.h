@@ -13,12 +13,15 @@
  *   main.c                    the command line
  *   syntax_elixir.c           reads the language, and prints it again
  *   ast.c                     the tree: copying, freeing, looking for names in it
- *   codegen.c, arm64.c        machine code for x86-64 or for ARM64; the Makefile takes the one for this computer
+ *   codegen.c, arm64.c        machine code for x86-64, and for ARM64
+ *   backend.c                 which of those two is used: the one for this computer, or for --target the other one
  *   runtime.c                 the engine: memory, errors, functions and their versions, and the builtins that need those
  *   builtins.c                the table of all builtins: name, how many values, which C function
  *   library.c, decimals.c     builtins for lists, maps, texts, time, numbers
  *   functions.c               func values, and functions of C libraries
- *   packages.c, build.c       import; and --build, which makes a program that runs by itself
+ *   packages.c                import: where a package is
+ *   build.c, image.c,         --build, which makes a program that runs by itself: finds its files; keeps their machine code, and
+ *     executable.c              puts it in memory again when the program starts; writes the file that Linux can run
  *   json.c, web.c             JSON; https
  *   forensics.c, hashes.c,    looking for traces: hashes, kinds of files, deleted files, memory of programs
  *     file_types.c
@@ -46,7 +49,10 @@
  *
  *   A new builtin      EXTENDING.txt, section 6, step by step
  *   A new word, or a   syntax_elixir.c (tokenizer, parser and printer), ExprKind below, the switches in ast.c, codegen.c AND
- *     new kind of node   arm64.c, colors.c, help.c and help_details.c, LANGUAGE.txt. The tests name most of what's missing
+ *     new kind of node   arm64.c, pass_expr in image.c, colors.c, help.c and help_details.c, LANGUAGE.txt. The tests name most
+ *                        of what's missing
+ *   A C function that  HELPERS in image.c, or --build stops with an error that names it. Its address goes into the code with
+ *     machine code calls x64_mov_reg_address (codegen.c) and load_address (arm64.c), never as a plain number
  *   Always             a test in tests/run_tests.sh, "make test", and "make test-memory" if C code changed
  *
  * The code keeps to a few habits: words of up to 6 letters are written out (length, not len), messages say what to do instead,
@@ -336,6 +342,7 @@ typedef struct {
     size_t     clause_capacity;
     bool       is_func;       /* a func without a name; "name" is the word it was written with */
     ExprList   captures;      /* EXPR_VAR: the variables outside it that it uses */
+    bool       source_missing; /* from a program made with --build: guard and body are NULL, only the name and the parameters are there */
 } FnDef;
 
 /* What parsing a file gives: its functions, and the lines outside of them, which run from top to bottom */
@@ -558,11 +565,14 @@ typedef struct SourceFile {
     const char        *shown;  /* its name in error messages; NULL for the program itself */
     const char        *full;   /* from the root folder: the __file__ of its code */
     uint64_t           device, inode;
+    size_t             built;  /* in a program made with --build: which of the files in it this is (1: the first). 0: it's on the disk */
     struct SourceFile *outer;
 } SourceFile;
 
 typedef struct {
     const SyntaxFrontend *syntax;
+    const struct Backend *backend;    /* which code generator (backend.c) */
+    struct ImageWriter   *image;      /* --build: everything that's compiled also goes in here (image.c). Otherwise NULL */
 
     Arena     code;
     Arena     trampolines;
@@ -654,20 +664,23 @@ int64_t   rt_debug_text(Runtime *rt);                                          /
 void      rt_set_debug(Runtime *rt, const char *text);   /* remember an error for __debug__ */
 int64_t   rt_register_template(Runtime *rt, FnDef *tmpl);
 void      rt_push_history(CodeCell *cell, CodeVersion version);
+/* New machine code for a function that's already in memory. *previous_out gets the old one, for the caller to keep or to free. */
+void      rt_set_cell_code(Runtime *rt, CodeCell *cell, uint8_t *code, size_t length, InsnInfo *insns, size_t insn_count, CodeVersion *previous_out);
+void      rt_keep_previous(CodeCell *cell, FnDef *old, CodeVersion previous);   /* puts that in the history, or frees it if there was none */
 void      rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size_t size);
 
 bool      rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_size);
 bool      rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, size_t error_size);
 bool      rt_define_functions(Runtime *rt, Program *program, char *error, size_t error_size);
 bool      rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size);
-bool      rt_check_program(Runtime *rt, Program *program, bool is_program, const char *path, char *error, size_t error_size);
+bool      rt_compile_program(Runtime *rt, Program *program, const char *shown, const char *path, char *error, size_t error_size);   /* for --build: doesn't run it */
 bool      rt_read_text(const char *path, char **text_out, size_t *length_out, char *error, size_t error_size);
 const char *rt_full_path(Runtime *rt, const char *path);   /* from the root folder on, interned */
 bool      rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_value, char *error, size_t error_size);
 bool      rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_size);
 void      rt_print_history(Runtime *rt, const char *name);
 
-/* Code generation (codegen.c) */
+/* Code generation: backend.c passes these on to codegen.c or arm64.c */
 bool      codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size);
 bool      codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
                                 InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size);
@@ -725,6 +738,8 @@ void       rt_error(Runtime *rt, void *return_address, const char *format, ...) 
 
 typedef struct FuncValue FuncValue;
 CodeCell  *rt_compile_func(Runtime *rt, FnDef *fn, char *error, size_t error_size);   /* takes fn, also when it fails */
+CodeCell  *rt_new_func_cell(Runtime *rt, FnDef *fn, char *error, size_t error_size);   /* the two halves of rt_compile_func, for a func whose */
+void       rt_func_cell_ready(Runtime *rt, CodeCell *cell);                            /*   machine code is there already */
 int64_t    rt_func_new(Runtime *rt, CodeCell *cell, const int64_t *values);
 FuncValue *rt_func_value(int64_t word);                      /* NULL if it isn't a func */
 bool       rt_func_release(Runtime *rt, FuncValue *value);   /* for free; false if there's nothing to give back */

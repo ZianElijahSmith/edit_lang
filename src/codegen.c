@@ -1,5 +1,5 @@
-/* From a tree to machine code, for x86-64 processors. arm64.c does the same for ARM64, function by function. The Makefile takes
- * one of the two. Whatever changes here usually has to change there too.
+/* From a tree to machine code, for x86-64 processors. arm64.c does the same for ARM64, function by function. Whatever changes here usually
+ * has to change there too. Both are in every edit_lang: backend.c picks the one for this computer, or for --build --target the other one.
  *
  * It's a simple compiler. It goes through the tree once and writes instructions as it goes, with one rule that makes everything
  * else easy: after the code for any expression, its value is in the register rax. So "a + b" is: code for a, put rax away, code
@@ -15,6 +15,8 @@
  *   - Nothing here runs the code. That's call_native_guarded in runtime.c. */
 #include "edit.h"
 #include "builtins.h"
+#include "backend.h"
+#include "image.h"
 
 #include <setjmp.h>
 #include <stdarg.h>
@@ -57,16 +59,6 @@ typedef struct {
     int  rbp_offset;
 } LocalVar;
 
-typedef struct {
-    size_t     imm64_offset;
-    AttrEntry *entry;
-} AttrFixup;
-
-typedef struct {
-    size_t imm64_offset;
-    size_t target_disp_offset;
-} OnceFixup;
-
 /* [first | rest]: where its values are, and the list it's made from */
 typedef struct { const ListPattern *pattern; int base, value_slot; } PendingRest;
 #define MAX_FAILS 64   /* the places where the patterns of one clause can say no */
@@ -87,6 +79,7 @@ typedef struct Scope {
 
 typedef struct {
     Runtime   *rt;
+    CodeCell  *cell;         /* the function; NULL for top-level code */
     uint8_t   *buffer;
     size_t     length;
     size_t     capacity;
@@ -111,13 +104,9 @@ typedef struct {
     PendingRest rests[EDIT_MAX_PARAMS];   /* rest lists of the clause being compiled, that still have to be made */
     int         rest_count;
 
-    AttrFixup *attr_fixups;
-    size_t     attr_fixup_count;
-    size_t     attr_fixup_capacity;
-
-    OnceFixup *once_fixups;
-    size_t     once_fixup_count;
-    size_t     once_fixup_capacity;
+    CodeLink  *links;        /* the values in the code that are only right in this run (see note_link) */
+    size_t     link_count;
+    size_t     link_capacity;
 
     char      *error;
     size_t     error_size;
@@ -303,9 +292,27 @@ static size_t x64_mov_reg_imm64(Emitter *e, int reg, uint64_t value, const char 
     return emit_insn(e, b, 10, "mov %s, 0x%llx", reg_name(reg), (unsigned long long)value);
 }
 
+/* Remembers that the instruction "insn_index" has an 8-byte value in it that's only right in this run of edit: an address, or an @name.
+ * --build writes the code into a file, and image.c has to put another value there each time that program starts. */
+static void note_link(Emitter *e, size_t insn_index, LinkKind kind, uint64_t value) {
+    if (e->link_count == e->link_capacity) {
+        size_t next = e->link_capacity ? e->link_capacity * 2 : 32;
+        e->links = realloc(e->links, next * sizeof(CodeLink));
+        if (!e->links) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+        e->link_capacity = next;
+    }
+    e->links[e->link_count++] = (CodeLink){ .kind = kind, .offset = e->insns[insn_index].offset + 2, .value = value };   /* the value comes after 2 bytes */
+}
+
+/* x64_mov_reg_imm64 for an address. Every address has to go through here: with x64_mov_reg_imm64 the code would work today, and crash in a
+ * program made with --build. */
+static void x64_mov_reg_address(Emitter *e, int reg, uint64_t address, const char *comment) {
+    note_link(e, x64_mov_reg_imm64(e, reg, address, comment), LINK_ADDRESS, address);
+}
+
 /* Calls a C function. Its address goes into r10 first: a direct call only reaches 2 GB far, and edit's own code can be further away. */
 static void x64_call_abs(Emitter *e, void *target, const char *label) {
-    x64_mov_reg_imm64(e, REG_R10, (uint64_t)(uintptr_t)target, label);
+    x64_mov_reg_address(e, REG_R10, (uint64_t)(uintptr_t)target, label);
     uint8_t b[3] = { 0x41, 0xff, 0xd2 };
     emit_insn(e, b, 3, "call r10  ; %s", label);
 }
@@ -401,7 +408,7 @@ static void emit_c_call(Emitter *e, bool pass_rt, void *fn, const char *label, c
     }
     int reg_index = 0;
     if (pass_rt) {
-        x64_mov_reg_imm64(e, ARG_REGS[reg_index++], (uint64_t)(uintptr_t)e->rt, "runtime");
+        x64_mov_reg_address(e, ARG_REGS[reg_index++], (uint64_t)(uintptr_t)e->rt, "runtime");
     }
     for (size_t i = 0; i < argc; i++) {
         x64_mov_reg_from_rbp(e, ARG_REGS[reg_index++], slots[i]);
@@ -461,7 +468,7 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
             int s_current = alloc_slot(e);
             x64_mov_rbp_from_reg(e, s_current, REG_RAX);
 
-            x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+            x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
             x64_mov_reg_from_rbp(e, REG_RSI, s_fn);
             x64_mov_reg_from_rbp(e, REG_RDX, s_current);
             x64_mov_reg_from_rbp(e, REG_RCX, s_value);
@@ -490,8 +497,8 @@ static bool room_for_jump(Emitter *e, size_t count, size_t most) {
 
 /* rt_list_match and the others: runtime, pattern, slots, and what else they take */
 static void emit_list_call(Emitter *e, const ListPattern *pattern, int base, int value_slot, int must, void *function, const char *label) {
-    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
-    x64_mov_reg_imm64(e, REG_RSI, (uint64_t)(uintptr_t)pattern, "[...] as a pattern");
+    x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+    x64_mov_reg_address(e, REG_RSI, (uint64_t)(uintptr_t)pattern, "[...] as a pattern");
     x64_lea_rdx_rbp(e, base);
     if (value_slot) x64_mov_reg_from_rbp(e, REG_RCX, value_slot);
     if (must >= 0) x64_mov_reg_imm64(e, REG_R8, (uint64_t)must, must ? "it has to fit" : "it may not fit");
@@ -595,7 +602,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
     /* An atom is there only once in memory, so comparing addresses is enough. */
     if (pat->kind == EXPR_ATOM) {
         int64_t ptr = rt_intern_string(e->rt, pat->as.string_value);
-        x64_mov_reg_imm64(e, REG_RCX, (uint64_t)ptr, pat->as.string_value);
+        x64_mov_reg_address(e, REG_RCX, (uint64_t)ptr, pat->as.string_value);
         x64_mov_reg_from_rbp(e, REG_RAX, value_slot);
         uint8_t cmp[3] = { 0x48, 0x39, 0xc8 };
         emit_insn(e, cmp, 3, "cmp rax, rcx");
@@ -606,7 +613,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
     if (pat->kind == EXPR_STRING) {
         int64_t ptr = rt_intern_string(e->rt, pat->as.string_value);
         x64_mov_reg_from_rbp(e, REG_RDI, value_slot);
-        x64_mov_reg_imm64(e, REG_RSI, (uint64_t)ptr, pat->as.string_value);
+        x64_mov_reg_address(e, REG_RSI, (uint64_t)ptr, pat->as.string_value);
         x64_call_abs(e, (void *)(uintptr_t)rt_text_fits, "rt_text_fits");
         uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
         emit_insn(e, test_aa, 3, "test rax, rax");
@@ -655,7 +662,7 @@ static void store_variable(Emitter *e, const char *name) {
     if (e->top_level && find_local(e, name) < 0) {
         /* a top-level variable: store it at its fixed address, where the next input finds it */
         TopVariable *variable = rt_get_or_create_variable(e->rt, name);
-        x64_mov_reg_imm64(e, REG_RCX, (uint64_t)(uintptr_t)&variable->value, name);
+        x64_mov_reg_address(e, REG_RCX, (uint64_t)(uintptr_t)&variable->value, name);
         uint8_t store[3] = { 0x48, 0x89, 0x01 };
         emit_insn(e, store, 3, "mov [rcx], rax  ; %s", name);
         return;
@@ -688,15 +695,7 @@ static bool inside_once_or_try(const Emitter *e) {
 /* Rewrites the jump in front of a once block, so the block never runs again. Keeps the value in rax. */
 static void emit_once_done(Emitter *e, Scope *once) {
     size_t mov_index = x64_mov_reg_imm64(e, REG_R11, 0, "once rw patch site");
-    if (e->once_fixup_count == e->once_fixup_capacity) {
-        size_t next = e->once_fixup_capacity ? e->once_fixup_capacity * 2 : 4;
-        e->once_fixups = realloc(e->once_fixups, next * sizeof(OnceFixup));
-        e->once_fixup_capacity = next;
-    }
-    e->once_fixups[e->once_fixup_count++] = (OnceFixup){
-        .imm64_offset = e->insns[mov_index].offset + 2,
-        .target_disp_offset = once->jump_offset
-    };
+    note_link(e, mov_index, LINK_WRITABLE, once->jump_offset);   /* the address isn't known yet: finalize_to_arena writes it */
 
     uint8_t patch_imm[7] = { 0x41, 0xc7, 0x03, 0, 0, 0, 0 };
     add_site(once, emit_insn(e, patch_imm, 7, "mov dword [r11], <skip>"));
@@ -762,7 +761,7 @@ static void emit_func(Emitter *e, const Expr *expr) {
     if (!cell) { e->failed = true; return; }
     const ExprList *captures = &cell->ast->captures;
     if (captures->count == 0) {
-        x64_mov_reg_imm64(e, REG_RAX, (uint64_t)(uintptr_t)cell->trampoline, "a func");
+        x64_mov_reg_address(e, REG_RAX, (uint64_t)(uintptr_t)cell->trampoline, "a func");
         return;
     }
     int base = alloc_slots_contiguous(e, (int)captures->count);
@@ -771,8 +770,8 @@ static void emit_func(Emitter *e, const Expr *expr) {
         if (e->failed) return;
         x64_mov_rbp_from_reg(e, base - (int)i * 8, REG_RAX);
     }
-    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
-    x64_mov_reg_imm64(e, REG_RSI, (uint64_t)(uintptr_t)cell, "a func");
+    x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+    x64_mov_reg_address(e, REG_RSI, (uint64_t)(uintptr_t)cell, "a func");
     x64_lea_rdx_rbp(e, base);
     x64_call_abs(e, (void *)(uintptr_t)rt_func_new, "rt_func_new  ; the func, with the variables it uses");
 }
@@ -789,8 +788,8 @@ static int emit_bytes_match(Emitter *e, const Expr *pattern, int value_slot, boo
         if (e->failed) return base;
         x64_mov_rbp_from_reg(e, base - (int)i * 8, REG_RAX);
     }
-    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
-    x64_mov_reg_imm64(e, REG_RSI, (uint64_t)(uintptr_t)rt_make_bytes_pattern(e->rt, pattern), "<<...>> as a pattern");
+    x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+    x64_mov_reg_address(e, REG_RSI, (uint64_t)(uintptr_t)rt_make_bytes_pattern(e->rt, pattern), "<<...>> as a pattern");
     x64_lea_rdx_rbp(e, base);
     x64_mov_reg_from_rbp(e, REG_RCX, value_slot);
     x64_mov_reg_imm64(e, REG_R8, must, must ? "it has to fit" : "it may not fit");
@@ -831,8 +830,8 @@ static void emit_assert(Emitter *e, const Expr *condition) {
     emit_insn(e, test_aa, 3, "test rax, rax");
     size_t to_end = x64_emit_jnz_placeholder(e);
     char *text = expr_to_text(condition);
-    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
-    x64_mov_reg_imm64(e, REG_RSI, (uint64_t)rt_intern_string(e->rt, text), "what was asserted");
+    x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+    x64_mov_reg_address(e, REG_RSI, (uint64_t)rt_intern_string(e->rt, text), "what was asserted");
     if (kind == ASSERT_PLAIN) { x64_mov_reg_imm64(e, REG_RDX, 0, NULL); x64_mov_reg_imm64(e, REG_RCX, 0, NULL); }
     else { x64_mov_reg_from_rbp(e, REG_RDX, left_slot); x64_mov_reg_from_rbp(e, REG_RCX, right_slot); }
     x64_mov_reg_imm64(e, REG_R8, (uint64_t)kind, "what to show");
@@ -904,7 +903,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
         case EXPR_ATOM:
         case EXPR_STRING: {
             int64_t ptr = rt_intern_string(e->rt, expr->as.string_value);
-            x64_mov_reg_imm64(e, REG_RAX, (uint64_t)ptr, expr->as.string_value);
+            x64_mov_reg_address(e, REG_RAX, (uint64_t)ptr, expr->as.string_value);
             break;
         }
 
@@ -917,10 +916,14 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 else if (strcmp(special, "__builtins__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_builtins_text, "__builtins__", &none);
                 else if (strcmp(special, "__debug__") == 0) emit_c_call(e, true, (void *)(uintptr_t)rt_debug_text, "__debug__", &none);
                 else if (strcmp(special, "__debug__length__") == 0) {
-                    x64_mov_reg_imm64(e, REG_RAX, (uint64_t)(uintptr_t)&e->rt->debug_length, special);
+                    x64_mov_reg_address(e, REG_RAX, (uint64_t)(uintptr_t)&e->rt->debug_length, special);
                     uint8_t load[3] = { 0x48, 0x8b, 0x00 };
                     emit_insn(e, load, 3, "mov rax, [rax]  ; __debug__length__");
-                } else x64_mov_reg_imm64(e, REG_RAX, (uint64_t)rt_special_value(e->rt, special, e->path, e->function, expr->line), special);
+                } else {   /* __line__ and __loaded__ are numbers, and the others are texts */
+                    int64_t value = rt_special_value(e->rt, special, e->path, e->function, expr->line);
+                    if (rt_is_text(value)) x64_mov_reg_address(e, REG_RAX, (uint64_t)value, special);
+                    else x64_mov_reg_imm64(e, REG_RAX, (uint64_t)value, special);
+                }
                 break;
             }
             int offset = find_local(e, expr->as.var.name);
@@ -936,7 +939,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 return;
             }
             /* a top-level variable: load it from its fixed address */
-            x64_mov_reg_imm64(e, REG_RAX, (uint64_t)(uintptr_t)&variable->value, expr->as.var.name);
+            x64_mov_reg_address(e, REG_RAX, (uint64_t)(uintptr_t)&variable->value, expr->as.var.name);
             uint8_t load[3] = { 0x48, 0x8b, 0x00 };
             emit_insn(e, load, 3, "mov rax, [rax]  ; %s", expr->as.var.name);
             break;
@@ -991,7 +994,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_expr(e, expr->as.collection.items.items[i], false);
                 if (e->failed) return;
                 x64_mov_rbp_from_reg(e, value_slot, REG_RAX);
-                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
                 x64_mov_reg_from_rbp(e, REG_RSI, builder_slot);
                 x64_mov_reg_from_rbp(e, REG_RDX, value_slot);
                 x64_call_abs(e, (void *)(uintptr_t)rt_text_add, "rt_text_add");
@@ -1050,7 +1053,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_expr(e, expr->as.bytes.items.items[i], false);
                 if (e->failed) return;
                 x64_mov_rbp_from_reg(e, value_slot, REG_RAX);
-                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
                 x64_mov_reg_from_rbp(e, REG_RSI, builder_slot);
                 x64_mov_reg_from_rbp(e, REG_RDX, value_slot);
                 x64_mov_reg_imm64(e, REG_RCX, expr->as.bytes.formats[i], expr->as.bytes.formats[i] & BYTES_BINARY ? "::binary" : "its size in bits");
@@ -1061,21 +1064,14 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
-        /* @name: the value is written right into the instruction. Where that is gets noted (a "fixup"), so that @name = x can find and change
+        /* @name: the value is written right into the instruction. Where that is gets noted (note_link), so that @name = x can find and change
          * it. */
         case EXPR_ATTR: {
             AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.string_value);
             char label[EDIT_MAX_NAME + 4];
             snprintf(label, sizeof(label), "@%s", expr->as.string_value);
             size_t insn_index = x64_mov_reg_imm64(e, REG_RAX, (uint64_t)entry->table[1], label);
-            if (e->attr_fixup_count == e->attr_fixup_capacity) {
-                size_t next = e->attr_fixup_capacity ? e->attr_fixup_capacity * 2 : 8;
-                e->attr_fixups = realloc(e->attr_fixups, next * sizeof(AttrFixup));
-                e->attr_fixup_capacity = next;
-            }
-            AttrFixup *fixup = &e->attr_fixups[e->attr_fixup_count++];
-            fixup->imm64_offset = e->insns[insn_index].offset + 2;
-            fixup->entry = entry;
+            note_link(e, insn_index, LINK_ATTRIBUTE, (uint64_t)(uintptr_t)entry);
             break;
         }
 
@@ -1087,7 +1083,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.attr_set.name);
             char label[EDIT_MAX_NAME + 10];
             snprintf(label, sizeof(label), "@%s entry", expr->as.attr_set.name);
-            x64_mov_reg_imm64(e, REG_RSI, (uint64_t)(uintptr_t)&entry->table, label);
+            x64_mov_reg_address(e, REG_RSI, (uint64_t)(uintptr_t)&entry->table, label);
             uint8_t load_table[3] = { 0x48, 0x8b, 0x36 };
             emit_insn(e, load_table, 3, "mov rsi, [rsi]  ; the site table (it can grow)");
             uint8_t load_count[3] = { 0x48, 0x8b, 0x0e };
@@ -1150,7 +1146,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                     if (e->failed) return;
                     x64_mov_rbp_from_reg(e, slots[1 + part], REG_RAX);
                 }
-                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
                 for (size_t part = 0; part <= parts; part++) x64_mov_reg_from_rbp(e, ARG_REGS[1 + part], slots[part]);
                 if (map) x64_call_abs(e, (void *)(uintptr_t)rt_builtin_map_set, "rt_builtin_map_set");
                 else     x64_call_abs(e, (void *)(uintptr_t)rt_builtin_list_add, "rt_builtin_list_add");
@@ -1194,7 +1190,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (is_settable_special_name(expr->as.assign.name)) {
                 const uint8_t mov_rsi_rax[3] = { 0x48, 0x89, 0xc6 };
                 emit_insn(e, mov_rsi_rax, 3, "mov rsi, rax");
-                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
                 x64_call_abs(e, (void *)(uintptr_t)rt_set_debug_length, "rt_set_debug_length");
                 break;
             }
@@ -1357,7 +1353,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             if (target && find_local(e, target->name) >= 0) target->named_like_variable = true;
             if (!target) { emit_error(e, "cannot map memory for %s/%zu", expr->as.call.callee, argc); return; }
             if (tail) {
-                x64_mov_reg_imm64(e, REG_R10, (uint64_t)(uintptr_t)target->trampoline, target->name);
+                x64_mov_reg_address(e, REG_R10, (uint64_t)(uintptr_t)target->trampoline, target->name);
                 uint8_t mov_sp_bp[3] = { 0x48, 0x89, 0xec };
                 uint8_t pop_rbp[1]   = { 0x5d };
                 uint8_t jump_r10[3]   = { 0x41, 0xff, 0xe2 };
@@ -1471,7 +1467,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 if (steps) {
                     emit_expr(e, arguments[2], false);
                     x64_mov_rbp_from_reg(e, step, REG_RAX);
-                    x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                    x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
                     x64_mov_reg_from_rbp(e, REG_RSI, at);
                     x64_mov_reg_from_rbp(e, REG_RDX, end);
                     x64_mov_reg_from_rbp(e, REG_RCX, step);
@@ -1500,7 +1496,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_insn(e, compare, 3, "cmp rax, rcx");
                 to_done = x64_emit_jcc_placeholder(e, 0x8d, "jge");
             } else {
-                x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+                x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
                 x64_mov_reg_from_rbp(e, REG_RSI, end);
                 x64_lea_rdx_rbp(e, at);
                 if (value_name) x64_call_abs(e, (void *)(uintptr_t)rt_for_pair, "rt_for_pair  ; the next key and value; 0: no more");
@@ -1637,7 +1633,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             }
 
             int64_t mode = (expr->kind == EXPR_CLAUSE_PREPEND) ? 1 : 0;
-            x64_mov_reg_imm64(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
+            x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
             x64_mov_reg_imm64(e, REG_RSI, (uint64_t)template_id, tmpl->name);
             if (bake_count > 0) x64_lea_rdx_rbp(e, base_offset);
             else x64_mov_reg_imm64(e, REG_RDX, 0, "NULL");
@@ -1655,6 +1651,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
 
 /* ---------- Placing code in executable memory ---------- */
 
+/* The code is done: it gets its place in memory, and the values that depend on that place are written into it. */
 static bool finalize_to_arena(
     Runtime *rt,
     Emitter *e,
@@ -1677,18 +1674,21 @@ static bool finalize_to_arena(
         return false;
     }
 
-    for (size_t i = 0; i < e->once_fixup_count; i++) {
-        uint8_t *writable_target = writable + e->once_fixups[i].target_disp_offset;
-        put_u64(e->buffer + e->once_fixups[i].imm64_offset, (uint64_t)(uintptr_t)writable_target);
+    for (size_t i = 0; i < e->link_count; i++) {
+        if (e->links[i].kind == LINK_WRITABLE) put_u64(e->buffer + e->links[i].offset, (uint64_t)(uintptr_t)(writable + e->links[i].value));
     }
 
     arena_write_begin(rt, &rt->code, executable, e->length);
     memcpy(writable, e->buffer, e->length);
     arena_write_end(rt, &rt->code, executable, e->length);
 
-    for (size_t i = 0; i < e->attr_fixup_count; i++) {
-        rt_register_attr_site(rt, e->attr_fixups[i].entry, writable + e->attr_fixups[i].imm64_offset);
+    for (size_t i = 0; i < e->link_count; i++) {
+        if (e->links[i].kind == LINK_ATTRIBUTE) rt_register_attr_site(rt, (AttrEntry *)(uintptr_t)e->links[i].value, writable + e->links[i].offset);
     }
+
+    /* --build: this code has to go into the program that's being made. */
+    if (rt->image) image_add_code(rt, &(MadeCode){ .cell = e->cell, .bytes = e->buffer, .executable = executable, .length = e->length, .insns = e->insns,
+                                                   .insn_count = e->insn_count, .links = e->links, .link_count = e->link_count });
 
     *code_out = executable;
     *length_out = e->length;
@@ -1723,7 +1723,7 @@ static bool block_ends_with_return(const Expr *expr) {
 
 /* The small piece of code that a func value points to: it puts the address of its outside variables into a register, and jumps to the code. So a
  * func can be called like any other address. */
-void codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
+static void x64_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
     uint8_t code[EDIT_FUNC_STUB_SIZE];
     memset(code, 0x90, sizeof(code));
     code[0] = 0x48; code[1] = as_argument ? 0xbf : 0xb8;   /* mov rdi, word or mov rax, word */
@@ -1739,7 +1739,7 @@ void codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t 
 /* The code between edit and a C function with decimals, for library_function(m, "double pow(double x, double y)"). Edit
  * puts every value in the ordinary registers. C wants its decimals in xmm0, xmm1, ..., and the rest in the ordinary ones,
  * without gaps. Gives the length. */
-size_t codegen_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target) {
+static size_t x64_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target) {
     static const uint8_t NUMBER[EDIT_MAX_ARGS] = { 7, 6, 2, 1, 8, 9 };   /* rdi, rsi, rdx, rcx, r8, r9 */
     size_t n = 0;
     int words = 0, floats = 0;
@@ -1794,7 +1794,7 @@ static void bind_captures(Emitter *e, const FnDef *fn, const int *slots) {
 
 /* Every call of a function goes through its trampoline: 16 bytes that only jump to the newest code. Changing where it jumps changes the function
  * for every caller at once. That's how a program can rewrite itself while it runs. */
-void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
+static void x64_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
     if (cell->traced && target != cell->undefined_stub) target = cell->trace_stub;
     uint8_t stub[EDIT_TRAMPOLINE_SIZE];
     stub[0] = 0x49; stub[1] = 0xbb;                     /* mov r11, target */
@@ -1810,7 +1810,7 @@ void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
 /* A function that is called before it exists lands here: the stub passes the
  * runtime, the function, and the caller's return address to a C handler that
  * reports "undefined function f/2, called from ..." and stops the program. */
-bool codegen_install_undefined_stub(Runtime *rt, CodeCell *cell) {
+static bool x64_install_undefined_stub(Runtime *rt, CodeCell *cell) {
     uint8_t stub[48];
     size_t at = 0;
     stub[at++] = 0x48; stub[at++] = 0xbf; put_u64(stub + at, (uint64_t)(uintptr_t)rt);   at += 8; /* mov rdi, runtime */
@@ -1828,12 +1828,12 @@ bool codegen_install_undefined_stub(Runtime *rt, CodeCell *cell) {
     memcpy(writable, stub, at);
     arena_write_end(rt, &rt->code, executable, at);
     cell->undefined_stub = executable;
-    codegen_patch_trampoline(rt, cell, executable);
+    x64_patch_trampoline(rt, cell, executable);
     return true;
 }
 
 /* rt_traced_call(the 6 values, the function): the values are where they were, and a 7th one goes on the stack. */
-bool codegen_install_trace_stub(Runtime *rt, CodeCell *cell) {
+static bool x64_install_trace_stub(Runtime *rt, CodeCell *cell) {
     uint8_t stub[48];
     size_t at = 0;
     stub[at++] = 0x55;                                                                               /* push rbp */
@@ -1869,17 +1869,17 @@ static void emit_prologue(Emitter *e, size_t *sub_index_out) {
 static void free_emitter(Emitter *e) {
     free(e->buffer);
     free(e->insns);
-    free(e->attr_fixups);
-    free(e->once_fixups);
+    free(e->links);
 }
 
 /* Compiles cell->ast into new machine code and points the trampoline at it.
  * The replaced code is handed back in *previous_out (the caller keeps or frees it). */
-bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size) {
+static bool x64_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size) {
     memset(previous_out, 0, sizeof(*previous_out));
     Emitter e;
     memset(&e, 0, sizeof(e));
     e.rt = rt;
+    e.cell = cell;
     e.error = error;
     e.error_size = error_size;
 
@@ -1934,8 +1934,8 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
             char who[EDIT_MAX_NAME + 80];
             fndef_describe(fn, who, sizeof(who));
             int64_t name_address = rt_intern_string(rt, who);
-            x64_mov_reg_imm64(&e, REG_RDI, (uint64_t)(uintptr_t)rt, "runtime");
-            x64_mov_reg_imm64(&e, REG_RSI, (uint64_t)name_address, who);
+            x64_mov_reg_address(&e, REG_RDI, (uint64_t)(uintptr_t)rt, "runtime");
+            x64_mov_reg_address(&e, REG_RSI, (uint64_t)name_address, who);
             x64_mov_reg_imm64(&e, REG_RDX, (uint64_t)(fn->clause_count ? fn->clauses[0].body->line : 0), "line");
             x64_call_abs(&e, (void *)(uintptr_t)rt_builtin_no_match_error, "rt_builtin_no_match_error");
             x64_epilogue(&e);
@@ -1953,34 +1953,12 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
     free_emitter(&e);
     if (!ok) return false;
 
-    /* There was a version before: its code stays in memory, and "previous_out" tells the caller about it, for the history. */
-    if (cell->code) {
-        /* the old code's @attribute sites will never be read again: stop patching them */
-        rt_forget_attr_sites(rt, arena_writable(&rt->code, cell->code), cell->code_length);
-        previous_out->version = cell->version;
-        previous_out->code = cell->code;
-        previous_out->code_length = cell->code_length;
-        previous_out->insns = cell->insns;
-        previous_out->insn_count = cell->insn_count;
-    } else {
-        free(cell->insns);
-    }
-
-    cell->insns = insns;
-    cell->insn_count = insn_count;
-    cell->insn_capacity = insn_count;
-    cell->patch_count = 0;
-    cell->raw_patched = false;
-    cell->is_cell = fn->is_cell;
-    cell->code = code;
-    cell->code_length = code_length;
-    cell->version++;
-
-    codegen_patch_trampoline(rt, cell, code);
+    rt_set_cell_code(rt, cell, code, code_length, insns, insn_count, previous_out);
     return true;
 }
 
-bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
+/* The same for the code outside any function. It has no trampoline: it runs once, right after this. */
+static bool x64_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
                            InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
     Emitter e;
     memset(&e, 0, sizeof(e));
@@ -2007,89 +1985,13 @@ bool codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *
     return ok;
 }
 
-bool codegen_patch_bytes(
-    Runtime *rt,
-    CodeCell *cell,
-    size_t offset,
-    const uint8_t *bytes,
-    size_t count,
-    const char *note,
-    char *error,
-    size_t error_size
-) {
-    if (!cell || !cell->code) {
-        snprintf(error, error_size, "function has no machine code");
-        return false;
-    }
-    if (offset + count > cell->code_length) {
-        snprintf(error, error_size, "patch at byte %zu (+%zu) is outside %s/%d (%zu bytes)",
-                 offset, count, cell->name, cell->arity, cell->code_length);
-        return false;
-    }
-
-    /* Warnings, never refusals: edit lets you break things on purpose. */
-    for (size_t i = 0; i < cell->insn_count; i++) {
-        const InsnInfo *insn = &cell->insns[i];
-        if (offset < insn->offset + insn->length && offset + count > insn->offset) {
-            if (insn->is_prologue) {
-                fprintf(stderr, "edit: warning: raw patch at +0x%zx changes the setup code of %s/%d (%s)\n",
-                        offset, cell->name, cell->arity, insn->nasm);
-            } else if (insn->is_epilogue) {
-                fprintf(stderr, "edit: warning: raw patch at +0x%zx changes the exit code of %s/%d (%s)\n",
-                        offset, cell->name, cell->arity, insn->nasm);
-            }
-        }
-    }
-
-    /* Before the first raw patch, keep the clean version so revert(:f) can go back. */
-    if (!cell->raw_patched) {
-        uint8_t *backup = NULL, *backup_writable = NULL;
-        if (arena_take(rt, &rt->code, cell->code_length, &backup, &backup_writable)) {
-            arena_write_begin(rt, &rt->code, backup, cell->code_length);
-            memcpy(backup_writable, cell->code, cell->code_length);
-            arena_write_end(rt, &rt->code, backup, cell->code_length);
-            InsnInfo *insns_copy = NULL;
-            if (cell->insn_count > 0) {
-                insns_copy = malloc(cell->insn_count * sizeof(InsnInfo));
-                if (!insns_copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-                memcpy(insns_copy, cell->insns, cell->insn_count * sizeof(InsnInfo));
-            }
-            rt_push_history(cell, (CodeVersion){
-                .version = cell->version,
-                .ast = fndef_clone(cell->ast),
-                .code = backup,
-                .code_length = cell->code_length,
-                .insns = insns_copy,
-                .insn_count = cell->insn_count
-            });
-        }
-    }
-
-    uint8_t *writable = arena_writable(&rt->code, cell->code);
-    if (!writable) {
-        snprintf(error, error_size, "cannot find the writable mapping of %s/%d", cell->name, cell->arity);
-        return false;
-    }
-    arena_write_begin(rt, &rt->code, cell->code + offset, count);
-    for (size_t i = 0; i < count; i++) {
-        uint8_t old_byte = writable[offset + i];
-        writable[offset + i] = bytes[i];
-
-        if (cell->patch_count == cell->patch_capacity) {
-            size_t next = cell->patch_capacity ? cell->patch_capacity * 2 : 8;
-            cell->patches = realloc(cell->patches, next * sizeof(RawPatch));
-            if (!cell->patches) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-            cell->patch_capacity = next;
-        }
-        RawPatch *raw_patch = &cell->patches[cell->patch_count++];
-        raw_patch->offset = offset + i;
-        raw_patch->old_byte = old_byte;
-        raw_patch->new_byte = bytes[i];
-        snprintf(raw_patch->note, sizeof(raw_patch->note), "%s", note ? note : "raw");
-    }
-    arena_write_end(rt, &rt->code, cell->code + offset, count);
-
-    cell->raw_patched = true;
-    cell->version++;
-    return true;
-}
+const Backend BACKEND_X86_64 = {
+    .machine = "x86-64",
+    .compile_cell = x64_compile_cell,
+    .compile_thunk = x64_compile_thunk,
+    .write_stub = x64_write_stub,
+    .make_c_stub = x64_make_c_stub,
+    .patch_trampoline = x64_patch_trampoline,
+    .install_undefined_stub = x64_install_undefined_stub,
+    .install_trace_stub = x64_install_trace_stub,
+};

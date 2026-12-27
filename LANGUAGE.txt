@@ -22,6 +22,7 @@ Contents
   edit_lang -e 'CODE' [ARGUMENT...]     run code from the command line
   edit_lang                             the prompt
   edit_lang --build FILE.edit           make a program of it that runs by itself
+  edit_lang --build FILE.edit --target=ARM64    the same, for another processor
   edit_lang --version                   which version this is
 
 A file's functions are defined first, then its top-level code runs from top to
@@ -37,22 +38,37 @@ a list or map can be on lines of their own.
       3)
 
 
-edit_lang --build tool.edit makes the program "tool" in the folder you're in. "-o NAME"
-gives it another name or place. ./tool then runs like any other program, on this
-computer or on one like it (the same processor, and a C library that isn't older),
-without edit_lang and without the .edit files:
+edit_lang --build tool.edit makes the program "tool" in the folder you're in, the way a C
+compiler does. "-o NAME" gives it another name or place. ./tool then runs like any other
+program, on this computer or on one like it (the same processor, and a C library that isn't
+older), without edit_lang and without the .edit files:
 
-- It's edit_lang itself, about 2 MB, with your code in it. That code becomes machine
-  code when the program starts. So alter, rewrite, source and all the rest still work.
+- Your code is in it as machine code, each function under its own name (objdump and gdb show
+  them). The builtins and the compiler come along, about 1 MB, so alter, rewrite, once and
+  patch_hex still work.
+- The source isn't in it, unless the program uses source, inspect_ast, inspect_all, rename,
+  revert or snapshot: they work with the source, so then --build puts in the source of the
+  functions, and says so. Code that comes in later, from rewrite, gets an error if it asks
+  for a source that isn't there.
+- Names of functions and texts can always be read in the program, so don't keep a password
+  in it.
 - The files that it loads are put in too, if their path is written out:
   load_file("lib/lists.edit"). So are the packages that it imports. For other paths,
-  --build says so, and the program looks for them next to itself. Libraries (.so) and data files are never put in.
-- --build compiles everything once without running it, and stops at a mistake.
+  --build says so, and the program looks for them next to itself. Libraries (.so) and data
+  files are never put in.
+- --build compiles everything without running it, and stops at a mistake. That goes for the
+  files that it loads too, also if the load_file is inside a try.
 - argument(0) is the first word after the program's name. All words go to the program.
 - __loaded__ is true. __file__ is where the .edit file would be if it lay next to the
   program, so "the folder of __file__" is the program's own folder.
-- Your code can be read in the program, so don't keep a password in it. And "strip"
-  takes the code out: the program then says that it has to be built again.
+- __machine__ and the names for the hardware, like __pci__, are those of the computer where
+  the program runs.
+
+--target=ARM64 or --target=x86-64 makes the program for that processor. Without it, it's for
+the computer you're on. The other processor needs an edit_lang of its own to take the
+builtins from: "make targets" makes it (README.md, "Programs for another processor"). It has
+to be from the same source as the edit_lang that builds. system_call numbers and the bytes
+for patch_hex differ between processors: ask __machine__.
 
 
 2. VALUES

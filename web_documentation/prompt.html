@@ -89,7 +89,7 @@ make install    # runs all the tests, then copies them to ~/.local/bin</code></p
 <b>   ...: </b><code>end</code>
 <samp>describe(n) is defined</samp>
 <b>In [2]: </b><code>describe(7)</code>
-<samp>Out[2]: 94598729337872  "small"</samp></pre>
+<samp>Out[2]: 94717501615120  "small"</samp></pre>
 
 <p><code>describe</code> gave a text. A text in edit is the address of its letters, so the prompt shows you the address, and then the text that it found there.</p>
 
@@ -172,7 +172,7 @@ Hello, Mel!</samp>
 
 <h2 id="making-a-program-that-runs-by-itself"><span class="number">2.7</span> Making a program that runs by itself</h2>
 
-<p><code>--build</code> makes an executable of a file:</p>
+<p><code>--build</code> compiles a file to an executable, the way <code>gcc</code> does with a C file:</p>
 
 <p class="file">hi.edit</p>
 <pre><code class="edit">name = if argument_count() &gt; 0 do: argument(0) else: "you"
@@ -183,11 +183,28 @@ print_string("Hi, #{name}!")</code></pre>
 <b>$ </b><code class="sh">./hi Ada</code>
 <samp>Hi, Ada!</samp></pre>
 
-<p><code>hi</code> runs on another computer with the same kind of processor, without edit_lang and without <code>hi.edit</code>. <code>-o NAME</code> gives it another name. Mistakes in the code show up now, because <code>--build</code> compiles everything once.</p>
+<p><code>hi</code> holds the machine code of your program. It runs on another computer with the same kind of processor, without edit_lang and without <code>hi.edit</code>. <code>-o NAME</code> gives it another name. Mistakes in the code show up now, because <code>--build</code> compiles everything.</p>
 
-<p>It's about 2 MB, because edit_lang itself is in it. So a program can still rewrite itself, as in <a href="self_rewriting.html">the chapter on that</a>. Your code is in there too and people can read it, so don't keep a password in it.</p>
+<p>It's about 1 MB, because the builtins and the compiler come along. So a program can still rewrite itself, as in <a href="self_rewriting.html">the chapter on that</a>.</p>
 
-<p class="like"><strong>Rust, Python, Elixir</strong>Go's <code>go build</code> and Rust's <code>cargo build</code> give you one file to hand out too. What's inside is closer to PyInstaller for Python, or an <code>escript</code> in Elixir: your code, and what's needed to run it.</p>
+<p>Your source stays out of the file. Only a program that uses <code>source</code>, <code>inspect_ast</code>, <code>inspect_all</code>, <code>rename</code>, <code>revert</code> or <code>snapshot</code> gets the source of its functions put in, because those work with it, and <code>--build</code> says so. The texts and the names of functions can always be read in the file, so don't keep a password in it.</p>
+
+<p class="like"><strong>Rust, Python, Elixir</strong>Go's <code>go build</code> and Rust's <code>cargo build</code> also give you one file with machine code to hand out, and Go puts its runtime in too. Python's PyInstaller and Elixir's <code>escript</code> pack your code for an interpreter or a virtual machine instead.</p>
+
+<h2 id="making-a-program-for-another-processor"><span class="number">2.8</span> Making a program for another processor</h2>
+
+<p><code>--target</code> says which processor the program is for. On an ordinary PC, this makes one for a Raspberry Pi with a 64-bit system:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build hi.edit --target=ARM64</code>
+<samp>made hi for ARM64 from hi.edit (it runs on Linux on ARM64)</samp></pre>
+
+<p>The other name is <code>--target=x86-64</code>. Without <code>--target</code>, the program is for the computer you're on.</p>
+
+<p>The builtins are written in C, so edit_lang needs a copy of itself for the other processor. <code>make</code> in edit's source folder makes it if there's a C compiler for that processor. On Debian and Ubuntu that's <code>sudo apt install gcc-aarch64-linux-gnu</code>. If the copy isn't there, <code>--build</code> says what to do. The README has a section "Programs for another processor".</p>
+
+<p>In a program that runs on both, <code>__machine__</code> tells which one it is: <code>"x86-64"</code> or <code>"ARM64"</code>. You need that for <code>system_call</code>, whose numbers differ, and for <code>patch_hex</code>.</p>
+
+<p class="like"><strong>Rust, C</strong>Go does this with <code>GOARCH=arm64 go build</code>, and Rust with <code>cargo build --target aarch64-unknown-linux-gnu</code>. For C you use another compiler, <code>aarch64-linux-gnu-gcc</code>.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="appetite.html"><span>Previous</span> Whetting your appetite</a>
