@@ -199,13 +199,21 @@ const HelpDetail HELP_DETAILS[] = {
       "for name in [\"Ada\", \"Mel\"] do\n"
       "  print_string(\"hi #{name}\")        # hi Ada, hi Mel\n"
       "end\n"
-      "sum = 0\n"
-      "for i in range(1, 11) do: sum += i\n"
-      "print(sum)                          # 55\n"
+      "\n"
+      "def total(numbers) do\n"
+      "  sum = 0\n"
+      "  for each in numbers do\n"
+      "    sum += each\n"
+      "  end\n"
+      "  return sum\n"
+      "end\n"
+      "print(total([1, 2, 3]))             # 6\n"
+      "print(total(range(1, 11)))          # 55\n"
+      "\n"
       "for name, age in %{\"Ada\" => 36} do\n"
       "  print_string(\"#{name} is #{age}\")   # Ada is 36\n"
       "end\n",
-      "range in break continue list_map map_values" },
+      "range in break continue list_reduce map_values" },
     { "in",
       "in stands between the name and the list of a for: \"for x in list\". It has no other use. To ask "
       "whether something is in a list, use list_find, and for a map, map_has.",
@@ -1113,9 +1121,25 @@ const HelpDetail HELP_DETAILS[] = {
     { "list_reduce",
       "Makes one value from a whole list. The function gets the value so far and the next item, and gives "
       "the new value. The first time, the value so far is start. That's how you add up, find the highest, "
-      "or count. For an empty list you get start.",
+      "or count. For an empty list you get start.\n"
+      "With [4, 9, 2], start 0 and a function that adds: 0 + 4 is 4, then 4 + 9 is 13, then 13 + 2 is 15. "
+      "The list is at its end, so 15 is the answer.\n"
+      "It's a short way to write a loop. In the example, total does the same with for. Use the one you find "
+      "easier to read.",
       "x = [4, 9, 2]\n"
       "print(list_reduce(x, 0, func sum, n -> sum + n end))  # 15\n"
+      "\n"
+      "# the same as a loop\n"
+      "def total(numbers) do\n"
+      "  sum = 0\n"
+      "  for each in numbers do\n"
+      "    sum += each\n"
+      "  end\n"
+      "  return sum\n"
+      "end\n"
+      "print(total(x))                     # 15\n"
+      "\n"
+      "# the highest one\n"
       "high = func a, b -> if a > b do: a else: b end\n"
       "print(list_reduce(x, 0, high))      # 9\n",
       "list_map list_filter for" },

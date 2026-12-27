@@ -830,8 +830,8 @@ tests now
   phone yet.
 
 
-2026-12-26: looking up processes, and :clear
---------------------------------------------
+2026-12-26: looking up processes, and :clear  [fa66b6d]
+-------------------------------------------------------
 
 new
 - :processes shows the 20 programs on this computer that use the most memory. :processes fire
@@ -849,3 +849,12 @@ new
 tests now
 - edit: 303 (6 new), 298 for ARM64 in an emulator. melbox: 115 (2 new). prompt at a
   terminal: 44 (1 new). Not run on the phone yet.
+
+
+2026-12-26: adding up a list, explained
+---------------------------------------
+
+changed
+- :help for, LANGUAGE.txt and the README have a function that adds up a list with a loop:
+  total(numbers).
+- :help list_reduce shows what happens step by step, and the same thing as a loop.

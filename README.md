@@ -194,6 +194,27 @@ once do ... end                          # runs once, then patches its own jump 
 address.(x, y)                           # call the machine code at an address: code_address(:f).(x, y)
 ```
 
+A function that adds up a list of any length:
+
+```elixir
+def total(numbers) do
+  sum = 0
+  for each in numbers do
+    sum += each
+  end
+  return sum
+end
+
+total([1, 2, 3])       # 6
+total(range(1, 101))   # 5050
+```
+
+`list_reduce` does the same in one line: it starts at 0, and calls the function once for each item with the sum so far.
+
+```elixir
+list_reduce([1, 2, 3], 0, func sum, n -> sum + n end)   # 6
+```
+
 ## Builtins
 
 | Category | Functions |

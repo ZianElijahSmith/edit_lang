@@ -328,6 +328,17 @@ Everything gives a value: a block gives its last one.
       print(i * 10)                     # 0, 10, 20 on three lines
     end
 
+A function that adds up a list of any length:
+
+    def total(numbers) do
+      sum = 0
+      for each in numbers do
+        sum += each
+      end
+      return sum
+    end
+    print(total([1, 2, 3]))             # 6
+
 - range(max) goes from 0 up to max but not with it, as in Python: range(3) is 0, 1 and
   2. range(min, max) starts at min, and range(min, max, step) takes steps:
   range(0, 10, 5) is 0 and 5, and range(3, 0, -1) is 3, 2 and 1.
@@ -656,7 +667,9 @@ Lists
   list_reduce(list, start, function)
                               one value from all the items: the function gets the
                               value so far (start at first) and an item, and gives
-                              the next value
+                              the next value. list_reduce([1, 2, 3], 0,
+                              func sum, n -> sum + n end) is 6, like the function
+                              total under "for"
   list_join(list, separator)  one new text; whole numbers become text
 
 Maps
