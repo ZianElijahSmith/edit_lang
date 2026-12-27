@@ -71,15 +71,18 @@ typedef struct {
     size_t      undo_count;
 } Editor;
 
+/* The terminal has to be put back before the program ends, or the shell after it would be unusable. */
 static void out_of_memory(void) { line_editor_restore(); fprintf(stderr, "edit: out of memory\n"); exit(1); }
 
 /* ---------- The terminal ---------- */
 
+/* Is there a terminal on both sides, one that knows more than plain text? If not, the prompt reads plain lines. */
 bool line_editor_works(void) {
     const char *terminal = getenv("TERM");
     return isatty(STDIN_FILENO) && isatty(STDOUT_FILENO) && terminal && *terminal && strcmp(terminal, "dumb") != 0;
 }
 
+/* Adds bytes to what will be sent. Sending everything at once keeps the screen from flickering. */
 static void add(Output *out, const char *bytes, size_t length) {
     if (out->length + length + 1 > out->capacity) {
         out->capacity = (out->length + length) * 2 + 256;
@@ -93,6 +96,7 @@ static void add(Output *out, const char *bytes, size_t length) {
 
 static void add_text(Output *out, const char *text) { add(out, text, strlen(text)); }
 
+/* Writes to the terminal, until everything is out. */
 static void send(const char *bytes, size_t length) {
     while (length > 0) {
         ssize_t count = write(STDOUT_FILENO, bytes, length);
@@ -106,6 +110,8 @@ static void send(const char *bytes, size_t length) {
 /* Only there so a new window size ends the wait for a key. */
 static void resized(int signal_number) { (void)signal_number; }
 
+/* "Raw" means that the terminal gives every key at once, instead of whole lines, and doesn't show it itself. Everything that's seen while typing
+ * is then up to this file. */
 static bool start_raw(void) {
     static bool known = false;
     if (!known) {
@@ -130,6 +136,7 @@ static bool start_raw(void) {
     return true;
 }
 
+/* Puts the terminal back as it was. This also runs when edit is stopped by a signal, so it may only use write and tcsetattr. */
 void line_editor_restore(void) {
     if (!g_raw) return;
     g_raw = 0;
@@ -139,6 +146,7 @@ void line_editor_restore(void) {
     sigaction(SIGWINCH, &g_usual_resize, NULL);
 }
 
+/* Asks the terminal how big it is: the window can change at any time. */
 static void screen_size(size_t *rows, size_t *columns) {
     struct winsize size;
     *rows = 24;
@@ -187,6 +195,7 @@ static size_t after_letter(const Editor *e, size_t at) {
     return at;
 }
 
+/* The start of the letter before this place. In UTF-8 a letter can have up to 4 bytes, so it isn't just one byte back. */
 static size_t before_letter(const Editor *e, size_t at) {
     size_t place = 0;
     for (;;) {
@@ -196,6 +205,7 @@ static size_t before_letter(const Editor *e, size_t at) {
     }
 }
 
+/* What counts as part of a word for Ctrl+Left and Ctrl+Right. */
 static bool in_word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (c & 0x80); }
 
 static size_t word_left(const Editor *e, size_t at) {
@@ -210,6 +220,7 @@ static size_t word_right(const Editor *e, size_t at) {
     return at;
 }
 
+/* A text at the prompt can have several lines. These find the start and end of the one the cursor is in. */
 static size_t line_start(const Editor *e, size_t at) {
     while (at > 0 && e->text[at - 1] != '\n') at--;
     return at;
@@ -224,6 +235,7 @@ static size_t leading_spaces(const char *line) { return strspn(line, " "); }
 
 /* ---------- Showing it ---------- */
 
+/* Moves the cursor: escape, [, how far, and a letter for the direction. */
 static void add_move(Output *out, size_t count, char direction) {
     if (count == 0) return;
     char move[32];
@@ -247,6 +259,7 @@ static size_t add_cut(Output *out, const char *text, size_t most) {
     return used;
 }
 
+/* How many columns a text takes on the screen. */
 static size_t text_width(const char *text) {
     Output unused = { 0 };
     size_t width = add_cut(&unused, text, SIZE_MAX);
@@ -308,6 +321,7 @@ static void add_prompt(Output *out, const char *prompt, size_t columns, bool top
     free(line.bytes);
 }
 
+/* One row of the screen, in color. */
 static void add_row(Output *out, const Editor *e, const Row *row, const unsigned char *colors) {
     unsigned char now = COLOR_PLAIN;
     for (size_t at = row->start; at < row->end;) {
@@ -362,6 +376,7 @@ static size_t add_choices(Output *out, const Choices *choices, size_t columns, s
     return lines;
 }
 
+/* The line for searching earlier inputs (Ctrl+R). */
 static size_t add_search(Output *out, const Editor *e, size_t columns) {
     add_text(out, "\r\n");
     Output line = { 0 };
@@ -393,8 +408,10 @@ static void show(Editor *e, Showing showing) {
         for (size_t i = 0; i < e->cursor_row; i++) row += e->widths[i] > columns ? (e->widths[i] + columns - 1) / columns : 1;
         e->cursor_row = row < screen_rows ? row : screen_rows - 1;
     }
+    /* Which part of the text goes on which row, and where the cursor is */
     Row *rows = lay_out(e, columns, prompt, &count, &cursor_row, &cursor_column);
 
+    /* What stands below the input: the search, or the choices that Tab found */
     Output below = { 0 };
     size_t below_rows = 0, search_column = 0;
     if (e->searching) {
@@ -406,6 +423,7 @@ static void show(Editor *e, Showing showing) {
         below_rows = add_choices(&below, &e->choices, columns, most);
     }
 
+    /* If there's more text than screen, only the part around the cursor is shown. */
     size_t room = screen_rows > below_rows ? screen_rows - below_rows : 1;
     if (showing == SHOW_ALL) { room = count; e->top = 0; }
     if (e->top > cursor_row) e->top = cursor_row;
@@ -420,6 +438,8 @@ static void show(Editor *e, Showing showing) {
     memset(colors, COLOR_COMMAND, command);
     color_code(e->text + command, e->length - command, colors + command);
 
+    /* Everything goes into one text first and to the terminal at once, or it would flicker. It starts with going up to the first row and
+     * clearing from there. */
     Output out = { 0 };
     add_move(&out, e->cursor_row, 'A');
     add_text(&out, "\r\x1b[J");
@@ -451,6 +471,7 @@ static void forget_screen(Editor *e) { e->cursor_row = e->cursor_column = 0; }
 
 /* ---------- Changing it ---------- */
 
+/* Puts bytes in at the cursor. */
 static void insert(Editor *e, const char *bytes, size_t length) {
     if (e->length + length + 1 > e->capacity) {
         e->capacity = (e->length + length + 1) * 2;
@@ -464,6 +485,7 @@ static void insert(Editor *e, const char *bytes, size_t length) {
     e->text[e->length] = '\0';
 }
 
+/* Takes out what's between two places. */
 static void delete_between(Editor *e, size_t start, size_t end) {
     memmove(e->text + start, e->text + end, e->length - end);
     e->length -= end - start;
@@ -471,6 +493,7 @@ static void delete_between(Editor *e, size_t start, size_t end) {
     e->text[e->length] = '\0';
 }
 
+/* Replaces everything that was typed, for example by an earlier input. */
 static void replace_all(Editor *e, const char *text, size_t cursor) {
     delete_between(e, 0, e->length);
     insert(e, text, strlen(text));
@@ -547,6 +570,7 @@ static void push_undo(Editor *e, Moment moment) {
     e->undo[e->undo_count++] = moment;
 }
 
+/* Ctrl+_: back to how it was before the last change. */
 static void undo(Editor *e) {
     if (e->undo_count == 0) return;
     Moment moment = e->undo[--e->undo_count];
@@ -575,11 +599,13 @@ static void show_history(Editor *e, bool older) {
     if (!older) e->cursor = line_end(e, 0);   /* so pressing it again walks through the lines */
 }
 
+/* What's searched for. */
 static void set_query(Editor *e, const char *text) {
     e->query.length = 0;
     add_text(&e->query, text);
 }
 
+/* Ctrl+R: starts at the newest input and goes back from there. */
 static void start_search(Editor *e) {
     e->searching = true;
     e->not_found = false;
@@ -611,6 +637,7 @@ static void search_from(Editor *e, size_t place, bool older) {
     e->not_found = true;
 }
 
+/* Takes what was found, or goes back to what was there before. */
 static void finish_search(Editor *e, bool keep) {
     e->searching = false;
     if (e->query.length > 0) {
@@ -628,6 +655,7 @@ static void finish_search(Editor *e, bool keep) {
 
 /* ---------- Tab ---------- */
 
+/* Tab: at the start of a line it indents, else it asks complete.c what fits. */
 static void complete(Editor *e) {
     size_t start = line_start(e, e->cursor);
     if (start + strspn(e->text + start, " \t") >= e->cursor) { insert(e, "        ", INDENT); return; }
@@ -826,6 +854,7 @@ static void edit_key(Editor *e, int key, bool again) {
 
 typedef enum { KIND_OTHER, KIND_TYPING, KIND_KILLING } Kind;
 
+/* Reads one input, from the first key until Enter. It shows everything, waits for a key, changes something, and starts again. */
 LineResult line_editor_read(const Question *question, char **text) {
     Editor e = { .question = question, .history_place = history_count() };
     LineResult result = LINE_END;

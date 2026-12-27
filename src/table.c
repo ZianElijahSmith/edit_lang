@@ -17,6 +17,7 @@ void clean_text(char *text) {
     }
 }
 
+/* Adds a cell, written like printf. The cells are one long list, row after row; table_print knows how many are in a row. */
 void table_add(Table *table, const char *format, ...) {
     char text[1024];
     va_list values;
@@ -33,12 +34,14 @@ void table_add(Table *table, const char *format, ...) {
     table->cells[table->count++] = copy_string(text);
 }
 
+/* Frees all cells and makes the table empty. */
 void table_free(Table *table) {
     for (size_t i = 0; i < table->count; i++) free(table->cells[i]);
     free(table->cells);
     *table = (Table){ 0 };
 }
 
+/* How many letters these bytes are. In UTF-8, bytes that start with the bits 10 belong to the letter before, so they don't count. */
 static size_t letters_in(const char *text, size_t bytes) {
     size_t letters = 0;
     for (size_t i = 0; i < bytes; i++) letters += ((unsigned char)text[i] & 0xc0) != 0x80;
@@ -56,6 +59,7 @@ static size_t line_length(const char *text, size_t room) {
     return bytes;
 }
 
+/* A line across the table: its left end, what's at each column, and its right end. */
 static void print_line(const char *left, const char *middle, const char *right, const size_t *widths, size_t columns) {
     fputs(left, stdout);
     for (size_t c = 0; c < columns; c++) {

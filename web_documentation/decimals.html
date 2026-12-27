@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html" aria-current="page">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,9 +37,9 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">15.</span> Decimals: what to expect</h1>
+<h1><span class="number">17.</span> Decimals: what to expect</h1>
 
-<h2 id="almost-but-not-quite"><span class="number">15.1</span> Almost, but not quite</h2>
+<h2 id="almost-but-not-quite"><span class="number">17.1</span> Almost, but not quite</h2>
 
 <pre class="session"><b>In [1]: </b><code>0.1 +. 0.2</code>
 <samp>Out[1]: 0.30000000000000004</samp>
@@ -59,7 +61,7 @@ print_hex(0.1)</code></pre>
 
 <p>The endless <code>999...</code> in the last one is the decimal version of 0.333..., cut off and rounded.</p>
 
-<h2 id="living-with-it"><span class="number">15.2</span> Living with it</h2>
+<h2 id="living-with-it"><span class="number">17.2</span> Living with it</h2>
 
 <ul>
   <li>To compare, ask whether two decimals are close:</li>
@@ -88,7 +90,7 @@ print_string(dollars(1005))</code></pre>
 <pre class="output"><samp>$59.97
 $10.05</samp></pre>
 
-<h2 id="mixing-with-whole-numbers"><span class="number">15.3</span> Mixing with whole numbers</h2>
+<h2 id="mixing-with-whole-numbers"><span class="number">17.3</span> Mixing with whole numbers</h2>
 
 <p>A whole number and a decimal don't go together. Change one of them first:</p>
 
@@ -112,7 +114,7 @@ print_float(x +. 1.0)</code></pre>
 
 <p class="like"><strong>C, Python, Elixir, OCaml</strong>C knows the type of a variable, so it changes a whole number into a decimal when you mix them. Python and Elixir do so while the program runs. OCaml is as strict as edit, but it can see through the variables.</p>
 
-<h2 id="infinity-and-nan"><span class="number">15.4</span> Infinity and nan</h2>
+<h2 id="infinity-and-nan"><span class="number">17.4</span> Infinity and nan</h2>
 
 <pre><code class="edit">print_float(1.0 /. 0.0)
 nan = 0.0 /. 0.0

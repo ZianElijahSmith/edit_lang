@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html" aria-current="page">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,11 +37,11 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">10.</span> Memory</h1>
+<h1><span class="number">11.</span> Memory</h1>
 
 <p>Up to here, edit could be any friendly scripting language. From this chapter on, it isn't.</p>
 
-<h2 id="every-value-is-a-word"><span class="number">10.1</span> Every value is a word</h2>
+<h2 id="every-value-is-a-word"><span class="number">11.1</span> Every value is a word</h2>
 
 <p>A word is 64 bits. <code>10</code>, <code>"hello"</code>, <code>:ok</code>, <code>[1, 2]</code> and <code>true</code> are all one word:</p>
 
@@ -64,7 +66,7 @@ ello</samp></pre>
 
 <p>One difference with C: adding 1 always means one byte. C adds the size of what the pointer points to.</p>
 
-<h2 id="making-memory"><span class="number">10.2</span> Making memory</h2>
+<h2 id="making-memory"><span class="number">11.2</span> Making memory</h2>
 
 <p><code>allocate</code> gives you new memory, filled with 0. <code>store_word</code> puts a word there, and <code>load_word</code> reads one. A word is 8 bytes:</p>
 
@@ -98,7 +100,7 @@ free(numbers)</code></pre>
 
 <p class="note careful"><strong>Careful</strong> Nothing checks that you stay inside your memory. Writing past the end can break something else in your program, now or much later, as in C.</p>
 
-<h2 id="your-own-structure"><span class="number">10.3</span> Your own structure</h2>
+<h2 id="your-own-structure"><span class="number">11.3</span> Your own structure</h2>
 
 <p>Here a point is 16 bytes: x in the first 8, y in the next 8. This is what a struct in C or a tuple in Elixir is underneath:</p>
 
@@ -126,7 +128,7 @@ free(p)</code></pre>
 
 <p><code>02_lists_by_hand.edit</code> and <code>03_tuples_by_hand.edit</code> in the edit_lang folder build a linked list and tuples this way.</p>
 
-<h2 id="giving-memory-back"><span class="number">10.4</span> Giving memory back</h2>
+<h2 id="giving-memory-back"><span class="number">11.4</span> Giving memory back</h2>
 
 <p>Edit never cleans up memory by itself. It's a choice: you see where memory comes from, who has it, and when it goes back.</p>
 
@@ -171,7 +173,7 @@ round 2</samp></pre>
 
 <p class="note careful"><strong>Careful</strong> After <code>free(x)</code>, don't use <code>x</code> any more, and don't free it a second time.</p>
 
-<h2 id="bits"><span class="number">10.5</span> Bits</h2>
+<h2 id="bits"><span class="number">11.5</span> Bits</h2>
 
 <pre><code class="edit">x = 0xabcd
 
@@ -205,7 +207,7 @@ print(1 &lt;&lt; 10)</code></pre>
 <b>In [2]: </b><code>-256 &gt;&gt;&gt; 60</code>
 <samp>Out[2]: 15</samp></pre>
 
-<h2 id="reading-a-real-file"><span class="number">10.6</span> Reading a real file</h2>
+<h2 id="reading-a-real-file"><span class="number">11.6</span> Reading a real file</h2>
 
 <p>Every Linux program starts with the same header. <code>map_file</code> makes a file look like memory, and then you read it at fixed places:</p>
 

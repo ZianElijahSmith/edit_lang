@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html" aria-current="page">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,9 +37,9 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">14.</span> Programs, other machines, and the sandbox</h1>
+<h1><span class="number">16.</span> Programs, other machines, and the sandbox</h1>
 
-<h2 id="what-s-in-a-program"><span class="number">14.1</span> What's in a program</h2>
+<h2 id="what-s-in-a-program"><span class="number">16.1</span> What's in a program</h2>
 
 <p><code>elf_info</code> tells what a program or library is made of, and <code>elf_function</code> cuts one function out of it. To have something to look at, here's a small C program:</p>
 
@@ -91,7 +93,7 @@ disassemble(map_get(f, "code"), map_get(f, "processor"), map_get(f, "address"))<
 
 <p class="note"><strong>Note</strong> Do this with programs that you wrote, or that you have permission to take apart.</p>
 
-<h2 id="changing-a-program"><span class="number">14.2</span> Changing a program</h2>
+<h2 id="changing-a-program"><span class="number">16.2</span> Changing a program</h2>
 
 <p><code>elf_function</code> also says where the function is in the file. So you can write a changed copy. These six bytes are an x86-64 function that always gives 1:</p>
 
@@ -116,7 +118,7 @@ run_command("chmod +x open")</code></pre>
 
 <p><code>live_function(pid, path, name)</code> finds a function in a program that is running right now. With <code>open</code> on <code>/proc/PID/mem</code> you can then read and change its code in place, the way a debugger does. <code>13_live_patch.edit</code> is a whole example. It works for your own programs, and the kernel allows no more than that.</p>
 
-<h2 id="code-of-other-machines"><span class="number">14.3</span> Code of other machines</h2>
+<h2 id="code-of-other-machines"><span class="number">16.3</span> Code of other machines</h2>
 
 <p><code>disassemble</code> shows machine code. <code>instructions</code> gives the same as a list of maps, for your own program to work with:</p>
 
@@ -159,7 +161,7 @@ end</code></pre>
 
 <p class="like"><strong>Other languages</strong><code>find_texts</code> is the <code>strings</code> command, with the place of each text.</p>
 
-<h2 id="hardware"><span class="number">14.4</span> Hardware</h2>
+<h2 id="hardware"><span class="number">16.4</span> Hardware</h2>
 
 <p>On Linux a device is a file, so you know the functions already. This sends a line to a board on a USB serial port:</p>
 
@@ -176,7 +178,7 @@ close(port)</code></pre>
 
 <p><code>ioctl</code> sends control requests to a device, and <code>map_file</code> can put its registers into memory. <code>:locations</code> shows which devices this computer has, and which ones you may open.</p>
 
-<h2 id="melbox-code-you-don-t-trust-yet"><span class="number">14.5</span> melbox: code you don't trust yet</h2>
+<h2 id="melbox-code-you-don-t-trust-yet"><span class="number">16.5</span> melbox: code you don't trust yet</h2>
 
 <p>An edit program can do anything that you can do. To try one that you don't trust, there's a sandbox. It comes with edit, and it's named after Mel:</p>
 
@@ -207,7 +209,7 @@ just a harmless game
 --- melbox report ---
 ran:      edit_lang /home/ada/edit/stranger.edit
 result:   finished, exit code 0
-time:     0.007 s, peak memory 3.4 MB
+time:     0.007 s, peak memory 3.8 MB
 fences:   Landlock 6, seccomp, namespaces (user, network, IPC, UTS, mount: scratch folder in memory)
 
 files:
@@ -226,7 +228,7 @@ verdict:  tried to reach outside the sandbox (1 refused or blocked)</samp></pre>
 <p class="like"><strong>Python, Elixir</strong>Python and Elixir have nothing like this built in. You'd use a container or a virtual machine.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
-      <a rel="prev" href="builtins.html"><span>Previous</span> A brief tour of the builtins</a>
+      <a rel="prev" href="forensics.html"><span>Previous</span> Looking for traces: forensics</a>
       <a rel="next" href="decimals.html"><span>Next</span> Decimals: what to expect</a>
     </nav>
   </main>

@@ -30,6 +30,7 @@ static const char *const MOS[256] = {
     [0xf0] = "beq r", [0xf1] = "sbc j", [0xf5] = "sbc x", [0xf6] = "inc x", [0xf8] = "sed -", [0xf9] = "sbc Y", [0xfd] = "sbc X", [0xfe] = "inc X",
 };
 
+/* One 6502 instruction. The table MOS says for each first byte what it's called and how its value is written; that also says how long it is. */
 size_t decode_6502(Instruction *out) {
     uint8_t code = out->bytes[0];
     if (!MOS[code]) return 0;
@@ -78,10 +79,13 @@ static const char *const TURNS[8] = { "rlc", "rrc", "rl", "rr", "sla", "sra", "s
 
 typedef struct { Instruction *out; size_t at; bool too_short, gameboy; const char *index; int8_t distance; bool has_distance; char memory[16]; } Zilog;
 
+/* The next byte of the instruction. At the end of the data it notes "too short" and gives 0. */
 static unsigned next_byte(Zilog *z) {
     if (z->at >= z->out->left) { z->too_short = true; return 0; }
     return z->out->bytes[z->at++];
 }
+
+/* Two bytes as one number, the lower first. */
 static unsigned next_two(Zilog *z) { unsigned low = next_byte(z); return low | next_byte(z) << 8; }
 
 /* One of the 8 small registers. After a dd or fd byte h, l and (hl) are parts of ix or iy; "whole": h and l stay h and l. */
@@ -97,11 +101,17 @@ static const char *small(Zilog *z, unsigned number, bool whole) {
     bool x = z->index[1] == 'x';
     return number == 4 ? (x ? "ixh" : "iyh") : number == 5 ? (x ? "ixl" : "iyl") : EIGHT[number];
 }
+
+/* The name of a pair of registers. After the bytes dd or fd, hl means ix or iy. */
 static const char *pair(Zilog *z, unsigned number) { return number == 2 && z->index ? z->index : PAIRS[number]; }
 
+/* Notes where the instruction can go. */
 static void goes(Zilog *z, Flow flow, unsigned target) { z->out->flow = flow; z->out->target = target; }
+
+/* The goal of a short jump: a distance from the next instruction. */
 static unsigned relative(Zilog *z) { int8_t distance = (int8_t)next_byte(z); return (unsigned)(z->out->address + z->at + (uint64_t)(int64_t)distance) & 0xffff; }
 
+/* Instructions after the byte cb: about single bits. */
 static bool decode_cb(Zilog *z) {
     Instruction *out = z->out;
     const char *what = NULL;
@@ -116,6 +126,7 @@ static bool decode_cb(Zilog *z) {
     return true;
 }
 
+/* Instructions after the byte ed: the ones that the Z80 added. */
 static bool decode_ed(Zilog *z) {
     Instruction *out = z->out;
     unsigned code = next_byte(z), row = code >> 3 & 7;
@@ -182,6 +193,8 @@ static bool decode_only_gameboy(Zilog *z, unsigned code, bool *ok) {
     }
 }
 
+/* All the others. Their bits come in groups: the upper two, then three, then three. That's why "row" and "column" are written in octal in old
+ * manuals. */
 static bool decode_plain(Zilog *z, unsigned code) {
     Instruction *out = z->out;
     unsigned row = code >> 3 & 7, column = code & 7;
@@ -259,6 +272,7 @@ static bool decode_plain(Zilog *z, unsigned code) {
     }
 }
 
+/* One instruction of a Z80 or Game Boy. They share most, and the Game Boy uses some bytes for things of its own. */
 static size_t decode_zilog(Instruction *out, bool gameboy) {
     Zilog z = { .out = out, .gameboy = gameboy };
     unsigned code = next_byte(&z);

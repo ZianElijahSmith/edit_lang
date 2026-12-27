@@ -1,6 +1,10 @@
 EXTENDING EDIT_LANG WITH C
 ==========================
 
+(A package written in edit is something else, and needs no C: see "Packages" in
+LANGUAGE.txt, section 6. If your library has a package around it, others only have to
+write "import money".)
+
 There are two ways:
 
   A. Call a C library from an edit program. Nothing in edit_lang changes, and you
@@ -248,9 +252,11 @@ STEP 7. If it reaches outside the program (files, devices, the network, other pr
 add it to RULES in sandbox/src/check.c, so that "melbox check" tells people. If it makes
 a system call that no other builtin makes, try it with "melbox run" too.
 
-STEP 8. make test. Then make install.
+STEP 8. make test, and make test-memory, which finds C code that reads or writes past
+the end of something. Then make install.
 
-What there is for you in src/edit.h:
+src/edit.h is also the place to start reading edit_lang's own code: its first comment says
+what each file is for. What there is for a builtin in it:
 
   rt_error(rt, CALLER, "...", ...)   an error with the function and line that called it.
                                      It doesn't come back, so free your memory first.

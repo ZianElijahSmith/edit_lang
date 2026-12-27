@@ -31,6 +31,7 @@ typedef struct {
     int            part_count;
 } Image;
 
+/* Linux calls this for every file in memory (the program, and each library). It looks for the one that this function itself is in. */
 static int find_image(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size;
     Image *image = data;
@@ -51,6 +52,7 @@ static int find_image(struct dl_phdr_info *info, size_t size, void *data) {
     return 1;
 }
 
+/* Where this program is in memory. Found once, then kept. */
 static const Image *the_image(void) {
     static Image image;
     if (!image.inside) {
@@ -60,6 +62,7 @@ static const Image *the_image(void) {
     return &image;
 }
 
+/* Reads 4 bytes as a number, wherever they are. */
 static int32_t number_at(const uint8_t *place) { int32_t number; memcpy(&number, place, sizeof(number)); return number; }
 
 /* The bytes a function has, or 0. Each entry of the list is two distances from the list itself: to the function, and to what
@@ -148,6 +151,7 @@ static bool read_symbols(const char *path, Symbols *found) {
     return false;
 }
 
+/* The names in the program file, read when they're needed first. */
 static const Symbols *the_symbols(void) {
     static Symbols found;
     static bool looked;
@@ -162,6 +166,7 @@ static const Symbols *the_symbols(void) {
     return &found;
 }
 
+/* The name of the function at an address, or NULL. */
 static const char *symbol_name(uintptr_t address) {
     const Symbols *all = the_symbols();
     uintptr_t base = the_image()->base;
@@ -245,6 +250,7 @@ static int list_calls(const char *name, char *buffer, size_t size) {
     return count;
 }
 
+/* The machine code of a builtin. If it can take different numbers of values, it's several functions, and name/count says which. */
 OwnAnswer own_code_find(const char *name, OwnCode *own, char *error, size_t error_size) {
     static const Builtin PATCH = { "patch_hex", 3, true, (AnyFunction)rt_builtin_patch_byte, "rt_builtin_patch_byte" };   /* patch_byte and poke too: called for every byte */
     if (!name || !rt_could_be_address((int64_t)(uintptr_t)name) || rt_func_cell((int64_t)(uintptr_t)name)) return OWN_NOT;
@@ -287,6 +293,7 @@ OwnAnswer own_code_find(const char *name, OwnCode *own, char *error, size_t erro
 #define SMALLEST 1
 #endif
 
+/* Shows that code, with the names of what it calls. */
 void own_code_show(const OwnCode *own) {
     printf("%s--- " EDIT_MACHINE_NAME " [%s/%zu, one of edit's own, in C: %s, %zu bytes @ %p] ---%s\n", color(COLOR_INFO), own->builtin->name, own->builtin->arity,
            own->builtin->label, own->length, (const void *)own->code, color_end());

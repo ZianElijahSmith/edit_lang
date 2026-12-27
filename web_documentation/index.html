@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -39,7 +41,7 @@
 
 <p>Edit is a small programming language with raw 64-bit words, Elixir-like syntax, and one unusual talent: a program can change its own code while it runs. It compiles straight to machine code for x86-64 and ARM64 Linux.</p>
 
-<p>This tutorial starts at the beginning and ends with patching live machine code. The first nine chapters are enough for everyday programs. The chapters after that show what edit is really for: memory, binaries, machine code, and code that rewrites itself.</p>
+<p>This tutorial starts at the beginning and ends with patching live machine code. The first ten chapters are enough for everyday programs. The chapters after that show what edit is really for: memory, binaries, machine code, and code that rewrites itself.</p>
 
 <p>If you know Python, Elixir or C, you know part of edit already. Green boxes like this one say which part:</p>
 
@@ -55,7 +57,7 @@
   <li><a href="appetite.html">Whetting your appetite</a>
     <ul><li><a href="appetite.html#a-first-taste">A first taste</a></li><li><a href="appetite.html#what-edit-is-good-at">What edit is good at</a></li><li><a href="appetite.html#what-s-different-from-what-you-know">What's different from what you know</a></li><li><a href="appetite.html#who-was-mel">Who was Mel?</a></li></ul></li>
   <li><a href="prompt.html">Using the prompt</a>
-    <ul><li><a href="prompt.html#installing-edit-lang">Installing edit_lang</a></li><li><a href="prompt.html#starting-it">Starting it</a></li><li><a href="prompt.html#the-prompt">The prompt</a></li><li><a href="prompt.html#commands-of-the-prompt">Commands of the prompt</a></li><li><a href="prompt.html#your-first-file">Your first file</a></li><li><a href="prompt.html#arguments">Arguments</a></li></ul></li>
+    <ul><li><a href="prompt.html#installing-edit-lang">Installing edit_lang</a></li><li><a href="prompt.html#starting-it">Starting it</a></li><li><a href="prompt.html#the-prompt">The prompt</a></li><li><a href="prompt.html#commands-of-the-prompt">Commands of the prompt</a></li><li><a href="prompt.html#your-first-file">Your first file</a></li><li><a href="prompt.html#arguments">Arguments</a></li><li><a href="prompt.html#making-a-program-that-runs-by-itself">Making a program that runs by itself</a></li></ul></li>
   <li><a href="introduction.html">An informal introduction to edit</a>
     <ul><li><a href="introduction.html#using-edit-as-a-calculator">Using edit as a calculator</a></li><li><a href="introduction.html#variables">Variables</a></li><li><a href="introduction.html#decimals">Decimals</a></li><li><a href="introduction.html#text">Text</a></li><li><a href="introduction.html#lists">Lists</a></li><li><a href="introduction.html#first-steps-towards-programming">First steps towards programming</a></li></ul></li>
   <li><a href="control_flow.html">Choosing and looping</a>
@@ -66,6 +68,8 @@
     <ul><li><a href="data_structures.html#more-about-lists">More about lists</a></li><li><a href="data_structures.html#map-filter-and-reduce">map, filter and reduce</a></li><li><a href="data_structures.html#taking-a-list-apart">Taking a list apart</a></li><li><a href="data_structures.html#maps">Maps</a></li><li><a href="data_structures.html#binaries">Binaries</a></li></ul></li>
   <li><a href="modules.html">Modules and more than one file</a>
     <ul><li><a href="modules.html#grouping-functions">Grouping functions</a></li><li><a href="modules.html#using-another-file">Using another file</a></li><li><a href="modules.html#names-that-edit-fills-in">Names that edit fills in</a></li><li><a href="modules.html#a-program-that-s-also-a-library">A program that's also a library</a></li></ul></li>
+  <li><a href="packages.html">Packages: using other people's code</a>
+    <ul><li><a href="packages.html#importing-a-package">Importing a package</a></li><li><a href="packages.html#installing-a-package">Installing a package</a></li><li><a href="packages.html#before-you-run-it">Before you run it</a></li><li><a href="packages.html#keeping-the-same-version">Keeping the same version</a></li><li><a href="packages.html#import-or-load-file">import or load_file?</a></li><li><a href="packages.html#writing-a-package">Writing a package</a></li><li><a href="packages.html#testing-and-sharing-it">Testing and sharing it</a></li></ul></li>
   <li><a href="input_output.html">Input, output and files</a>
     <ul><li><a href="input_output.html#ways-to-print">Ways to print</a></li><li><a href="input_output.html#making-it-look-nice">Making it look nice</a></li><li><a href="input_output.html#reading-what-someone-types">Reading what someone types</a></li><li><a href="input_output.html#files">Files</a></li><li><a href="input_output.html#files-step-by-step">Files, step by step</a></li><li><a href="input_output.html#json">JSON</a></li><li><a href="input_output.html#the-web">The web</a></li></ul></li>
   <li><a href="errors.html">Errors</a>
@@ -78,6 +82,8 @@
     <ul><li><a href="machine_code.html#seeing-it">Seeing it</a></li><li><a href="machine_code.html#changing-one-byte">Changing one byte</a></li><li><a href="machine_code.html#changing-an-instruction">Changing an instruction</a></li><li><a href="machine_code.html#calling-an-address">Calling an address</a></li><li><a href="machine_code.html#the-other-machines">The other machines</a></li></ul></li>
   <li><a href="builtins.html">A brief tour of the builtins</a>
     <ul><li><a href="builtins.html#the-computer-and-its-files">The computer and its files</a></li><li><a href="builtins.html#running-other-programs">Running other programs</a></li><li><a href="builtins.html#time-and-chance">Time and chance</a></li><li><a href="builtins.html#what-this-computer-is">What this computer is</a></li><li><a href="builtins.html#a-small-web-server">A small web server</a></li><li><a href="builtins.html#functions-from-c">Functions from C</a></li></ul></li>
+  <li><a href="forensics.html">Looking for traces: forensics</a>
+    <ul><li><a href="forensics.html#a-fingerprint-first">A fingerprint first</a></li><li><a href="forensics.html#what-is-this-file">What is this file?</a></li><li><a href="forensics.html#when-did-it-happen">When did it happen?</a></li><li><a href="forensics.html#finding-what-was-deleted">Finding what was deleted</a></li><li><a href="forensics.html#looking-for-patterns">Looking for patterns</a></li><li><a href="forensics.html#a-computer-that-s-running">A computer that's running</a></li><li><a href="forensics.html#a-whole-case">A whole case</a></li><li><a href="forensics.html#words-that-are-used-in-reports">Words that are used in reports</a></li></ul></li>
   <li><a href="other_code.html">Programs, other machines, and the sandbox</a>
     <ul><li><a href="other_code.html#what-s-in-a-program">What's in a program</a></li><li><a href="other_code.html#changing-a-program">Changing a program</a></li><li><a href="other_code.html#code-of-other-machines">Code of other machines</a></li><li><a href="other_code.html#hardware">Hardware</a></li><li><a href="other_code.html#melbox-code-you-don-t-trust-yet">melbox: code you don't trust yet</a></li></ul></li>
   <li><a href="decimals.html">Decimals: what to expect</a>

@@ -40,8 +40,10 @@ static const Location LOCATIONS[] = {
 };
 #define LOCATION_COUNT (sizeof(LOCATIONS) / sizeof(LOCATIONS[0]))
 
+/* Location number "index", or NULL past the end: for going through all of them. */
 const Location *location_at(size_t index) { return index < LOCATION_COUNT ? &LOCATIONS[index] : NULL; }
 
+/* Finds one by its name, like __pci__. */
 const Location *find_location(const char *name) {
     for (size_t i = 0; i < LOCATION_COUNT; i++) if (strcmp(LOCATIONS[i].name, name) == 0) return &LOCATIONS[i];
     return NULL;

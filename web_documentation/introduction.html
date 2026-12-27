@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -123,15 +125,15 @@
 <p>A text stands between double quotes. <code>print_string</code> shows it:</p>
 
 <pre class="session"><b>In [1]: </b><code>name = "Ada"</code>
-<samp>Out[1]: 93872357721088  "Ada"</samp>
+<samp>Out[1]: 94244679480320  "Ada"</samp>
 <b>In [2]: </b><code>print_string(name)</code>
 <samp>Ada</samp>
 <b>In [3]: </b><code>"hello " &lt;&gt; "world"</code>
-<samp>Out[3]: 93872357722352  "hello world"</samp>
+<samp>Out[3]: 94244679481584  "hello world"</samp>
 <b>In [4]: </b><code>string_length("hello")</code>
 <samp>Out[4]: 5</samp>
 <b>In [5]: </b><code>string_repeat("ha", 3)</code>
-<samp>Out[5]: 93872357722448  "hahaha"</samp></pre>
+<samp>Out[5]: 94244679481680  "hahaha"</samp></pre>
 
 <p class="like"><strong>Elixir</strong>Like Elixir, edit joins texts with <code>&lt;&gt;</code>: <code>"hello " &lt;&gt; "world"</code>.</p>
 
@@ -166,15 +168,15 @@ of three lines.</samp></pre>
 <p>You can take texts apart. Letters are counted from 0:</p>
 
 <pre class="session"><b>In [1]: </b><code>word = "machine"</code>
-<samp>Out[1]: 94217876857856  "machine"</samp>
+<samp>Out[1]: 94747156882432  "machine"</samp>
 <b>In [2]: </b><code>string_slice(word, 0, 4)</code>
-<samp>Out[2]: 94217876857824  "mach"</samp>
+<samp>Out[2]: 94747156882400  "mach"</samp>
 <b>In [3]: </b><code>string_byte(word, 0)</code>
 <samp>Out[3]: 109</samp>
 <b>In [4]: </b><code>string_find(word, "chin")</code>
 <samp>Out[4]: 2</samp>
 <b>In [5]: </b><code>string_upper(word)</code>
-<samp>Out[5]: 94217876859184  "MACHINE"</samp></pre>
+<samp>Out[5]: 94747156883760  "MACHINE"</samp></pre>
 
 <p><code>string_slice</code> takes the place to start, and how many letters. <code>string_byte</code> gives a letter as its number: 109 is <code>m</code>.</p>
 
@@ -198,17 +200,17 @@ of three lines.</samp></pre>
 <p>A list holds values in order:</p>
 
 <pre class="session"><b>In [1]: </b><code>squares = [1, 4, 9, 16]</code>
-<samp>Out[1]: 94351567721440  [1, 4, 9, 16]</samp>
+<samp>Out[1]: 94733905576928  [1, 4, 9, 16]</samp>
 <b>In [2]: </b><code>list_get(squares, 0)</code>
 <samp>Out[2]: 1</samp>
 <b>In [3]: </b><code>list_length(squares)</code>
 <samp>Out[3]: 4</samp>
 <b>In [4]: </b><code>list_add(squares, 25)</code>
-<samp>Out[4]: 94351567721440  [1, 4, 9, 16, 25]</samp>
+<samp>Out[4]: 94733905576928  [1, 4, 9, 16, 25]</samp>
 <b>In [5]: </b><code>list_set(squares, 0, 100)</code>
-<samp>Out[5]: 94351567721440  [100, 4, 9, 16, 25]</samp>
+<samp>Out[5]: 94733905576928  [100, 4, 9, 16, 25]</samp>
 <b>In [6]: </b><code>squares</code>
-<samp>Out[6]: 94351567721440  [100, 4, 9, 16, 25]</samp></pre>
+<samp>Out[6]: 94733905576928  [100, 4, 9, 16, 25]</samp></pre>
 
 <p class="like"><strong>Python, Elixir</strong>Like a list in Python, a list in edit changes in place and can hold anything. The names are longer: <code>list_get(x, 0)</code> is Python's <code>x[0]</code>, and <code>list_add(x, 5)</code> is <code>x.append(5)</code>. Lists in Elixir never change.</p>
 

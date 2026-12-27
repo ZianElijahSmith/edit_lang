@@ -27,6 +27,7 @@ static const Processor PROCESSORS[] = {
 };
 #define PROCESSOR_COUNT (sizeof(PROCESSORS) / sizeof(PROCESSORS[0]))
 
+/* Adds to the text of an instruction, written like printf. The functions for each processor use it as "say". */
 void instruction_say(Instruction *out, const char *format, ...) {
     va_list arguments;
     va_start(arguments, format);
@@ -72,6 +73,8 @@ typedef struct {
     bool is_constant;
 } Walk;
 
+/* Takes the next instruction. A walk goes through the bytes from start to end. Bytes that aren't an instruction are shown as data, and it goes
+ * on behind them. */
 static bool walk_next(Walk *walk) {
     walk->at += walk->now_length;
     if (walk->at >= walk->length || rt_stop_wanted()) return false;
@@ -113,12 +116,15 @@ static bool walk_next(Walk *walk) {
     return true;
 }
 
+/* Starts a walk. "constants" notes which bytes the code loads as numbers, so they aren't taken for instructions later. */
 static Walk walk_bytes(const Processor *processor, const uint8_t *bytes, size_t length, uint64_t address) {
     Walk walk = { .processor = processor, .bytes = bytes, .length = length, .start = address };
     walk.constants = rt_take_memory(walk.length + 1);
     memset(walk.constants, 0, walk.length + 1);
     return walk;
 }
+
+/* The same for a binary from a program. */
 static Walk walk_start(const Processor *processor, int64_t code, int64_t address) {
     return walk_bytes(processor, (const uint8_t *)(uintptr_t)code, rt_text_length((const char *)(uintptr_t)code), (uint64_t)address);
 }
@@ -134,6 +140,7 @@ static bool constant_of(const Walk *walk, uint64_t *number) {
     return true;
 }
 
+/* Prints a line for each instruction. */
 static int64_t show_walk(Walk walk, NoteMaker make_note, void *context) {
     const Processor *processor = walk.processor;
     uint64_t pages[32] = { 0 };
@@ -166,11 +173,13 @@ static int64_t show_walk(Walk walk, NoteMaker make_note, void *context) {
     return count;
 }
 
+/* Behind disassemble(code, processor). */
 static int64_t show_instructions(Runtime *rt, void *caller, int64_t code, int64_t name, int64_t address) {
     const Processor *processor = check(rt, caller, "disassemble", code, name, address);
     return processor ? show_walk(walk_start(processor, code, address), NULL, NULL) : 0;
 }
 
+/* For inspect_asm and :elf: the same, with a note behind each line where "make_note" has one. */
 bool disassemble_with_notes(const char *name, const uint8_t *bytes, size_t length, uint64_t address, NoteMaker make_note, void *context) {
     for (size_t i = 0; i < PROCESSOR_COUNT; i++) {
         if (strcmp(PROCESSORS[i].name, name) != 0) continue;
@@ -186,6 +195,7 @@ bool disassemble_with_notes(const char *name, const uint8_t *bytes, size_t lengt
  * anything that can leave. */
 typedef struct { uint64_t address; size_t length; Flow flow; int64_t target; bool starts, code; } Step;
 
+/* Does the code not simply go on after this instruction? */
 static bool is_leaving(Flow flow) { return flow == FLOW_JUMP || flow == FLOW_BRANCH || flow == FLOW_RETURN || flow == FLOW_STOP; }
 
 /* The step at this address, or count. They're in order. */
@@ -198,6 +208,7 @@ static size_t step_at(const Step *steps, size_t count, uint64_t address) {
     return low < count && steps[low].address == address ? low : count;
 }
 
+/* Behind code_blocks: first it notes every place that something jumps to, then it cuts the code there and after each jump. */
 static int64_t blocks_of(Runtime *rt, void *caller, int64_t code, int64_t name, int64_t address) {
     static const char *const ENDS[] = { "next", "jump", "branch", "next", "return", "next", "stop", "unknown" };
     const Processor *processor = check(rt, caller, "code_blocks", code, name, address);
@@ -251,6 +262,7 @@ static int64_t blocks_of(Runtime *rt, void *caller, int64_t code, int64_t name, 
 int64_t rt_builtin_code_blocks(Runtime *rt, int64_t code, int64_t name)                     { return blocks_of(rt, CALLER, code, name, 0); }
 int64_t rt_builtin_code_blocks_at(Runtime *rt, int64_t code, int64_t name, int64_t address) { return blocks_of(rt, CALLER, code, name, address); }
 
+/* Behind instructions(code, processor): a list of maps. */
 static int64_t list_code(Runtime *rt, void *caller, int64_t code, int64_t name, int64_t address) {
     static const char *const FLOWS[] = { "next", "jump", "branch", "call", "return", "next", "stop", "unknown" };
     const Processor *processor = check(rt, caller, "instructions", code, name, address);
@@ -299,5 +311,6 @@ static int64_t find_texts(Runtime *rt, void *caller, int64_t binary, int64_t sho
 int64_t rt_builtin_find_texts(Runtime *rt, int64_t binary)                       { return find_texts(rt, CALLER, binary, 4); }
 int64_t rt_builtin_find_texts_from(Runtime *rt, int64_t binary, int64_t shortest) { return find_texts(rt, CALLER, binary, shortest); }
 
+/* The same bits, read as a number that can be negative. */
 int64_t rt_builtin_signed_8(int64_t value)  { return (int8_t)value; }
 int64_t rt_builtin_signed_16(int64_t value) { return (int16_t)value; }

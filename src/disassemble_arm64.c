@@ -16,6 +16,7 @@ static const char *const EXTENDS[8] = { "uxtb", "uxth", "uxtw", "uxtx", "sxtb", 
 
 /* Register 31 is either the stack pointer or a zero: the instruction decides */
 typedef struct { char text[8]; } Name;
+/* The name of a register: x is all 64 bits of it, w the lower 32. Number 31 is sp or the zero register; the instruction decides. */
 static Name name_of(bool wide, unsigned number, bool stack) {
     Name name;
     if (number == 31) snprintf(name.text, sizeof(name.text), "%s", stack ? (wide ? "sp" : "wsp") : wide ? "xzr" : "wzr");
@@ -25,11 +26,14 @@ static Name name_of(bool wide, unsigned number, bool stack) {
 #define R(wide, number) name_of(wide, number, false).text
 #define SP(wide, number) name_of(wide, number, true).text
 
+/* A number as ARM writes it, with a #. Big ones in hex. */
 static void say_number(Instruction *out, uint64_t number) { if (number < 1000) say("#%u", (unsigned)number); else say("#0x%llx", (unsigned long long)number); }
 static void say_signed(Instruction *out, int64_t number) {
     if (number > -1000 && number < 1000) say("#%d", (int)number);
     else say("#%s0x%llx", number < 0 ? "-" : "", number < 0 ? 0ULL - (unsigned long long)number : (unsigned long long)number);
 }
+
+/* Writes where a jump goes, and notes it. */
 static void say_target(Instruction *out, int64_t distance, Flow flow) {
     out->target = (int64_t)((out->address + (uint64_t)distance) & 0xffffffffffff);
     out->flow = flow;
@@ -57,6 +61,7 @@ static bool move_makes(bool wide, uint64_t number) {
     return false;
 }
 
+/* Calculations with a number in the instruction: add x0, x1, #5. BITS(a, b) means the bits from a down to b, counted as in ARM's manual. */
 static bool with_numbers(Instruction *out, uint32_t w) {
     bool wide = BIT(31);
     unsigned d = BITS(4, 0), n = BITS(9, 5);
@@ -132,6 +137,7 @@ static bool with_numbers(Instruction *out, uint32_t w) {
     }
 }
 
+/* Instructions for the system: hints, barriers, registers of the processor. */
 static bool of_the_system(Instruction *out, uint32_t w) {
     unsigned what = BITS(11, 5);
     if ((w & 0xfffff01f) == 0xd503201f) {
@@ -179,6 +185,7 @@ static bool of_the_system(Instruction *out, uint32_t w) {
     return false;
 }
 
+/* Jumps, calls and returns. */
 static bool jumps(Instruction *out, uint32_t w) {
     if (BITS(30, 26) == 5) {
         say("%s ", BIT(31) ? "bl" : "b");
@@ -229,6 +236,7 @@ static Name value_name(bool vector, unsigned size, bool wide, unsigned number) {
     return name;
 }
 
+/* Loading and storing several vectors at once. */
 static bool vectors_in_memory(Instruction *out, uint32_t w) {
     static const char *const SIZES[8] = { "8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d" };
     static const struct { uint8_t opcode, registers, step; } FORMS[] = { { 0, 4, 4 }, { 2, 4, 1 }, { 4, 3, 3 }, { 6, 3, 1 }, { 7, 1, 1 }, { 8, 2, 2 }, { 10, 2, 1 } };
@@ -258,6 +266,7 @@ static void say_hint(Instruction *out, unsigned what) {
     if (what >> 3 < 3 && (what >> 1 & 3) < 3) say("%sl%u%s, ", FOR[what >> 3], (what >> 1 & 3) + 1, what & 1 ? "strm" : "keep"); else say("#%u, ", what);
 }
 
+/* Loading and storing: one register or two, and all the ways to write an address. */
 static bool memory(Instruction *out, uint32_t w) {
     unsigned size = BITS(31, 30), t = BITS(4, 0), n = BITS(9, 5), t2 = BITS(14, 10), s = BITS(20, 16);
     bool vector = BIT(26);
@@ -358,6 +367,7 @@ static bool memory(Instruction *out, uint32_t w) {
     return true;
 }
 
+/* Calculations with registers only. */
 static bool with_registers(Instruction *out, uint32_t w) {
     bool wide = BIT(31);
     unsigned d = BITS(4, 0), n = BITS(9, 5), m = BITS(20, 16), what = BITS(30, 29), amount = BITS(15, 10);
@@ -468,6 +478,7 @@ static double short_decimal(unsigned bits) {
     return bits & 0x80 ? -number : number;
 }
 
+/* Calculations with decimals. */
 static bool decimals(Instruction *out, uint32_t w) {
     unsigned type = BITS(23, 22), d = BITS(4, 0), n = BITS(9, 5), m = BITS(20, 16);
     const char size = "sd?h"[type];
@@ -711,6 +722,8 @@ static bool vectors(Instruction *out, uint32_t w) {
     return false;
 }
 
+/* One instruction. The bits 28 to 25 say which group it's in, and one of the functions above takes it apart. false from there means that it
+ * isn't one. */
 size_t decode_arm64(Instruction *out) {
     if (out->left < 4) return 0;
     uint32_t w = (uint32_t)out->bytes[0] | (uint32_t)out->bytes[1] << 8 | (uint32_t)out->bytes[2] << 16 | (uint32_t)out->bytes[3] << 24;

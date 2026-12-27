@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   var keywords = "def defmodule do end if unless else cond case when while break return once for in try rescue " +
-    "continue func lambda alter bake and or not true false nil";
+    "continue func lambda alter bake import and or not true false nil";
   var rules = [
     ["c", /#[^\n]*/y],                                              // a comment
     ["s", /"""[\s\S]*?"""|"(?:\\[\s\S]|#\{(?:[^{}"]|"[^"]*"|\{[^}]*\})*\}|[^"\\])*"/y],   // a text, with #{...} in it

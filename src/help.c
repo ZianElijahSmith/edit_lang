@@ -26,6 +26,7 @@ static const Topic TOPICS[] = {
     { "change",   "Changing code while it runs (:f names the function f, and :f/2 the one with 2 parameters)" },
     { "library",  "C libraries (EXTENDING.txt shows how to write one, and how to add to edit itself)" },
     { "machine",  "Machine code of your functions, and of edit's own: inspect_asm(:source), with the colon (source alone would be a variable)" },
+    { "forensics", "Forensics: what happened on a computer, from what is left on it. Nothing here writes to what it reads" },
     { "reverse",  "Reverse engineering: code of 8-bit, 16-bit, 32-bit and 64-bit machines" },
 };
 #define TOPIC_COUNT (sizeof(TOPICS) / sizeof(TOPICS[0]))
@@ -79,6 +80,7 @@ static const HelpEntry ENTRIES[] = {
     { "program", "argument(n)",          NULL, "word n after the file name on the command line (0 is the first), or 0" },
     { "program", "argument_count()",     NULL, "how many words there are after the file name" },
     { "program", "exit(code)",           NULL, "ends the program with this code, 0 to 255; at the prompt it only leaves edit when you type it there yourself" },
+    { "program", "import money", "import", "uses a package: runs money.edit, or money/money.edit, the first time. It's found next to this file, in packages, in EDIT_PATH, or with your own packages" },
     { "program", "load_file(path)",      NULL, "runs another file here: its functions and @attributes stay" },
     { "program", "raise(text)",          NULL, "stops with this error, or goes to the rescue of the try around it. A number becomes its text" },
     { "program", "assert(condition)", NULL, "stops with an error that shows both sides, if the condition is false: assert(add(2, 3) == 5)" },
@@ -205,6 +207,8 @@ static const HelpEntry ENTRIES[] = {
     { "system", "time_milliseconds()",   NULL, "the same in milliseconds: to measure how long something takes" },
     { "system", "format_time(seconds)", NULL, "a moment as a text: format_time(time()) is like \"2026-12-26 09:30:00\"" },
     { "system", "format_time(seconds, format)", NULL, "as you like it: format_time(time(), \"%H:%M\")" },
+    { "system", "format_time_utc(seconds)", NULL, "the same moment in UTC, which is the same everywhere: for logs and reports" },
+    { "system", "format_time_utc(seconds, format)", NULL, "as you like it" },
     { "system", "sleep(milliseconds)",   NULL, "waits: sleep(1000) is a second" },
     { "system", "random(limit)",         NULL, "a number from 0 to limit - 1: random(6) + 1 is a die" },
     { "system", "environment(name)",     NULL, "a setting of the shell, like environment(\"HOME\"), or nil" },
@@ -274,6 +278,28 @@ static const HelpEntry ENTRIES[] = {
     { "reverse", "live_function(pid, path, name)", NULL, "where that function is in a running program, to read or change it in place" },
     { "reverse", "find_texts(binary)", NULL, "the texts of 4 letters or more in it: a map from the position to the text" },
     { "reverse", "find_texts(binary, shortest)", NULL, "the same with your own shortest length" },
+
+    { "forensics", "hash(data, method)", NULL, "a fingerprint of a text or binary: hash(\"abc\", \"sha256\"). The method is md5, sha1, sha256, sha512 or crc32" },
+    { "forensics", "hash_file(path, method)", NULL, "the same for a file of any size, like sha256sum" },
+    { "forensics", "file_info(path)", NULL, "who owns a file, its rights, size and four times, as a map" },
+    { "forensics", "file_type(file)", NULL, "what a file really is, by its bytes and not by its name: \"png\", \"docx\", \"elf\", ..., \"unknown\". A path or a binary" },
+    { "forensics", "find_files(file)", NULL, "the files hidden in a disk image or other file, also deleted ones: a list of maps with \"offset\", \"length\" and \"type\"" },
+    { "forensics", "disk_partitions(file)", NULL, "how a disk is divided: a list of maps with \"number\", \"start\", \"length\", \"type\" and \"name\"" },
+    { "forensics", "find_pattern(file, pattern)", NULL, "every place with these bytes: find_pattern(\"a.img\", \"7f 45 4c 46 ?? 01\"), where ? is any digit" },
+    { "forensics", "find_wide_texts(binary)", NULL, "like find_texts, for the way Windows writes texts: with two bytes for each letter" },
+    { "forensics", "find_wide_texts(binary, shortest)", NULL, "the same with your own shortest length" },
+    { "forensics", "compare_bytes(a, b)", NULL, "where two binaries differ: a list of maps with \"offset\" and \"length\"; [] when they are the same" },
+    { "forensics", "entropy(data)", NULL, "how much disorder there is, from 0.0 to 8.0: above 7.9 it is packed or encrypted" },
+    { "forensics", "bytes_to_hex(data)", NULL, "the bytes as hex digits: \"7f454c46\"" },
+    { "forensics", "hex_to_bytes(text)", NULL, "a binary of hex digits; spaces and colons between the bytes are fine" },
+    { "forensics", "bytes_to_base64(data)", NULL, "the bytes as base64, the letters that mail and web pages use for them" },
+    { "forensics", "base64_to_bytes(text)", NULL, "a binary of base64" },
+    { "forensics", "xor_bytes(data, key)", NULL, "mixes the data with a key (a text, a binary, or a number up to 255). Doing it again takes it off" },
+    { "forensics", "memory_regions(pid)", NULL, "the pieces of memory of a running program: a list of maps with \"address\", \"length\", \"rights\", \"offset\" and \"path\"" },
+    { "forensics", "memory_regions()", NULL, "those of this program itself" },
+    { "forensics", "read_memory(pid, address, length)", NULL, "the bytes there in a running program, as a binary" },
+    { "forensics", "network_connections()", NULL, "the connections of this computer, and the ports that are open: a list of maps with \"address\", \"port\", \"state\", \"pid\", ..." },
+    { "forensics", "time_from(value, system)", NULL, "a time that another system wrote, as our seconds: system is \"windows\", \"chrome\", \"firefox\", \"apple\", \"mac\", \"dos\", \"milliseconds\" or \"nanoseconds\"" },
 };
 #define ENTRY_COUNT (sizeof(ENTRIES) / sizeof(ENTRIES[0]))
 
@@ -289,12 +315,14 @@ static bool has_word(const char *words, const char *name) {
     return false;
 }
 
+/* Is this the help for this name? */
 static bool entry_is(const HelpEntry *entry, const char *name) {
     size_t length = strlen(name);
     if (entry->words) return has_word(entry->words, name);
     return strncmp(entry->usage, name, length) == 0 && entry->usage[length] == '(';
 }
 
+/* The help for a name, or NULL. */
 static const HelpEntry *find_entry(const char *name) {
     for (size_t i = 0; i < ENTRY_COUNT; i++) if (*name && entry_is(&ENTRIES[i], name)) return &ENTRIES[i];
     return NULL;
@@ -304,6 +332,7 @@ const char *help_topic(size_t index) { return index < TOPIC_COUNT ? TOPICS[index
 
 /* Collects names into a growing space-separated text, for __builtins__. */
 typedef struct { char *text; size_t length, capacity; } NameList;
+/* Adds a name to a list like "a, b, c". */
 static void name_list_add(void *context, const char *name) {
     NameList *list = context;
     size_t need = list->length + strlen(name) + 2;
@@ -318,6 +347,7 @@ static void name_list_add(void *context, const char *name) {
     list->text[list->length] = '\0';
 }
 
+/* __builtins__: the names of all builtins. Made once, then kept. */
 int64_t rt_builtins_text(Runtime *rt) {
     if (rt->builtins_text) return (int64_t)(uintptr_t)rt->builtins_text;
     NameList list = { 0 };
@@ -330,6 +360,7 @@ int64_t rt_builtins_text(Runtime *rt) {
     return (int64_t)(uintptr_t)rt->builtins_text;
 }
 
+/* Calls "visit" for each builtin once, also if it can take different numbers of values. */
 void help_each_name(void (*visit)(void *context, const char *name), void *context) {
     for (size_t i = 0; i < ENTRY_COUNT; i++) {
         if (strcmp(ENTRIES[i].topic, "language") == 0) continue;
@@ -348,9 +379,11 @@ void help_each_name(void (*visit)(void *context, const char *name), void *contex
     }
 }
 
+/* Does this builtin take a text? It looks at the names of the parameters in the help, so a new one with a text needs a name from this list.
+ * Hints for mistakes use it. */
 bool help_takes_text(const char *name, int arity) {
     static const char *const TEXTS[] = { "text", "part", "old", "new", "separator", "filler", "path", "new_path", "name", "command",
-                                         "format", "host", "address", "method", "url", "headers", "body", "certificate", "key", "processor" };
+                                         "format", "host", "address", "method", "url", "headers", "body", "certificate", "key", "processor", "pattern" };
     if (strcmp(name, "<>") == 0) return true;
     if (strncmp(name, "map_", 4) == 0) return false;               /* a key of a map can be a number */
     bool about_texts = strncmp(name, "string_", 7) == 0;            /* string_equal(a, b) */
@@ -373,6 +406,7 @@ bool help_takes_text(const char *name, int arity) {
     return false;
 }
 
+/* One line about a name, for Tab at the prompt. */
 bool help_describe(const char *name, char *buffer, size_t size) {
     const Location *location = find_location(name);
     if (location) { snprintf(buffer, size, "%s  \"%s\": %s", name, location_path(location), location->text); return true; }
@@ -382,6 +416,7 @@ bool help_describe(const char *name, char *buffer, size_t size) {
     return true;
 }
 
+/* One line of help: how it's written, and what it does, in columns. */
 static void show_entry(const HelpEntry *entry) {
     int length = (int)strlen(entry->usage);
     fputs("  ", stdout);
@@ -424,11 +459,13 @@ static void show_detail(const HelpDetail *detail) {
     show_wrapped(detail->see);
 }
 
+/* All of one topic. */
 static void show_topic(const Topic *topic) {
     printf("%s%s%s\n", color(COLOR_INFO), topic->title, color_end());
     for (size_t i = 0; i < ENTRY_COUNT; i++) if (strcmp(ENTRIES[i].topic, topic->name) == 0) show_entry(&ENTRIES[i]);
 }
 
+/* :help all */
 void help_show_all(void) {
     for (size_t i = 0; i < TOPIC_COUNT; i++) {
         if (i) putchar('\n');
@@ -439,6 +476,7 @@ void help_show_all(void) {
 /* How to call each of edit's own functions, by topic, as many on a line as fit. */
 static void show_heading(const char *title);
 
+/* All names by topic, as many in a line as fit. */
 static void print_functions_catalog(void) {
     size_t columns = screen_columns() < 100 ? screen_columns() : 100;
     for (size_t i = 0; i < TOPIC_COUNT; i++) {
@@ -467,6 +505,7 @@ static void print_functions_catalog(void) {
     }
 }
 
+/* :functions */
 void help_show_functions(void) {
     print_functions_catalog();
     printf("%s(:help NAME explains one. :history functions lists yours)%s\n", color(COLOR_INFO), color_end());
@@ -480,6 +519,7 @@ static const char *keyword_description(const char *word) {
         { "alter",     "replace a function with new machine code while it runs" },
         { "bake",      "put a value, as it is now, into the code that alter builds" },
         { "once",      "run a block only the first time it is reached" },
+        { "import",    "use a package: its functions are there from then on" },
         { "if",        "run a branch when a test is true" },
         { "unless",    "run a branch when a test is false" },
         { "cond",      "take the first branch whose test is true" },
@@ -569,8 +609,10 @@ void help_show_builtins(Runtime *rt) {
     printf("%s(:help NAME explains one)%s\n", color(COLOR_INFO), color_end());
 }
 
+/* A line in the color of titles. */
 static void show_heading(const char *text) { printf("%s%s%s\n", color(COLOR_INFO), text, color_end()); }
 
+/* :variables, with the value of each right now. */
 void help_show_special_names(Runtime *rt) {
     static const struct { const char *name, *text; } NAMES[] = {
         { "true",   "1" },
@@ -672,6 +714,7 @@ bool help_show_command(const char *name) {
     return found;
 }
 
+/* :help without a name: the first things to know. */
 void help_show(void) {
     static const char *const FIRST[] = {
         "  def add(x, y) do: x + y",
@@ -748,6 +791,7 @@ static int name_distance(const char *a, const char *b) {
     return last[b_length];
 }
 
+/* Keeps a name if it's closer to what was typed than those before. Short names have to match better, or everything would be close. */
 void closest_offer(Closest *closest, const char *candidate) {
     size_t length = strlen(closest->wanted);
     int most = length < 3 ? 0 : length < 6 ? 1 : 2;
@@ -757,6 +801,7 @@ void closest_offer(Closest *closest, const char *candidate) {
     snprintf(closest->name, sizeof(closest->name), "%s", candidate);
 }
 
+/* Offers all functions there are. */
 static void offer_functions(Runtime *rt, Closest *closest, bool only_own) {
     for (int i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) closest_offer(closest, rt->cells[i]->name);
     for (size_t i = 0; i < ENTRY_COUNT && !only_own; i++) {
@@ -817,6 +862,7 @@ static const char *in_a_module(Runtime *rt, const char *name) {
     return NULL;
 }
 
+/* For a call of something that doesn't exist: what was probably meant? It goes from the most certain reason to a guess. */
 void hint_for_call(Runtime *rt, const char *name, char *buffer, size_t size) {
     buffer[0] = '\0';
     const char *in_module = in_a_module(rt, name);
@@ -867,6 +913,7 @@ void describe_argument_count(const char *name, size_t got, char *buffer, size_t 
 
 /* ---------- :help NAME ---------- */
 
+/* :help TOPIC */
 bool help_show_topic(Runtime *rt, const char *name) {
     if (strcmp(name, "all") == 0) { help_show_all(); return true; }
     for (size_t i = 0; i < TOPIC_COUNT; i++) {

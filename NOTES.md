@@ -225,9 +225,29 @@ The ideas come from ERESI, a set of tools for ELF files, debugging and tracing. 
 - **A running program you own.** `live_function(pid, path, name)` finds where a function of a program that's already running sits in its memory this run (it reads `/proc/PID/maps` and the file; the load address differs every time). `open` on `/proc/PID/mem` then reads or rewrites its code in place — live patching, the way a debugger works. The kernel allows it only for your own programs, or as root. It goes by the function's offset in the file, so it's the same arithmetic for a fixed-address program and one loaded anywhere.
 - **Left out on purpose:** reaching into a program you don't own or the kernel, and hiding a change from the program or from the tools that look at it. Edit changes itself, its own files, and programs you run or are allowed to.
 
+## 2026-12-27: `--build`, a program that runs by itself
+
+- **The compiler comes along.** A built program is a copy of `edit_lang` with the text of its files behind it. Machine code alone would be smaller, but `alter`, `rewrite`, `source` and `revert` need the compiler and the source while the program runs, and they are what Edit is for. Compiling at the start takes about a millisecond.
+- **A mark in the program says where the text is** (`g_built` in `src/build.c`). `--build` fills in two numbers behind it in the copy. An ordinary `edit_lang` sees a 0 there, and never opens its own file, so nothing changes for it or for melbox.
+- **Files keep their names, not their places.** They're kept as seen from the folder of the first file (`lib/lists.edit`), so the program doesn't tell where it was built, and `load_file` finds them as if they lay next to the program.
+- **Only written-out paths are put in.** A path that's put together while the program runs can't be known. `--build` says so instead of guessing.
+
+## 2026-12-27: `import`, forensics, and a crash that wasn't one
+
+- **A package is a file, not a format.** `import money` runs `money.edit` or `money/money.edit`, and `src/packages.c` only decides where to look. No list of packages, no version numbers, no installer: `git` does that better. If a tool for it comes one day, it only has to put folders in the right place.
+- **The file's own folder comes first**, so a package finds its own parts, also if another package has a file with the same name. That also means a file next to a program can hide a package with its name, as in Python.
+- **Once, by the file and not by the name.** Files are told apart by their device and inode, so a package that's reached by two paths still runs once. A file that stops with an error doesn't count as imported.
+- **`import` is a word of the language and becomes a call of a builtin** (`EXPR_CALL "import"`), so both code generators got it for free.
+- **`src/forensics.c` treats every file as an attack.** Every number is read by a function that knows where the file ends. 12 million damaged files went through `file_types.c` with AddressSanitizer without a problem. Files are opened without changing their "last read" time where Linux allows that (`O_NOATIME`).
+- **`list_sort(list, func)` didn't crash.** With clang's `-fsanitize=undefined`, about one run in fifty did. Its "function" check reads the 8 bytes *in front of* every function that's called through a pointer. Edit's functions have nothing there, and one that starts a page has no memory there at all. An ordinary build has no such check: 0 crashes in 3,000 runs. `make test-memory` leaves that check out (`-fno-sanitize=function`): 0 in 800.
+- **1,900 operators in a row** failed only with AddressSanitizer too, because it makes the stack frames of C much bigger. `make test-memory` uses a stack of 64 MB.
+
 ## Known Gaps and Open Questions
+
+- **Packages have no versions.** `import` takes whatever is in the folder. A program that needs a certain version keeps a copy of it in `packages/`.
 
 - **Error locations after tail calls:** "called from" names the caller's caller because a tail jump doesn't push a new return address.
 - **Dynamic string lifetime:** Strings created by `<>` or `#{}` inside loops stay allocated unless freed with `free(s)`.
 - **Clause prepending syntax:** The engine already has `EXPR_CLAUSE_PREPEND`, but Edit's Elixir-like syntax doesn't expose an operator for it yet.
+- **Machine code in a built program:** it holds source text, and compiles at the start. Putting the machine code itself in the file would need a list of every address in it, because the program is loaded somewhere else each time.
 - **Shared core with Alter:** None yet. Once both languages settle, the dual-mapped arenas, trampolines, and signal handler could become a shared C base.

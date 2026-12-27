@@ -18,6 +18,7 @@ static char   g_path[4096];   /* "": nothing is saved */
 size_t      history_count(void)        { return g_count; }
 const char *history_at(size_t index)   { return g_history[index]; }
 
+/* Adds a line to the list in memory. When the list is full, the oldest goes. */
 static void keep(char *text) {
     if (g_count == HISTORY_MOST) {
         free(g_history[0]);
@@ -37,6 +38,7 @@ static void find_path(void) {
     if (length < 0 || (size_t)length >= sizeof(g_path)) g_path[0] = '\0';
 }
 
+/* Makes the folders on the way to the file: it cuts the path at each slash, makes that folder, and puts the slash back. 0700: only for the user. */
 static void make_folders(void) {
     for (char *slash = strchr(g_path + 1, '/'); slash; slash = strchr(slash + 1, '/')) {
         *slash = '\0';
@@ -59,6 +61,8 @@ static char *to_line(const char *text, size_t *length) {
     return line;
 }
 
+/* An entry with several lines is one line in the file, with \n for the line ends. This turns it back. The text only gets shorter, so it can be
+ * done in place. */
 static void from_line(char *line) {
     char *out = line;
     for (; *line; line++) {
@@ -69,6 +73,7 @@ static void from_line(char *line) {
     *out = '\0';
 }
 
+/* Writes one entry to the file. */
 static bool write_line(int fd, const char *text) {
     size_t length;
     char *line = to_line(text, &length);
@@ -90,6 +95,7 @@ static void shorten_file(void) {
     if (!ok || rename(next, g_path) != 0) unlink(next);
 }
 
+/* Reads the history when the prompt starts. Without a file, or if it can't be read, the prompt just works without one. */
 void history_open(void) {
     find_path();
     struct stat about;
@@ -113,6 +119,8 @@ void history_open(void) {
     errno = 0;
 }
 
+/* Keeps what was typed, in memory and in the file right away, so nothing is lost if edit is killed. A line that starts with a space isn't kept
+ * (as in bash), and neither is the same line twice in a row. */
 void history_add(const char *text) {
     if (text[strspn(text, " \t\n")] == '\0') return;
     if (text[0] == ' ' && !strchr(" \t\n", text[1])) return;

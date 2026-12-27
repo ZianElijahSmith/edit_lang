@@ -14,8 +14,10 @@ static const char *const CONDITIONS[16] = { "eq", "ne", "hs", "lo", "mi", "pl", 
 static const char *const SHIFTS[4] = { "lsl", "lsr", "asr", "ror" };
 #define R(high, low) REGISTERS[BITS(high, low)]
 
+/* A number with a #. Big ones in hex. */
 static void say_number(Instruction *out, uint32_t number) { say(number < 1000 ? "#%u" : "#0x%x", number); }
 
+/* {r0, r1, lr}: each bit of the number is one register. */
 static void say_registers(Instruction *out, uint32_t set) {
     bool first = true;
     say("{");
@@ -30,6 +32,7 @@ static void say_shift(Instruction *out, unsigned type, unsigned amount) {
     else say(", %s #%u", SHIFTS[type], amount ? amount : 32);
 }
 
+/* ARM puts a number of 8 bits into an instruction, and how far to turn it. This gives the number that's meant. */
 static uint32_t turned_number(uint32_t w) {
     uint32_t number = w & 0xff, turn = BITS(11, 8) * 2;
     return turn ? number >> turn | number << (32 - turn) : number;
@@ -43,6 +46,7 @@ static void reads_near_pc(Instruction *out, unsigned base, int64_t distance, int
     out->data_size = size;
 }
 
+/* Decimals (VFP). */
 static size_t arm_vfp(Instruction *out, uint32_t w, const char *when) {
     bool wide = BIT(8);
     const char kind = wide ? 'd' : 's', *type = wide ? "f64" : "f32";
@@ -147,6 +151,7 @@ static size_t arm_vfp(Instruction *out, uint32_t w, const char *when) {
     }
 }
 
+/* Instructions for other parts of the chip. Decimals are the ones that matter. */
 static size_t arm_coprocessor(Instruction *out, uint32_t w, const char *when) {
     unsigned number = BITS(11, 8);
     if (number == 10 || number == 11) return arm_vfp(out, w, when);
@@ -210,6 +215,7 @@ static size_t arm_always(Instruction *out, uint32_t w) {
     return 0;
 }
 
+/* Multiplying, and a few that share its bits. */
 static size_t arm_multiply(Instruction *out, uint32_t w, const char *when) {
     unsigned what = BITS(23, 20);
     const char *s = BIT(20) ? "s" : "";
@@ -256,6 +262,7 @@ static size_t arm_small_load(Instruction *out, uint32_t w, const char *when) {
     return 4;
 }
 
+/* The status register, and which part of it. */
 static void say_status(Instruction *out, uint32_t w) {
     unsigned mask = BITS(19, 16);
     if (BIT(22)) say("SPSR_%s%s%s%s", mask & 8 ? "f" : "", mask & 4 ? "s" : "", mask & 2 ? "x" : "", mask & 1 ? "c" : "");
@@ -310,6 +317,7 @@ static size_t arm_miscellaneous(Instruction *out, uint32_t w, const char *when) 
     }
 }
 
+/* add, sub, and, cmp and so on. The last value can be shifted on the way, which is special to ARM. */
 static size_t arm_calculation(Instruction *out, uint32_t w, const char *when) {
     static const char *const NAMES[16] = { "and", "eor", "sub", "rsb", "add", "adc", "sbc", "rsc", "tst", "teq", "cmp", "cmn", "orr", "mov", "bic", "mvn" };
     unsigned what = BITS(24, 21), type = BITS(6, 5), amount = BITS(11, 7);
@@ -344,12 +352,14 @@ static size_t arm_calculation(Instruction *out, uint32_t w, const char *when) {
 /* The instructions ARMv6 brought: several small numbers in a register at once, and more */
 static size_t arm_media(Instruction *out, uint32_t w, const char *when) {
     unsigned what = BITS(24, 20), how = BITS(7, 5);
+    /* Several small additions at once, like "uadd8" */
     if (what < 8) {
         static const char *const FRONT[8] = { NULL, "s", "q", "sh", NULL, "u", "uq", "uh" }, *const BACK[8] = { "add16", "asx", "sax", "sub16", "add8", NULL, NULL, "sub8" };
         if (!FRONT[what] || !BACK[how] || BITS(11, 8) != 15) return 0;
         say("%s%s%s %s, %s, %s", FRONT[what], BACK[how], when, R(15, 12), R(19, 16), R(3, 0));
         return 4;
     }
+    /* Making 8 or 16 bits into 32, packing, limiting, and turning the bytes around */
     if (what < 16) {
         static const char *const EXTENDS[8] = { "sxtab16", NULL, "sxtab", "sxtah", "uxtab16", NULL, "uxtab", "uxtah" }, *const ALONE[8] = { "sxtb16", NULL, "sxtb", "sxth", "uxtb16", NULL, "uxtb", "uxth" };
         if (how == 3) {
@@ -378,6 +388,7 @@ static size_t arm_media(Instruction *out, uint32_t w, const char *when) {
         say("%s%s %s, %s", turn, when, R(15, 12), R(3, 0));
         return 4;
     }
+    /* Multiplying halves, dividing, and taking some bits out of a register */
     const char *x = BIT(5) ? "x" : "";
     if (what == 16 && how < 4) {
         bool alone = BITS(15, 12) == 15;
@@ -413,6 +424,7 @@ static size_t arm_media(Instruction *out, uint32_t w, const char *when) {
     return 0;
 }
 
+/* One ARM instruction. The first 4 bits are a condition: nearly every one can depend on an earlier comparison. */
 size_t decode_arm(Instruction *out) {
     if (out->left < 4) return 0;
     uint32_t w = (uint32_t)out->bytes[0] | (uint32_t)out->bytes[1] << 8 | (uint32_t)out->bytes[2] << 16 | (uint32_t)out->bytes[3] << 24;
@@ -501,6 +513,7 @@ static uint32_t thumb_number(uint32_t w) {
     }
 }
 
+/* Writes a jump, and notes where it goes. */
 static size_t thumb_goes(Instruction *out, const char *name, const char *when, int32_t distance, Flow flow) {
     out->target = (int64_t)(((flow == FLOW_CALL && name[2] == 'x' ? (uint32_t)out->pc & ~3u : (uint32_t)out->pc) + (uint32_t)distance));
     out->flow = flow;
@@ -571,6 +584,7 @@ static size_t thumb_plain_number(Instruction *out, uint32_t w, const char *when)
     }
 }
 
+/* Long jumps. Their distance is spread over the bits in pieces, and two of them are stored mixed with the sign. */
 static size_t thumb_branch(Instruction *out, uint32_t w, const char *when) {
     int32_t sign = BIT(26) ? -1 : 0;
     uint32_t far = (uint32_t)sign << 24 | (BIT(13) ^ BIT(26) ^ 1) << 23 | (BIT(11) ^ BIT(26) ^ 1) << 22 | BITS(25, 16) << 12 | BITS(10, 0) << 1;
@@ -633,6 +647,7 @@ static size_t thumb_branch(Instruction *out, uint32_t w, const char *when) {
     }
 }
 
+/* Loading and storing with 4 bytes. */
 static size_t thumb_load(Instruction *out, uint32_t w, const char *when) {
     static const char *const STORES[4] = { "strb", "strh", "str", NULL }, *const LOADS[8] = { "ldrb", "ldrh", "ldr", NULL, "ldrsb", "ldrsh", NULL, NULL };
     static const int SIZES[3] = { 1, 2, 4 };
@@ -680,6 +695,7 @@ static size_t thumb_load(Instruction *out, uint32_t w, const char *when) {
 static size_t thumb_registers(Instruction *out, uint32_t w, const char *when) {
     const char *to = R(11, 8), *from = R(19, 16), *with = R(3, 0), *more = R(15, 12);
     unsigned what = BITS(23, 20), how = BITS(7, 4);
+    /* 0xfa */
     if (!BIT(24)) {
         if (BITS(15, 12) != 15) return 0;
         if (!BIT(23)) {
@@ -704,6 +720,7 @@ static size_t thumb_registers(Instruction *out, uint32_t w, const char *when) {
         if (what == 11 && how == 8) { if (BITS(19, 16) != BITS(3, 0)) return 0; say("clz%s %s, %s", when, to, with); return 4; }
         return 0;
     }
+    /* 0xfb. Without a fourth register, the ones that also add have a shorter name: mla is mul then. */
     bool alone = BITS(15, 12) == 15;
     const char *x = how & 1 ? "x" : "", *r = how & 1 ? "r" : "";
     char a = how & 2 ? 't' : 'b', b = how & 1 ? 't' : 'b';
@@ -724,6 +741,7 @@ static size_t thumb_registers(Instruction *out, uint32_t w, const char *when) {
         default: break;
     }
 #undef THREE_OR_FOUR
+    /* The long ones, whose result takes two registers */
     if (what == 8 && how == 0) say("smull%s", when);
     else if (what == 10 && how == 0) say("umull%s", when);
     else if (what == 12 && how == 0) say("smlal%s", when);
@@ -788,6 +806,7 @@ static size_t thumb_multiple(Instruction *out, uint32_t w, const char *when) {
     return 4;
 }
 
+/* Instructions of 4 bytes. */
 static size_t thumb_long(Instruction *out, uint32_t w, const char *when) {
     if (BITS(31, 27) == 0x1e) return BIT(15) ? thumb_branch(out, w, when) : BIT(25) ? thumb_plain_number(out, w, when) : thumb_calculation(out, w, when, true);
     if (BIT(26)) return BIT(28) || BITS(25, 24) == 3 ? 0 : arm_coprocessor(out, w, when);
@@ -795,10 +814,12 @@ static size_t thumb_long(Instruction *out, uint32_t w, const char *when) {
     return BIT(25) ? thumb_registers(out, w, when) : thumb_load(out, w, when);
 }
 
+/* Instructions of 2 bytes. */
 static size_t thumb_short(Instruction *out, uint32_t w, const char *when, const char *s) {
     uint32_t pc = (uint32_t)out->pc;
     const char *low = REGISTERS[w & 7], *second = REGISTERS[BITS(5, 3)], *third = REGISTERS[BITS(8, 6)], *eighth = REGISTERS[BITS(10, 8)];
     switch (w >> 12) {
+        /* The first 4 bits say which family it is. Shifting, and adding small numbers: */
         case 0: case 1:
             if (BITS(12, 11) == 3) {
                 if (BIT(10)) say("%s%s %s, %s, #%u", BIT(9) ? "sub" : "add", s, low, second, BITS(8, 6));
@@ -806,11 +827,13 @@ static size_t thumb_short(Instruction *out, uint32_t w, const char *when, const 
             } else if (BITS(12, 6) == 0) { if (out->if_then) return 0; say("movs %s, %s", low, second); }
             else say("%s%s %s, %s, #%u", SHIFTS[BITS(12, 11)], s, low, second, BITS(10, 6) ? BITS(10, 6) : 32);
             return 2;
+        /* A number of 8 bits into a register, or compared, added, subtracted */
         case 2: case 3: {
             static const char *const NAMES[4] = { "mov", "cmp", "add", "sub" };
             say("%s%s %s, #%u", NAMES[BITS(12, 11)], BITS(12, 11) == 1 ? when : s, eighth, BITS(7, 0));
             return 2;
         }
+        /* A value from near this code; or an operation with two registers; or a jump to an address in a register */
         case 4:
             if (BIT(11)) {
                 say("ldr%s %s, [pc, #%u]", when, eighth, BITS(7, 0) * 4);
@@ -840,11 +863,13 @@ static size_t thumb_short(Instruction *out, uint32_t w, const char *when, const 
                 if (to == 15) out->flow = BITS(9, 8) == 2 && from == 14 ? FLOW_RETURN : FLOW_JUMP;
                 return 2;
             }
+        /* Memory: the address is two registers added */
         case 5: {
             static const char *const NAMES[8] = { "str", "strh", "strb", "ldrsb", "ldr", "ldrh", "ldrb", "ldrsh" };
             say("%s%s %s, [%s, %s]", NAMES[BITS(11, 9)], when, low, second, third);
             return 2;
         }
+        /* Memory: a register and a small distance, counted in units of the size */
         case 6: case 7: case 8: {
             static const char *const NAMES[6] = { "str", "ldr", "strb", "ldrb", "strh", "ldrh" };
             static const unsigned SIZES[3] = { 4, 1, 2 };
@@ -854,17 +879,20 @@ static size_t thumb_short(Instruction *out, uint32_t w, const char *when, const 
             say("]");
             return 2;
         }
+        /* Memory on the stack */
         case 9:
             say("%s%s %s, [sp", BIT(11) ? "ldr" : "str", when, eighth);
             if (BITS(7, 0)) say(", #%u", BITS(7, 0) * 4);
             say("]");
             return 2;
+        /* An address near this code, or on the stack */
         case 10:
             if (BIT(11)) { say("add%s %s, sp, #%u", when, eighth, BITS(7, 0) * 4); return 2; }
             say("adr%s %s, #%u", when, eighth, BITS(7, 0) * 4);
             out->flow = FLOW_DATA;
             out->target = (int64_t)((pc & ~3u) + BITS(7, 0) * 4);
             return 2;
+        /* Everything else: push, pop, short jumps if a register is 0, and "it", which gives the next ones a condition */
         case 11:
             switch (BITS(11, 8)) {
                 case 0: say("%s%s sp, #%u", BIT(7) ? "sub" : "add", when, BITS(6, 0) * 4); return 2;
@@ -925,6 +953,8 @@ static size_t thumb_short(Instruction *out, uint32_t w, const char *when, const 
     }
 }
 
+/* One Thumb instruction. The first bits say whether it has 2 or 4 bytes. "if_then" remembers an it instruction, which makes up to four after it
+ * depend on a condition. */
 size_t decode_thumb(Instruction *out) {
     if (out->left < 2) return 0;
     uint32_t w = (uint32_t)out->bytes[0] | (uint32_t)out->bytes[1] << 8;

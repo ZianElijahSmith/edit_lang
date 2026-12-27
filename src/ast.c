@@ -1,3 +1,14 @@
+/* The tree: what a program looks like inside edit.
+ *
+ * Reading a program goes in three steps: letters become tokens, tokens become a tree (syntax_elixir.c does both), and the tree
+ * becomes machine code (codegen.c or arm64.c). For "x + 2 * 3" the tree is a node "+" with the children "x" and "2 * 3".
+ * The struct Expr in edit.h is one node, and ExprKind lists all kinds there are.
+ *
+ * This file has what's done with trees: making, copying and freeing them, finding names in them, and putting values into them
+ * for "alter". Nearly every function here is one big switch over the kinds, and calls itself for the children.
+ *
+ * A new kind of node needs a line in every one of those switches. The compiler complains about one that's missing, but not where
+ * the switch has a "default". So look for "default:" too, and think about whether it's right for the new kind. */
 #include "edit.h"
 
 #include <ctype.h>
@@ -5,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* The names that edit gives a value itself: number 0, 1, 2, ... of them, then those of the hardware (locations.c). NULL after the last one, so a
+ * loop can go through them all. */
 const char *special_name(size_t index) {
     static const char *const NAMES[] = { "__file__", "__line__", "__function__", "__loaded__", "__pwd__",
                                          "__version__", "__machine__",
@@ -15,6 +28,7 @@ const char *special_name(size_t index) {
     return location ? location->name : NULL;
 }
 
+/* Is this one of those names? A program can't use them for a variable of its own. */
 bool is_special_name(const char *name) {
     for (size_t i = 0; special_name(i); i++) if (strcmp(special_name(i), name) == 0) return true;
     return false;
@@ -25,6 +39,8 @@ bool is_settable_special_name(const char *name) {
     return strcmp(name, "__debug__length__") == 0;
 }
 
+/* A copy of a text in memory of its own. Whoever gets it has to free it. Like strdup, but it stops the program if there's no memory left, so
+ * nobody has to check for NULL. */
 char *copy_string(const char *source) {
     size_t length = strlen(source);
     char *copy = malloc(length + 1);
@@ -33,6 +49,7 @@ char *copy_string(const char *source) {
     return copy;
 }
 
+/* The same for the first "length" bytes of a text. It adds the 0 that ends a text in C. */
 char *copy_string_part(const char *source, size_t length) {
     char *copy = malloc(length + 1);
     if (!copy) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -41,6 +58,7 @@ char *copy_string_part(const char *source, size_t length) {
     return copy;
 }
 
+/* Makes an empty node of the tree. calloc fills it with zeros, so every pointer in it starts as NULL. The line is kept for error messages. */
 Expr *expr_new(ExprKind kind, int line) {
     Expr *expr = calloc(1, sizeof(Expr));
     if (!expr) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -49,6 +67,7 @@ Expr *expr_new(ExprKind kind, int line) {
     return expr;
 }
 
+/* Adds a node at the end of a list. When the list is full its room is doubled: that way a long list is only moved a few times. */
 void expr_list_push(ExprList *list, Expr *item) {
     if (list->count == list->capacity) {
         size_t next = list->capacity ? list->capacity * 2 : 8;
@@ -60,6 +79,8 @@ void expr_list_push(ExprList *list, Expr *item) {
     list->items[list->count++] = item;
 }
 
+/* Adds a node at the start: push makes room at the end, then everything moves up one place. The pipe |> uses it, which puts a value in front of
+ * the other arguments. */
 void expr_list_prepend(ExprList *list, Expr *item) {
     expr_list_push(list, NULL);
     for (size_t index = list->count - 1; index > 0; index--) {
@@ -68,6 +89,8 @@ void expr_list_prepend(ExprList *list, Expr *item) {
     list->items[0] = item;
 }
 
+/* Adds one part to <<...>>: the value, its format (how many bits, little or big: see edit.h) and its size, if that is worked out while the
+ * program runs. The three lists always have the same length. */
 void expr_bytes_push(Expr *bytes, Expr *item, uint16_t format, Expr *size) {
     size_t count = bytes->as.bytes.items.count;
     bytes->as.bytes.formats = realloc(bytes->as.bytes.formats, (count + 1) * sizeof(uint16_t));
@@ -78,6 +101,7 @@ void expr_bytes_push(Expr *bytes, Expr *item, uint16_t format, Expr *size) {
     expr_list_push(&bytes->as.bytes.items, item);
 }
 
+/* In a pattern like <<length, body::binary-size(length)>>: which earlier part has this name? -1 if none has. */
 int bytes_name_index(const Expr *pattern, size_t before, const char *name) {
     for (size_t i = 0; i < before; i++) {
         const Expr *item = pattern->as.bytes.items.items[i];
@@ -86,16 +110,21 @@ int bytes_name_index(const Expr *pattern, size_t before, const char *name) {
     return -1;
 }
 
+/* Does this always make a text? Only what can be seen in the code counts. A variable may hold a text, but nobody knows that before the program
+ * runs. */
 bool expr_is_text(const Expr *expr) {
     return expr->kind == EXPR_STRING || expr->kind == EXPR_BYTES || expr->kind == EXPR_JOIN || (expr->kind == EXPR_BINARY && expr->as.binary.op == OP_CONCAT);
 }
 
+/* Frees a node and everything below it. It calls itself for each child, as most functions here do: a tree is a node with smaller trees in it. A
+ * new kind of node (ExprKind in edit.h) needs a line here, and in expr_clone, expr_each_child and the other switches in this file. */
 void expr_free(Expr *expr) {
     if (!expr) return;
     switch (expr->kind) {
         case EXPR_INT:
         case EXPR_FLOAT:
             break;
+        /* These have a text of their own, and nothing below them. */
         case EXPR_ATOM:
         case EXPR_STRING:
         case EXPR_ATTR:
@@ -107,6 +136,7 @@ void expr_free(Expr *expr) {
         case EXPR_UNARY:
             expr_free(expr->as.unary.operand);
             break;
+        /* From here on: the children, one after the other. */
         case EXPR_BINARY:
             expr_free(expr->as.binary.left);
             expr_free(expr->as.binary.right);
@@ -220,6 +250,7 @@ void expr_free(Expr *expr) {
     free(expr);
 }
 
+/* A complete copy of a node and everything below it, so that the copy can be changed or freed without touching the first one. */
 Expr *expr_clone(const Expr *expr) {
     if (!expr) return NULL;
     Expr *copy = expr_new(expr->kind, expr->line);
@@ -233,6 +264,7 @@ Expr *expr_clone(const Expr *expr) {
         case EXPR_ATTR:
             copy->as.string_value = copy_string(expr->as.string_value);
             break;
+        /* Texts are copied too. Two trees never share one, or freeing the first would break the second. */
         case EXPR_VAR:
             copy->as.var.name = copy_string(expr->as.var.name);
             copy->as.var.is_alterable = expr->as.var.is_alterable;
@@ -241,6 +273,7 @@ Expr *expr_clone(const Expr *expr) {
             copy->as.unary.op = expr->as.unary.op;
             copy->as.unary.operand = expr_clone(expr->as.unary.operand);
             break;
+        /* From here on: the children, one after the other. */
         case EXPR_BINARY:
             copy->as.binary.op = expr->as.binary.op;
             copy->as.binary.left = expr_clone(expr->as.binary.left);
@@ -359,6 +392,8 @@ int expr_count_bakes(const Expr *tmpl) {
     return count;
 }
 
+/* Lists every bake(...) in a new body for a function, from left to right. Their values are worked out first, and expr_instantiate_bakes then
+ * puts them in. Both must go through the tree in the same order, or the values end up in the wrong places. */
 void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
     if (!tmpl || *count >= max_out) return;
     switch (tmpl->kind) {
@@ -452,6 +487,7 @@ void expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out) {
     }
 }
 
+/* Copies a body, and puts a plain number where each bake(...) was: the next of "values". "index" counts how many were used so far. */
 Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count, int *index) {
     if (!tmpl) return NULL;
     if (tmpl->kind == EXPR_BAKE) {
@@ -603,10 +639,12 @@ Expr *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count,
     return copy;
 }
 
+/* Gives a variable another name everywhere below this node, and says how many places changed. */
 int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
     if (!expr) return 0;
     int changes = 0;
     switch (expr->kind) {
+        /* Where the name is read, and below where it gets a value */
         case EXPR_VAR:
             if (strcmp(expr->as.var.name, old_name) == 0) {
                 free(expr->as.var.name);
@@ -625,6 +663,7 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
         case EXPR_UNARY:
             changes += expr_rename_var(expr->as.unary.operand, old_name, new_name);
             break;
+        /* All other kinds only pass it on to their children, and add up the changes. */
         case EXPR_BINARY:
             changes += expr_rename_var(expr->as.binary.left, old_name, new_name);
             changes += expr_rename_var(expr->as.binary.right, old_name, new_name);
@@ -734,6 +773,8 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
 /* A decimal is a word like any other, and nothing in it says what it is. But the code often does, and then a mix-up like
  * 1.5 + 2 can be an error and not a strange number. */
 
+/* A decimal and a whole number are both 64 bits in edit, and nothing in the word says which one it is. float_of reads the same bits as a
+ * decimal, and word_of goes the other way. memcpy is the way to do that in C that every compiler understands; it costs nothing. */
 double float_of(int64_t word) { double number; memcpy(&number, &word, sizeof(number)); return number; }
 int64_t word_of(double number) { int64_t word; memcpy(&word, &number, sizeof(word)); return word; }
 
@@ -751,6 +792,7 @@ static const struct { const char *name; char takes[2], gives; } NUMBER_CALLS[] =
     { "minimum",           { 'w', 'w' }, 'w' },
     { "maximum",           { 'w', 'w' }, 'w' },
     { "string_to_float",   { 0, 0 },     'f' },
+    { "entropy",           { 0, 0 },     'f' },
     { "integer_to_float",  { 'w', 0 },   'f' },
     { "integer_to_string", { 'w', 0 },   0 },
     { "string_to_integer", { 0, 0 },     'w' },
@@ -759,6 +801,8 @@ static const struct { const char *name; char takes[2], gives; } NUMBER_CALLS[] =
     { "map_length",        { 0, 0 },     'w' },
 };
 
+/* What a builtin takes or gives, from the table above: 'f' for a decimal, 'w' for a whole number, 0 if it isn't known. argument -1 asks about
+ * the result. */
 char number_kind(const char *builtin, int argument) {
     for (size_t i = 0; i < sizeof(NUMBER_CALLS) / sizeof(NUMBER_CALLS[0]); i++) {
         if (strcmp(NUMBER_CALLS[i].name, builtin) == 0) return argument < 0 ? NUMBER_CALLS[i].gives : argument < 2 ? NUMBER_CALLS[i].takes[argument] : 0;
@@ -768,6 +812,8 @@ char number_kind(const char *builtin, int argument) {
 
 bool op_is_float(OpKind op) { return op >= OP_FLOAT_PLUS && op <= OP_FLOAT_GE; }
 
+/* Does this surely give a decimal? The hints for mistakes like 1.5 + 2 need it. When it isn't sure, the answer is no: a wrong hint is worse than
+ * none. */
 bool expr_is_float(const Expr *expr) {
     switch (expr->kind) {
         case EXPR_FLOAT:  return true;
@@ -779,6 +825,7 @@ bool expr_is_float(const Expr *expr) {
     }
 }
 
+/* Does this surely give a whole number? If it isn't sure, no. */
 bool expr_is_whole(const Expr *expr) {
     switch (expr->kind) {
         case EXPR_INT:    return true;
@@ -795,6 +842,8 @@ bool looks_like_float(int64_t value) {
     return size >= 1e-9 && size <= 1e15;
 }
 
+/* Writes a decimal with as few digits as possible, so that reading them gives exactly the same number again: 0.1, and not 0.1000000000000000055.
+ * It tries 15 digits, then 16, then 17, which is always enough. */
 void float_to_text(double number, char *buffer, size_t size) {
     if (number != number) { snprintf(buffer, size, "nan"); return; }
     if (number - number != 0) { snprintf(buffer, size, number > 0 ? "infinity" : "-infinity"); return; }
@@ -822,6 +871,7 @@ bool expr_is_range(const Expr *expr) {
 
 /* ---------- What a func uses from outside ---------- */
 
+/* Calls "visit" for each node of a list. */
 static void each_of(const ExprList *list, void (*visit)(void *context, const Expr *child), void *context) {
     for (size_t i = 0; i < list->count; i++) visit(context, list->items[i]);
 }
@@ -888,6 +938,7 @@ typedef struct OwnNames {
     void *context;
 } OwnNames;
 
+/* Notes each name in a pattern as one of the function's own. */
 static void collect_names(void *context, const Expr *expr) {
     if (!expr) return;
     OwnNames *names = context;
@@ -896,6 +947,7 @@ static void collect_names(void *context, const Expr *expr) {
     else if (expr->kind == EXPR_LIST || expr->kind == EXPR_BINARY) expr_each_child(expr, collect_names, context);
 }
 
+/* Calls "visit" for each name that a pattern gives a value to. _ isn't one of them: it means "anything, I don't need it". */
 void pattern_visit_names(const Expr *pattern, void (*visit)(void *context, const char *name, bool is_rest), void *context) {
     if (pattern->kind == EXPR_VAR) {
         if (strcmp(pattern->as.var.name, "_") != 0) visit(context, pattern->as.var.name, false);
@@ -912,6 +964,7 @@ void pattern_visit_names(const Expr *pattern, void (*visit)(void *context, const
 
 /* ---------- Names in modules ---------- */
 
+/* "Shop.Tax.add" is in the module "Shop.Tax": everything before the last point. false if there's no module. */
 bool module_of(const char *full_name, char *module, size_t size) {
     const char *dot = strrchr(full_name, '.');
     if (!dot || (size_t)(dot - full_name) >= size) return false;
@@ -922,6 +975,8 @@ bool module_of(const char *full_name, char *module, size_t size) {
 
 typedef struct { const char *module; NameExists exists; void *context; } Resolve;
 
+/* Inside a module, add(1) can mean the module's own add. This looks for a name in the module first, then in the one around it, and writes the
+ * full name into the tree when there is one. */
 static void resolve_name(const Resolve *in, char **name, int arity, int line) {
     char module[EDIT_MAX_NAME], full[EDIT_MAX_NAME * 2];
     snprintf(module, sizeof(module), "%s", in->module);
@@ -934,6 +989,7 @@ static void resolve_name(const Resolve *in, char **name, int arity, int line) {
     } while (module_of(module, module, sizeof(module)));
 }
 
+/* Does that for one node, then for everything below it. */
 static void resolve_in(void *context, const Expr *child) {
     if (!child) return;
     const Resolve *in = context;
@@ -945,10 +1001,12 @@ static void resolve_in(void *context, const Expr *child) {
     expr_each_child(expr, resolve_in, context);
 }
 
+/* Finds out which names in a tree belong to its module. "exists" says whether a full name is there; the caller knows that, the tree doesn't. */
 void expr_resolve_names(Expr *expr, const char *module, NameExists exists, void *context) {
     resolve_in(&(Resolve){ module, exists, context }, expr);
 }
 
+/* The same for a whole function: each clause, with its guard. */
 void fndef_resolve_names(FnDef *fn, NameExists exists, void *context) {
     char module[EDIT_MAX_NAME];
     if (!module_of(fn->name, module, sizeof(module))) return;
@@ -958,6 +1016,7 @@ void fndef_resolve_names(FnDef *fn, NameExists exists, void *context) {
     }
 }
 
+/* Calls visit for a name, unless the func gave it a value itself. */
 static void outside_name(void *context, const char *name) {
     OwnNames *names = context;
     if (strcmp(name, "_") == 0 || is_special_name(name)) return;
@@ -966,6 +1025,7 @@ static void outside_name(void *context, const char *name) {
     names->visit(names->context, name);
 }
 
+/* Goes through what a func reads. A func inside it counts too: what that one needs from outside, this one must have. */
 static void visit_names_read(void *context, const Expr *expr) {
     if (!expr) return;
     if (expr->kind == EXPR_VAR) outside_name(context, expr->as.var.name);
@@ -979,6 +1039,8 @@ static void visit_names_read(void *context, const Expr *expr) {
     } else expr_each_child(expr, visit_names_read, context);
 }
 
+/* Which variables does a func use that aren't its own? Those are copied into it when it's made (a "closure"). It goes line by line, because a
+ * name is the func's own only after the line that gives it a value. */
 void expr_visit_outside_names(const Expr *func, void (*visit)(void *context, const char *name), void *context) {
     OwnNames names = { .visit = visit, .context = context };
     for (int i = 0; i < func->as.alter_expr.param_count; i++) collect_names(&names, func->as.alter_expr.patterns[i]);
@@ -994,6 +1056,7 @@ void expr_visit_outside_names(const Expr *func, void (*visit)(void *context, con
     free(names.own.items);
 }
 
+/* Makes an ordinary function of a func ... end, so that the code generator needs only one way to make functions. */
 FnDef *fndef_from_func(const Expr *func, const char *file, const char *path) {
     FnDef *fn = calloc(1, sizeof(FnDef));
     FnClause *clause = calloc(1, sizeof(FnClause));
@@ -1012,12 +1075,15 @@ FnDef *fndef_from_func(const Expr *func, const char *file, const char *path) {
 }
 
 typedef struct { AssignVisitor visit; void *context; } VisitAssigned;
+/* Passes a name of a pattern on to a visitor that doesn't want to know whether it's a rest. */
 static void visit_assigned(void *context, const char *name, bool is_rest) {
     (void)is_rest;
     const VisitAssigned *to = context;
     to->visit(to->context, name);
 }
 
+/* Calls "visit" for each variable that gets a value somewhere below this node. The code generator needs this list to know how much room a
+ * function's variables take on the stack. */
 void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
     if (!expr) return;
     switch (expr->kind) {
@@ -1025,6 +1091,7 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
             expr_visit_assigns(expr->as.assign.value, visit, context);
             visit(context, expr->as.assign.name);
             break;
+        /* The rest have no name of their own to report, only children. */
         case EXPR_UNARY:    expr_visit_assigns(expr->as.unary.operand, visit, context); break;
         case EXPR_BINARY:
             expr_visit_assigns(expr->as.binary.left, visit, context);
@@ -1096,6 +1163,8 @@ void expr_visit_assigns(const Expr *expr, AssignVisitor visit, void *context) {
     }
 }
 
+/* Renames a variable in a whole function, its parameters included, and says how many places changed. "was_alterable_out" (it can be NULL) says
+ * whether it's a parameter marked as alterable. */
 int fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool *was_alterable_out) {
     if (!fn) return 0;
     bool found_alterable = false;
@@ -1118,12 +1187,15 @@ int fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool
     return changes;
 }
 
+/* A short name for messages: "add/2 (money.edit)". 2 is the number of parameters. */
 void fndef_describe(const FnDef *fn, char *buffer, size_t size) {
     if (!fn->file) { snprintf(buffer, size, "%s/%d", fn->name, fn->param_count); return; }
     const char *slash = strrchr(fn->file, '/');
     snprintf(buffer, size, "%s/%d (%.60s)", fn->name, fn->param_count, slash ? slash + 1 : fn->file);
 }
 
+/* A complete copy of a function. Every change to running code starts with one: the old version stays as it was, so it's still there to go back
+ * to. */
 FnDef *fndef_clone(const FnDef *fn) {
     if (!fn) return NULL;
     FnDef *copy = calloc(1, sizeof(FnDef));
@@ -1149,6 +1221,7 @@ FnDef *fndef_clone(const FnDef *fn) {
     return copy;
 }
 
+/* Frees a function and all its trees. "file" and "path" belong to the runtime and stay. */
 void fndef_free(FnDef *fn) {
     if (!fn) return;
     free(fn->name);
@@ -1165,6 +1238,8 @@ void fndef_free(FnDef *fn) {
     free(fn);
 }
 
+/* Adds "def name(...)" to a program. If the function is there already with as many parameters, this becomes one more clause of it; they're tried
+ * from top to bottom when it's called. */
 bool program_add_clause(Program *program, const char *name, bool is_cell, FnClause clause, char *error, size_t error_size) {
     FnDef *target = NULL;
     for (size_t index = 0; index < program->def_count; index++) {
@@ -1200,6 +1275,7 @@ bool program_add_clause(Program *program, const char *name, bool is_cell, FnClau
     return true;
 }
 
+/* Frees everything that parsing a file made. */
 void program_free(Program *program) {
     for (size_t index = 0; index < program->def_count; index++) {
         fndef_free(program->defs[index]);
@@ -1212,6 +1288,7 @@ void program_free(Program *program) {
     memset(program, 0, sizeof(*program));
 }
 
+/* The sign of an operator, as it's written in a program: for printing code and for messages. */
 const char *op_symbol(OpKind op) {
     switch (op) {
         case OP_PLUS:    return "+";
@@ -1250,6 +1327,7 @@ const char *op_symbol(OpKind op) {
     }
 }
 
+/* Turns a function back into text, for source(:name). It prints into memory instead of a file (open_memstream). The caller frees the text. */
 char *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn) {
     char *buffer = NULL;
     size_t length = 0;

@@ -141,6 +141,7 @@ static size_t g_event_count;
 static size_t g_events_dropped;
 
 static void record(Group group, bool refused, const char *format, ...) __attribute__((format(printf, 3, 4)));
+/* Adds a line to the report. The same thing twice is only counted. */
 static void record(Group group, bool refused, const char *format, ...) {
     char text[400];
     va_list arguments;
@@ -212,6 +213,7 @@ static const char *const DEVICE_IO_CALLS[] = {
     "sendfile", "splice", "copy_file_range", "mmap",
 };
 
+/* Is this name in the list? */
 static bool name_in(const char *name, const char *const *list, size_t count) {
     for (size_t i = 0; i < count; i++) if (strcmp(list[i], name) == 0) return true;
     return false;
@@ -224,6 +226,8 @@ static bool name_in(const char *name, const char *const *list, size_t count) {
 #define SANDBOX_AUDIT_ARCH AUDIT_ARCH_AARCH64
 #endif
 
+/* Makes a small program that Linux itself runs before each system call of the child (seccomp). It says: allowed, refused, or stop and ask the
+ * supervisor. */
 static size_t build_filter(struct sock_filter *filter, bool trace_all, bool own_ipc, bool device_io) {
     size_t count = 0;
     /* System calls for another machine (32-bit ones) are refused: the tables are for this one. */
@@ -265,11 +269,13 @@ static size_t build_filter(struct sock_filter *filter, bool trace_all, bool own_
                           LANDLOCK_ACCESS_FS_TRUNCATE | LANDLOCK_ACCESS_FS_IOCTL_DEV)
 #define READ_RIGHTS      (LANDLOCK_ACCESS_FS_EXECUTE | LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR)
 
+/* How much of Landlock this Linux knows; 0 for nothing. */
 static int landlock_version(void) {
     long version = syscall(SYS_landlock_create_ruleset, NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
     return version < 0 ? 0 : (int)version;
 }
 
+/* The rights about files that this version can take away. A newer Linux knows more. */
 static uint64_t file_rights_for(int version) {
     uint64_t rights = (LANDLOCK_ACCESS_FS_MAKE_SYM << 1) - 1;   /* version 1: the first 13 rights */
     if (version >= 2) rights |= LANDLOCK_ACCESS_FS_REFER;
@@ -278,6 +284,7 @@ static uint64_t file_rights_for(int version) {
     return rights;
 }
 
+/* Allows some rights for one path. Everything without a rule is refused. */
 static bool add_rule(int ruleset, const char *path, uint64_t rights, uint64_t handled, bool required, char *error, size_t size) {
     int fd = open(path, O_PATH | O_CLOEXEC);
     if (fd < 0) {
@@ -332,6 +339,7 @@ static void system_call_not_allowed(int signal_number, siginfo_t *information, v
 #endif
 }
 
+/* Switches the function above on or off: on while the sandbox is being set up, and off before the code runs. */
 static void guard_system_calls(bool on) {
     struct sigaction action;
     memset(&action, 0, sizeof(action));
@@ -340,6 +348,7 @@ static void guard_system_calls(bool on) {
     sigaction(SIGSYS, &action, NULL);
 }
 
+/* Takes away the access to files (Landlock), except for what's needed or allowed. */
 static bool confine_files(char *error, size_t size) {
     const SandboxPolicy *policy = g_plan.policy;
     /* MELBOX_PRETEND_NO_LANDLOCK and MELBOX_PRETEND_NO_NAMESPACES: for testing the fallbacks (Android
@@ -385,6 +394,7 @@ static bool confine_files(char *error, size_t size) {
 /* ---------- The child ---------- */
 
 static void setup_failed(const char *format, ...) __attribute__((format(printf, 1, 2), noreturn));
+/* Tells the parent why, and ends. If any part of the sandbox can't be set up, the code doesn't run at all. */
 static void setup_failed(const char *format, ...) {
     va_list arguments;
     va_start(arguments, format);
@@ -394,6 +404,7 @@ static void setup_failed(const char *format, ...) {
     _exit(125);
 }
 
+/* The code crashed: notes where, for the report. */
 static void fault_handler(int signal_number, siginfo_t *information, void *context) {
     ucontext_t *state = context;
     g_shared->fault_signal = signal_number;
@@ -406,6 +417,7 @@ static void fault_handler(int signal_number, siginfo_t *information, void *conte
     syscall(SYS_exit_group, 128 + signal_number);
 }
 
+/* Writes a short text into a file. */
 static bool write_text(const char *path, const char *text) {
     int fd = open(path, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return false;
@@ -461,12 +473,15 @@ static void drop_capabilities(void) {
     if (syscall(SYS_capset, &header, data) < 0) setup_failed("capset: %s", strerror(errno));
 }
 
+/* Sets a limit, for both the child and what it starts. */
 static void set_limit(int resource, rlim_t value) {
     struct rlimit limit = { value, value };
     if (setrlimit(resource, &limit) < 0) setup_failed("setrlimit: %s", strerror(errno));
 }
 
 static void child_main(int output_pipe, int error_pipe) __attribute__((noreturn));
+/* What the child does: it locks itself in, step by step, and then becomes the code to be tested. The order matters: after each step it can do
+ * less, also for the next step. */
 static void child_main(int output_pipe, int error_pipe) {
     const SandboxPolicy *policy = g_plan.policy;
     if (prctl(PR_SET_PDEATHSIG, SIGKILL) < 0 || getppid() == 1) _exit(125);
@@ -550,11 +565,13 @@ static void child_main(int output_pipe, int error_pipe) {
 
 /* ---------- Reading the child's memory ---------- */
 
+/* Reads the memory of the child, for example the path that it gave to open. */
 static bool read_child(pid_t pid, uint64_t address, void *out, size_t size) {
     struct iovec local = { out, size }, remote = { (void *)(uintptr_t)address, size };
     return process_vm_readv(pid, &local, 1, &remote, 1, 0) == (ssize_t)size;
 }
 
+/* The same for a text: page by page, because the next page may not be there. */
 static bool read_child_string(pid_t pid, uint64_t address, char *out, size_t size) {
     size_t done = 0;
     while (done + 1 < size) {
@@ -642,6 +659,7 @@ static bool child_descriptor_path(pid_t pid, int fd, char *out, size_t size) {
     return resolve_child_path(pid, AT_FDCWD, target, false, out, size) || (snprintf(out, size, "%s", target), true);
 }
 
+/* Is the path one of these, or in one of these folders? "/home/a" doesn't include "/home/ab". */
 static bool inside(const char rules[][PATH_MAX], size_t count, const char *path) {
     for (size_t i = 0; i < count; i++) {
         size_t length = strlen(rules[i]);
@@ -650,11 +668,13 @@ static bool inside(const char rules[][PATH_MAX], size_t count, const char *path)
     return false;
 }
 
+/* May the code use this path? */
 static bool may_touch(const char *path, bool writes) {
     if (inside(g_plan.write_rules, g_plan.write_rule_count, path)) return true;
     return !writes && inside(g_plan.read_rules, g_plan.read_rule_count, path);
 }
 
+/* A file that every program needs to start. */
 static bool is_system_file(const char *path) {
     if (g_plan.mode != MODE_EDIT) return false;
     if (strcmp(path, g_plan.edit_lang) == 0 || strcmp(path, g_plan.code_path) == 0) return true;
@@ -680,6 +700,7 @@ static bool is_quiet_refusal(const char *path) {
     return false;
 }
 
+/* The words behind a refused line. */
 static const char *refusal_note(bool allowed) { return allowed ? "" : "  (outside what it may touch: refused)"; }
 
 /* ---------- Deciding about one stopped system call ---------- */
@@ -773,6 +794,7 @@ static const ProcessCall PROCESS_CALLS[] = {
 /* Android looks up names like example.com for its programs: they ask through a local socket. With --network that
  * one is allowed. The other is where its C library reports connections: refused, but that's the system's doing. */
 typedef enum { LOCAL_REFUSED, LOCAL_QUIET, LOCAL_NAMES } LocalSocket;
+/* What the child wants to connect to on this same computer. */
 static LocalSocket local_socket(pid_t pid, uint64_t address, uint64_t length) {
 #if defined(__ANDROID__)
     struct sockaddr_un local;
@@ -788,6 +810,7 @@ static LocalSocket local_socket(pid_t pid, uint64_t address, uint64_t length) {
     return LOCAL_REFUSED;
 }
 
+/* The kind of connection, in words. */
 static const char *family_name(int family) {
     switch (family) {
         case AF_UNIX:    return "local (unix)";
@@ -799,6 +822,7 @@ static const char *family_name(int family) {
     }
 }
 
+/* Time for measuring. This clock is never set back. */
 static double seconds_now(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
@@ -816,6 +840,7 @@ static size_t   g_disk_entries;
 #define SCRATCH_MAX_DEPTH 64
 typedef void (*Visitor)(const char *relative, const struct stat *information);
 
+/* Visits everything in a folder, without following links out of it. */
 static void walk_folder(int folder, const char *prefix, int depth, Visitor visit) {
     int fd = openat(folder, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) return;
@@ -839,12 +864,14 @@ static void walk_folder(int folder, const char *prefix, int depth, Visitor visit
     closedir(listing);
 }
 
+/* Adds the size of one file. */
 static void add_usage(const char *relative, const struct stat *information) {
     (void)relative;
     g_disk_bytes += (uint64_t)information->st_blocks * 512;
     g_disk_entries++;
 }
 
+/* How much the scratch folder holds. */
 static void measure_scratch(void) {
     g_disk_bytes = 0;
     g_disk_entries = 0;
@@ -854,6 +881,7 @@ static void measure_scratch(void) {
 static bool   g_disk_full;      /* stopped for using too much */
 static double g_next_measure;   /* measuring a big folder takes time: wait at least 4 times as long between looks */
 
+/* Did the code write too much? */
 static bool over_budget(void) {
     return g_disk_bytes > (uint64_t)g_plan.policy->disk_limit * 1024 * 1024 || g_disk_entries > SCRATCH_MAX_ENTRIES;
 }
@@ -886,6 +914,7 @@ static bool child_device(pid_t pid, int fd, char *name, size_t size) {
     return !(S_ISCHR(information.st_mode) && kind == 1 && (number == 3 || number == 5 || number == 7 || number == 8 || number == 9));
 }
 
+/* Is it a device? Those can do things in the real world, so they get a list of their own. */
 static bool is_device_path(const char *path) {
     struct stat information;
     if (strncmp(path, "/dev/", 5) == 0 || strcmp(path, "/dev") == 0 || strncmp(path, "/sys/", 5) == 0 || strcmp(path, "/sys") == 0) return true;
@@ -897,6 +926,7 @@ typedef struct { char name[128]; uint64_t reads, read_bytes, writes, write_bytes
 static DeviceTotal g_devices[MAX_DEVICES];
 static size_t      g_device_count;
 
+/* The counts for one device. */
 static DeviceTotal *device_total(const char *name) {
     for (size_t i = 0; i < g_device_count; i++) if (strcmp(g_devices[i].name, name) == 0) return &g_devices[i];
     if (g_device_count == MAX_DEVICES) return NULL;
@@ -1046,6 +1076,7 @@ static void show_waiting_output(void) {
     }
 }
 
+/* Reads your y or n for --ask. */
 static char read_answer(void) {
     char line[64];
     size_t length = 0;
@@ -1087,10 +1118,12 @@ static int ask_first(const char *key, const char *question) {
     }
 }
 
+/* What you decided, for the report. */
 static const char *answer_note(int refusal) {
     return refusal == 0 ? "" : g_stopped_by_you ? "  (you stopped the code)" : "  (you said no)";
 }
 
+/* Is it in the folder that was made for this run? */
 static bool inside_scratch(const char *path) {
     size_t length = strlen(g_plan.scratch);
     return strncmp(path, g_plan.scratch, length) == 0 && (path[length] == '\0' || path[length] == '/');
@@ -1379,6 +1412,7 @@ static size_t g_output_budget = 1024 * 1024;
 static size_t g_control_bytes;
 static bool   g_output_cut;
 
+/* Passes on what the code prints, with control bytes made visible: they could change what the terminal shows. */
 static bool relay(int from, FILE *to) {
     uint8_t buffer[4096];
     ssize_t count = read(from, buffer, sizeof(buffer));
@@ -1400,6 +1434,7 @@ static char   g_scratch_listing[20][PATH_MAX + 64];
 static size_t g_scratch_count;
 static size_t g_scratch_more;
 
+/* One file that the code left behind. */
 static void list_entry(const char *relative, const struct stat *information) {
     if (g_scratch_count < 20) {
         if (S_ISDIR(information->st_mode)) snprintf(g_scratch_listing[g_scratch_count++], sizeof(g_scratch_listing[0]), "%s/", relative);
@@ -1409,6 +1444,7 @@ static void list_entry(const char *relative, const struct stat *information) {
     }
 }
 
+/* For cleaning up the scratch folder. */
 static int remove_entry(const char *path, const struct stat *information, int type, struct FTW *where) {
     (void)information; (void)type; (void)where;
     remove(path);
@@ -1418,15 +1454,19 @@ static int remove_entry(const char *path, const struct stat *information, int ty
 /* ---------- The supervisor ---------- */
 
 
+/* Keeps an allowed path without links in it, so that it can be compared. */
 static void add_real_rule(char rules[][PATH_MAX], size_t *count, const char *path) {
     if (*count >= MAX_RULES) return;
     char real[PATH_MAX];
     snprintf(rules[(*count)++], PATH_MAX, "%s", realpath(path, real) ? real : path);
 }
 
+/* The parent's loop: Linux stops the child before each call that matters, this decides, and lets it go on or not. It ends when the child does,
+ * or when its time is up. */
 static int supervise(void) {
     const SandboxPolicy *policy = g_plan.policy;
 
+    /* 1. What may be read and written: what every program needs, then what you allowed. */
     for (size_t i = 0; g_plan.mode == MODE_EDIT && i < sizeof(SYSTEM_READ_PATHS) / sizeof(SYSTEM_READ_PATHS[0]); i++) {
         add_real_rule(g_plan.read_rules, &g_plan.read_rule_count, SYSTEM_READ_PATHS[i]);
     }
@@ -1443,6 +1483,7 @@ static int supervise(void) {
     for (size_t i = 0; i < policy->read_count; i++) if (is_device_path(g_plan.read_rules[g_plan.read_rule_count - policy->read_count + i])) g_plan.watch_device_io = true;
     for (size_t i = 0; i < policy->write_count; i++) if (is_device_path(g_plan.write_rules[i])) g_plan.watch_device_io = true;
 
+    /* 2. One page of memory that both sides see, two pipes for what the code prints, and then the child. */
     g_shared = mmap(NULL, sizeof(SharedPage), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     if (g_shared == MAP_FAILED) { system_error("mmap"); return 3; }
     memset(g_shared, 0, sizeof(SharedPage));
@@ -1464,6 +1505,7 @@ static int supervise(void) {
     fcntl(output[0], F_SETFL, O_NONBLOCK);   /* a look that finds nothing must never wait: the child may be waiting on us */
     fcntl(errors[0], F_SETFL, O_NONBLOCK);
 
+    /* 3. Wait until the child has locked itself in, or says why it couldn't. "stage" is how the two tell each other. */
     int status = 0;
     bool reaped = false;
     for (;;) {
@@ -1479,6 +1521,7 @@ static int supervise(void) {
         return 3;
     }
 
+    /* 4. The listener is where Linux reports each call that the child wants to make. The child made it, so it has to be fetched from there. */
     int pidfd = (int)syscall(SYS_pidfd_open, child, 0);
     int listener = pidfd < 0 ? -1 : (int)syscall(SYS_pidfd_getfd, pidfd, g_shared->listener, 0);
     if (listener < 0) {
@@ -1507,6 +1550,8 @@ static int supervise(void) {
     double gone_at = 0;
     double next_measure = started;
     int output_fd = output[0], error_fd = errors[0];
+    /* 5. The loop: until the child is gone and all its output has been read. Each round waits a moment for one of three things: a question,
+     * some output, or some errors. Then it looks at the time and the disk. */
     while (listener >= 0 || output_fd >= 0 || error_fd >= 0) {
         g_output_fd = output_fd;
         g_error_fd = error_fd;
@@ -1567,6 +1612,7 @@ static int supervise(void) {
         if (error_slot >= 0 && (watch[error_slot].revents & (POLLIN | POLLHUP)) && !relay(error_fd, stderr)) { close(error_fd); error_fd = -1; }
     }
 
+    /* 6. It's over. How did it end, and what did it use? */
     struct rusage usage;
     memset(&usage, 0, sizeof(usage));
     wait4(child, &status, 0, &usage);
@@ -1583,6 +1629,7 @@ static int supervise(void) {
 
     bool failed = false;
     printf("result:   ");
+    /* How it ended. The reasons that melbox itself had come first, because then the code didn't end by itself. */
     if (g_stopped_by_you) {
         printf("stopped: you stopped it (--ask)\n");
         failed = true;
@@ -1623,6 +1670,7 @@ static int supervise(void) {
         failed = true;
     }
     printf("time:     %.3f s, peak memory %.1f MB\n", elapsed, (double)usage.ru_maxrss / 1024.0);
+    /* Which fences were really there. An older Linux, or Android, doesn't have all of them. */
     int namespaces = g_shared->namespaces;
     if (g_shared->landlock_version > 0) printf("fences:   Landlock %d, seccomp", g_shared->landlock_version);
     else printf("fences:   seccomp (no Landlock on this kernel: the supervisor checks every path itself)");
@@ -1635,6 +1683,7 @@ static int supervise(void) {
         printf(", no namespaces (%s)\n", g_shared->namespace_error[0] ? g_shared->namespace_error : "not tried");
     }
 
+    /* What the code tried to do outside, by kind. The same thing done again and again is one line with a number. */
     int refused = 0;
     for (Group group = 0; group < GROUP_COUNT; group++) {
         int shown = 0;
@@ -1667,6 +1716,7 @@ static int supervise(void) {
         }
     }
 
+    /* What it left behind in its scratch folder, which is then removed, unless you want to keep it. */
     if (g_plan.scratch_fd >= 0) walk_folder(g_plan.scratch_fd, "", 0, list_entry);
     if (g_scratch_count) {
         printf("\nscratch folder %s:\n", g_plan.scratch);
@@ -1688,6 +1738,7 @@ static int supervise(void) {
     return refused ? 1 : failed ? 2 : 0;
 }
 
+/* Makes an empty folder, the only place where the code may write. */
 static bool make_scratch(void) {
     const char *folder = getenv("TMPDIR");   /* Termux has no /tmp */
     if (!folder || folder[0] != '/') folder = "/tmp";
@@ -1700,6 +1751,7 @@ static bool make_scratch(void) {
     return true;
 }
 
+/* Says before the run what will be allowed. */
 static void print_plan(const char *what) {
     const SandboxPolicy *policy = g_plan.policy;
     fprintf(stderr, "%s: running %s\n", program_name, what);
@@ -1712,6 +1764,7 @@ static void print_plan(const char *what) {
             policy->ask ? "; asking you before anything outside its scratch folder" : "");
 }
 
+/* melbox run FILE.edit */
 int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const char *code_path, char **arguments, int argument_count) {
     memset(&g_plan, 0, sizeof(g_plan));
     g_plan.mode = MODE_EDIT;
@@ -1731,6 +1784,7 @@ int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const
     return result;
 }
 
+/* melbox bytes FILE: machine code without a program around it. */
 int run_machine_code(const SandboxPolicy *policy, const char *code_path, long offset, long length) {
     memset(&g_plan, 0, sizeof(g_plan));
     g_plan.mode = MODE_BYTES;

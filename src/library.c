@@ -25,6 +25,7 @@ typedef struct {
     size_t   index_capacity;              /* a power of two, or 0 */
 } Map;
 
+/* realloc that never gives NULL: without memory there's no way to go on. */
 static void *grow(void *memory, size_t size) {
     void *next = realloc(memory, size);
     if (!next) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -33,6 +34,8 @@ static void *grow(void *memory, size_t size) {
 
 /* ---------- Comparing words: texts by what they say, everything else as a number ---------- */
 
+/* Are two words the same for a list or map? Two texts are when they say the same, even if they're in different places in memory. Everything else
+ * is compared as a number. */
 static bool same_value(int64_t a, int64_t b) {
     if (a == b) return true;
     if (!rt_is_text(a) || !rt_is_text(b)) return false;
@@ -41,6 +44,8 @@ static bool same_value(int64_t a, int64_t b) {
     return length == rt_text_length(right) && memcmp(left, right, length) == 0;
 }
 
+/* A number that's the same for equal values, and spread out for different ones: maps use it to find a key without looking at all of them. For
+ * texts it's the FNV-1a hash. */
 static uint64_t hash_value(int64_t word) {
     if (rt_is_text(word)) {
         const unsigned char *text = (const unsigned char *)(uintptr_t)word;
@@ -78,12 +83,16 @@ static const char *describe_word(int64_t word, char *buffer, size_t size) {
 
 /* ---------- Lists ---------- */
 
+/* Makes an empty list and hands it to the program. What the program holds is just the address of this List; rt_hand_out writes down that a list
+ * is there, so that edit can tell it from a number later. */
 int64_t rt_list_new(void) {
     List *list = rt_take_memory(sizeof(List));
     memset(list, 0, sizeof(*list));
     return rt_hand_out(list, HANDED_LIST, 0);
 }
 
+/* Every list builtin calls this first: it checks that the word is a list, and stops with an error that says what it is instead. "caller" is the
+ * place in the edit program, for the line number in the message. */
 static List *need_list(Runtime *rt, void *caller, const char *who, int64_t word) {
     if (rt_kind_of(word) == HANDED_LIST) return (List *)(uintptr_t)word;
     char number[24];
@@ -91,6 +100,7 @@ static List *need_list(Runtime *rt, void *caller, const char *who, int64_t word)
     return NULL;
 }
 
+/* Checks that item n is there. Items count from 0. */
 static bool need_item(Runtime *rt, void *caller, const char *who, const List *list, int64_t n) {
     if (n >= 0 && (size_t)n < list->count) return true;
     if (list->count == 0) rt_error(rt, caller, "%s: there's no item %lld, the list is empty", who, (long long)n);
@@ -98,6 +108,7 @@ static bool need_item(Runtime *rt, void *caller, const char *who, const List *li
     return false;
 }
 
+/* Adds an item. When the list is full its room is doubled, so adding is quick however long the list gets. */
 static void list_push(List *list, int64_t value) {
     if (list->count == list->capacity) {
         list->capacity = list->capacity ? list->capacity * 2 : 8;
@@ -106,6 +117,7 @@ static void list_push(List *list, int64_t value) {
     list->items[list->count++] = value;
 }
 
+/* list_add(list, value). It gives the list back, so calls can go in a row with |>. */
 int64_t rt_builtin_list_add(Runtime *rt, int64_t word, int64_t value) {
     List *list = need_list(rt, CALLER, "list_add", word);
     if (list) list_push(list, value);
@@ -126,6 +138,7 @@ int64_t rt_builtin_list_insert(Runtime *rt, int64_t word, int64_t n, int64_t val
     return word;
 }
 
+/* list_reverse(list): swaps the first with the last, and so on to the middle. It changes the list itself. */
 int64_t rt_builtin_list_reverse(Runtime *rt, int64_t word) {
     List *list = need_list(rt, CALLER, "list_reverse", word);
     for (size_t i = 0; list && i < list->count / 2; i++) {
@@ -136,17 +149,20 @@ int64_t rt_builtin_list_reverse(Runtime *rt, int64_t word) {
     return word;
 }
 
+/* list_get(list, n), and also list[n]: after rt_error in need_item nothing here goes on, the 0 is only for the compiler. */
 int64_t rt_builtin_list_get(Runtime *rt, int64_t word, int64_t n) {
     List *list = need_list(rt, CALLER, "list_get", word);
     return list && need_item(rt, CALLER, "list_get", list, n) ? list->items[n] : 0;
 }
 
+/* list_set(list, n, value). The old value isn't freed: it could be in use somewhere else. */
 int64_t rt_builtin_list_set(Runtime *rt, int64_t word, int64_t n, int64_t value) {
     List *list = need_list(rt, CALLER, "list_set", word);
     if (list && need_item(rt, CALLER, "list_set", list, n)) list->items[n] = value;
     return word;
 }
 
+/* list_remove(list, n): takes an item out and gives it. The items after it move one place forward. */
 int64_t rt_builtin_list_remove(Runtime *rt, int64_t word, int64_t n) {
     List *list = need_list(rt, CALLER, "list_remove", word);
     if (!list || !need_item(rt, CALLER, "list_remove", list, n)) return 0;
@@ -156,17 +172,20 @@ int64_t rt_builtin_list_remove(Runtime *rt, int64_t word, int64_t n) {
     return value;
 }
 
+/* list_length(list). */
 int64_t rt_builtin_list_length(Runtime *rt, int64_t word) {
     List *list = need_list(rt, CALLER, "list_length", word);
     return list ? (int64_t)list->count : 0;
 }
 
+/* list_find(list, value): the place of the first item like this, or -1. */
 int64_t rt_builtin_list_find(Runtime *rt, int64_t word, int64_t value) {
     List *list = need_list(rt, CALLER, "list_find", word);
     for (size_t i = 0; list && i < list->count; i++) if (same_value(list->items[i], value)) return (int64_t)i;
     return -1;
 }
 
+/* list_sort(list): numbers by size, texts by the alphabet. qsort is C's own sorting function. */
 int64_t rt_builtin_list_sort(Runtime *rt, int64_t word) {
     List *list = need_list(rt, CALLER, "list_sort", word);
     if (list && list->count > 1) qsort(list->items, list->count, sizeof(int64_t), compare_values);
@@ -267,6 +286,8 @@ static const Pair *next_pair(const Map *map, int64_t *place) {
     return (size_t)*place < map->pair_count ? &map->pairs[*place] : NULL;
 }
 
+/* "for x in list" calls this before every turn. It gives the address of the next item, or 0 at the end (not the item: that can be 0 itself).
+ * "place" is where the loop is, and this moves it on. The length is looked at each time, so the list may change during the loop. */
 int64_t rt_for_item(Runtime *rt, int64_t word, int64_t *place) {
     HandedKind kind = rt_kind_of(word);
     if (kind == HANDED_LIST) {
@@ -281,6 +302,7 @@ int64_t rt_for_item(Runtime *rt, int64_t word, int64_t *place) {
     return 0;
 }
 
+/* "for key, value in map" (or place, item in a list): the next pair goes into two of the function's variables. 0 at the end. */
 int64_t rt_for_pair(Runtime *rt, int64_t word, int64_t *slots) {
     HandedKind kind = rt_kind_of(word);
     if (kind == HANDED_LIST) {
@@ -303,6 +325,8 @@ int64_t rt_for_pair(Runtime *rt, int64_t word, int64_t *slots) {
 
 #define RANGE_MOST 100000000   /* 800 MB: more is surely a mistake, and could fill the computer's memory */
 
+/* How many numbers a range has. The distance between two numbers can be bigger than the biggest signed number, so it's worked out without a
+ * sign. */
 static int64_t range_count(Runtime *rt, void *caller, int64_t min, int64_t max, int64_t step) {
     if (step == 0) { rt_error(rt, caller, "range: a step of 0 never gets anywhere"); return 0; }
     uint64_t distance = step > 0 ? (max > min ? (uint64_t)max - (uint64_t)min : 0) : (min > max ? (uint64_t)min - (uint64_t)max : 0);
@@ -335,6 +359,7 @@ int64_t rt_builtin_range_step(Runtime *rt, int64_t min, int64_t max, int64_t ste
 
 typedef struct { char *text; size_t length, capacity; bool bytes; } Text;
 
+/* Adds bytes to a text that's being put together. There's always a 0 behind it, so it's a proper C text at every moment. */
 static void text_add(Text *text, const char *part, size_t length) {
     if (text->length + length + 1 > text->capacity) {
         text->capacity = (text->length + length + 1) * 2;
@@ -345,13 +370,16 @@ static void text_add(Text *text, const char *part, size_t length) {
     text->text[text->length] = '\0';
 }
 
+/* Hands the finished text to the program. If a binary went into it, it's one too: then the length is written down, because a 0 can be inside. */
 static int64_t text_done(Text *text) {
     text_add(text, "", 0);
     return rt_hand_out(text->text, text->bytes ? HANDED_BYTES : HANDED_TEXT, text->bytes ? text->length : 0);
 }
 
+/* Is it a binary? A text ends at its first 0; a binary knows its length. */
 static bool is_bytes(const char *text) { return rt_kind_of((int64_t)(uintptr_t)text) == HANDED_BYTES; }
 
+/* list_join(list, ", "): one text of all the items, with the second text between them. */
 int64_t rt_builtin_list_join(Runtime *rt, int64_t word, const char *separator) {
     List *list = need_list(rt, CALLER, "list_join", word);
     if (!list) return 0;
@@ -376,6 +404,8 @@ int64_t rt_text_start(void) {
     return (int64_t)(uintptr_t)text;
 }
 
+/* "a #{b} c" becomes: make a builder, add each part, finish it. This adds one part. A list can't go in, and the error says what to write
+ * instead. */
 void rt_text_add(Runtime *rt, int64_t builder, int64_t value) {
     Text *text = (Text *)(uintptr_t)builder;
     HandedKind kind = rt_kind_of(value);
@@ -394,6 +424,7 @@ void rt_text_add(Runtime *rt, int64_t builder, int64_t value) {
     }
 }
 
+/* Finishes such a text. */
 int64_t rt_text_end(int64_t builder) {
     Text text = *(Text *)(uintptr_t)builder;
     free((void *)(uintptr_t)builder);
@@ -412,6 +443,8 @@ typedef struct {
 } BytesPart;
 struct BytesPattern { size_t count; BytesPart parts[]; };
 
+/* Gets <<a::16, rest::binary>> = x ready when the code is compiled: a flat list of parts, so that nothing has to be looked up in the tree when
+ * it runs. */
 const BytesPattern *rt_make_bytes_pattern(Runtime *rt, const Expr *pattern) {
     size_t count = pattern->as.bytes.items.count;
     BytesPattern *made = grow(NULL, sizeof(BytesPattern) + count * sizeof(BytesPart));
@@ -457,6 +490,8 @@ static int64_t read_bits(const unsigned char *bytes, size_t at, uint16_t format)
     return (int64_t)value;
 }
 
+/* What to do when a binary doesn't fit. In "case" that's no error (0: try the next one), but in <<...>> = x it is ("must"). The pragmas are
+ * there because the format isn't written in the call itself, which gcc warns about. */
 static int64_t no_match(Runtime *rt, void *caller, int64_t must, const char *format, long long a, long long b) {
     if (!must) return 0;
     char why[200];
@@ -527,12 +562,14 @@ struct ListPattern { Expr *tree; size_t count; struct { const char *name; bool i
 
 typedef struct { Runtime *rt; ListPattern *made; size_t capacity; } NamesOfPattern;
 
+/* The number of a name in a pattern. If it isn't there: the count. */
 static size_t name_index(const ListPattern *pattern, const char *name) {
     size_t i = 0;
     while (i < pattern->count && strcmp(pattern->names[i].name, name) != 0) i++;
     return i;
 }
 
+/* Notes a name of the pattern, once. */
 static void add_pattern_name(void *context, const char *name, bool is_rest) {
     NamesOfPattern *to = context;
     if (name_index(to->made, name) < to->made->count) return;   /* [x, x]: the same thing twice */
@@ -544,6 +581,8 @@ static void add_pattern_name(void *context, const char *name, bool is_rest) {
     to->made->names[to->made->count++].is_rest = is_rest;
 }
 
+/* Gets [a, b] = x or [first | rest] = x ready when the code is compiled. The tree is copied, because the function that it's in can be freed
+ * later while old code still runs. The names get numbers: those are their places in "slots" below. */
 const ListPattern *rt_make_list_pattern(Runtime *rt, const Expr *pattern) {
     NamesOfPattern names = { .rt = rt, .capacity = 8 };
     names.made = grow(NULL, sizeof(ListPattern) + names.capacity * sizeof(names.made->names[0]));
@@ -555,6 +594,7 @@ const ListPattern *rt_make_list_pattern(Runtime *rt, const Expr *pattern) {
     return names.made;
 }
 
+/* Frees all patterns when edit ends. */
 void rt_free_list_patterns(Runtime *rt) {
     for (size_t i = 0; i < rt->list_pattern_count; i++) { expr_free(rt->list_patterns[i]->tree); free(rt->list_patterns[i]); }
     free(rt->list_patterns);
@@ -566,6 +606,7 @@ const char *rt_list_pattern_name(const ListPattern *pattern, size_t index, bool 
     return pattern->names[index].name;
 }
 
+/* Does a value fit a text in a pattern, as in def f("yes")? */
 int64_t rt_text_fits(int64_t value, int64_t text) {
     if (value == text) return 1;
     HandedKind kind = rt_kind_of(value);
@@ -630,6 +671,7 @@ static bool match_item(ListMatch *match, const Expr *part, int64_t value, size_t
     return false;
 }
 
+/* Tries a list pattern. Each name's value goes into its slot. 1 if it fits; if not, 0, or an error when it "must" fit. */
 int64_t rt_list_match(Runtime *rt, const ListPattern *pattern, int64_t *slots, int64_t value, int64_t must) {
     char why[200];
     bool known[pattern->count + 1];
@@ -646,6 +688,7 @@ int64_t rt_list_match(Runtime *rt, const ListPattern *pattern, int64_t *slots, i
     return 0;
 }
 
+/* A new list with some of the items of another one. */
 static int64_t list_part(const List *from, size_t start, size_t count) {
     int64_t word = rt_list_new();
     List *list = (List *)(uintptr_t)word;
@@ -656,6 +699,7 @@ static int64_t list_part(const List *from, size_t start, size_t count) {
     return word;
 }
 
+/* [first | rest]: makes the lists for "rest". This comes after the matching, so no list is made for a pattern that didn't fit. */
 static void make_rests(const ListPattern *pattern, int64_t *slots, const Expr *part, int64_t value) {
     if (part->kind != EXPR_LIST) return;
     const List *list = (const List *)(uintptr_t)value;
@@ -676,6 +720,7 @@ int64_t rt_builtin_list_slice(Runtime *rt, int64_t word, int64_t start, int64_t 
     return list_part(list, first, length <= 0 ? 0 : (uint64_t)length < left ? (size_t)length : left);
 }
 
+/* list_concat(a, b): a new list; a and b stay as they are. */
 int64_t rt_builtin_list_concat(Runtime *rt, int64_t left, int64_t right) {
     const List *first = need_list(rt, CALLER, "list_concat", left), *second = first ? need_list(rt, CALLER, "list_concat", right) : NULL;
     if (!second) return 0;
@@ -684,12 +729,14 @@ int64_t rt_builtin_list_concat(Runtime *rt, int64_t left, int64_t right) {
     return word;
 }
 
+/* The generated code calls this after rt_list_match said yes. */
 int64_t rt_list_rests(Runtime *rt, const ListPattern *pattern, int64_t *slots, int64_t value) {
     (void)rt;
     make_rests(pattern, slots, pattern->tree, value);
     return 0;
 }
 
+/* A clause can fit and its guard ("when") still say no. Then the rests that were made for it are freed again. */
 int64_t rt_list_drop_rests(Runtime *rt, const ListPattern *pattern, const int64_t *slots) {
     for (size_t i = 0; i < pattern->count; i++) if (pattern->names[i].is_rest) rt_builtin_free(rt, slots[i]);
     return 0;
@@ -709,12 +756,14 @@ int64_t rt_builtin_bytes_at(Runtime *rt, int64_t address, int64_t length) {
 
 /* ---------- Maps ---------- */
 
+/* Makes an empty map and hands it to the program, as rt_list_new does with a list. */
 int64_t rt_map_new(void) {
     Map *map = rt_take_memory(sizeof(Map));
     memset(map, 0, sizeof(*map));
     return rt_hand_out(map, HANDED_MAP, 0);
 }
 
+/* need_list, for maps. */
 static Map *need_map(Runtime *rt, void *caller, const char *who, int64_t word) {
     if (rt_kind_of(word) == HANDED_MAP) return (Map *)(uintptr_t)word;
     char number[24];
@@ -733,6 +782,7 @@ static size_t map_place(const Map *map, int64_t key, uint64_t hash) {
     return place;
 }
 
+/* Finds the pair with this key, or NULL. "index" says where in "pairs" it is; the hash says where in "index" to look. */
 static Pair *map_find(const Map *map, int64_t key) {
     if (map->count == 0) return NULL;
     int32_t at = map->index[map_place(map, key, hash_value(key))];
@@ -756,12 +806,15 @@ static void map_rebuild(Map *map) {
     }
 }
 
+/* A map has its own copies of the texts that are its keys. This frees one, unless it's a text written in the program. */
 static void free_key(int64_t key) {
     if (!rt_is_text(key) || rt_kind_of(key) == HANDED_LITERAL) return;
     rt_take_back(key);
     free((void *)(uintptr_t)key);
 }
 
+/* map_set(map, key, value). A known key just gets the new value. For a new one the index must stay at most half full, or searching gets slow;
+ * map_rebuild makes it bigger. */
 int64_t rt_builtin_map_set(Runtime *rt, int64_t word, int64_t key, int64_t value) {
     Map *map = need_map(rt, CALLER, "map_set", word);
     if (!map) return 0;
@@ -787,17 +840,20 @@ int64_t rt_builtin_map_set(Runtime *rt, int64_t word, int64_t key, int64_t value
     return word;
 }
 
+/* map_get(map, key), and also map["key"]: 0 if there's no such key. map_has tells that apart from a value that is 0. */
 int64_t rt_builtin_map_get(Runtime *rt, int64_t word, int64_t key) {
     Map *map = need_map(rt, CALLER, "map_get", word);
     const Pair *pair = map ? map_find(map, key) : NULL;
     return pair ? pair->value : 0;
 }
 
+/* map_has(map, key). */
 int64_t rt_builtin_map_has(Runtime *rt, int64_t word, int64_t key) {
     Map *map = need_map(rt, CALLER, "map_has", word);
     return map && map_find(map, key) ? 1 : 0;
 }
 
+/* map_remove(map, key): gives the value that was there. The pair is only marked as unused, so that the order of the others stays. */
 int64_t rt_builtin_map_remove(Runtime *rt, int64_t word, int64_t key) {
     Map *map = need_map(rt, CALLER, "map_remove", word);
     Pair *pair = map ? map_find(map, key) : NULL;
@@ -809,6 +865,7 @@ int64_t rt_builtin_map_remove(Runtime *rt, int64_t word, int64_t key) {
     return value;
 }
 
+/* map_length(map). */
 int64_t rt_builtin_map_length(Runtime *rt, int64_t word) {
     Map *map = need_map(rt, CALLER, "map_length", word);
     return map ? (int64_t)map->count : 0;
@@ -834,6 +891,7 @@ int64_t rt_builtin_map_keys(Runtime *rt, int64_t word) {
 
 /* ---------- Both ---------- */
 
+/* Frees what a list or map has inside. The values in it stay: only free_all frees those too. */
 void rt_collection_release(HandedKind kind, void *collection) {
     if (kind == HANDED_LIST) { free(((List *)collection)->items); return; }
     Map *map = collection;
@@ -842,10 +900,12 @@ void rt_collection_release(HandedKind kind, void *collection) {
     free(map->index);
 }
 
+/* How many things are in a list or map. */
 size_t rt_collection_count(int64_t word) {
     return rt_kind_of(word) == HANDED_MAP ? ((Map *)(uintptr_t)word)->count : ((List *)(uintptr_t)word)->count;
 }
 
+/* Calls "visit" for everything in a list or map. For a list, the key is the place. */
 void rt_visit_collection(int64_t word, void (*visit)(void *context, int64_t key, int64_t value), void *context) {
     if (rt_kind_of(word) == HANDED_LIST) {
         const List *list = (List *)(uintptr_t)word;
@@ -900,9 +960,12 @@ static bool same_contents(int64_t left, int64_t right) {
     return same;
 }
 
+/* list_equal(a, b): do they hold the same, also in lists inside them? (== only asks whether they're the same list.) */
 int64_t rt_builtin_list_equal(Runtime *rt, int64_t left, int64_t right) {
     return need_list(rt, CALLER, "list_equal", left) && need_list(rt, CALLER, "list_equal", right) && same_contents(left, right);
 }
+
+/* map_equal(a, b): the same for maps. The order doesn't matter. */
 int64_t rt_builtin_map_equal(Runtime *rt, int64_t left, int64_t right) {
     return need_map(rt, CALLER, "map_equal", left) && need_map(rt, CALLER, "map_equal", right) && same_contents(left, right);
 }
@@ -936,6 +999,7 @@ int64_t rt_builtin_free_all(Runtime *rt, int64_t word) {
     return 0;
 }
 
+/* print_value(x): works out what x is and prints it that way. */
 int64_t rt_builtin_print_value(int64_t value) {
     show_value(value, true);
     putchar('\n');
@@ -946,16 +1010,19 @@ int64_t rt_builtin_print_value(int64_t value) {
 
 /* ---------- Text ---------- */
 
+/* Finds a text inside another. memmem also works for binaries with zeros in them; strstr would stop there. */
 static const char *find_part(const char *text, size_t length, const char *part, size_t part_length) {
     return memmem(text, length, part, part_length);
 }
 
+/* string_find(text, part): how many bytes come before it, or -1. A NULL (a 0 in the program) counts as no text. */
 int64_t rt_builtin_string_find(const char *text, const char *part) {
     if (!text || !part) return -1;
     const char *found = find_part(text, rt_text_length(text), part, rt_text_length(part));
     return found ? found - text : -1;
 }
 
+/* string_replace(text, old, new): a new text. It copies what's between the places found, and puts "new" at each of them. */
 int64_t rt_builtin_string_replace(const char *text, const char *old, const char *replacement) {
     if (!text) text = "";
     if (!old) old = "";
@@ -974,6 +1041,7 @@ int64_t rt_builtin_string_replace(const char *text, const char *old, const char 
     return text_done(&made);
 }
 
+/* Puts a part of a text into a list, as a text of its own. "like" says whether it becomes a binary. */
 static void add_piece(int64_t list, const char *like, const char *part, size_t length) {
     Text piece = { .bytes = is_bytes(like) };
     text_add(&piece, part, length);
@@ -1003,6 +1071,7 @@ int64_t rt_builtin_string_split(const char *text, const char *separator) {
     return list;
 }
 
+/* Large and small letters differ in one bit (0x20) in ASCII. It only changes a to z: letters with accents stay as they are. */
 static int64_t change_letters(const char *text, char first, char last) {
     if (!text) text = "";
     size_t length = rt_text_length(text);
@@ -1014,6 +1083,7 @@ static int64_t change_letters(const char *text, char first, char last) {
 int64_t rt_builtin_string_upper(const char *text) { return change_letters(text, 'a', 'z'); }
 int64_t rt_builtin_string_lower(const char *text) { return change_letters(text, 'A', 'Z'); }
 
+/* A new text from a piece of another. If that was a binary, so is this. */
 static int64_t part_of(const char *like, const char *start, size_t length) {
     Text part = { .bytes = is_bytes(like) };
     text_add(&part, start, length);
@@ -1038,6 +1108,7 @@ static int64_t letters(const char *text) {
 
 #define MOST_ADDED 1000000000   /* bytes: a number like this is a mistake, and the computer has to survive it */
 
+/* Fills a text up until it's as wide as wanted: to the left or right of it. It counts letters, not bytes, so tables with ä or é stay straight. */
 static int64_t pad(Runtime *rt, void *caller, const char *who, const char *text, int64_t width, const char *filler, bool left) {
     if (!text) text = "";
     if (!filler || rt_text_length(filler) == 0) { rt_error(rt, caller, "%s: the text to fill up with is empty", who); return 0; }
@@ -1059,6 +1130,7 @@ int64_t rt_builtin_string_pad_with(Runtime *rt, const char *text, int64_t width,
 int64_t rt_builtin_string_pad_left(Runtime *rt, const char *text, int64_t width) { return pad(rt, CALLER, "string_pad_left", text, width, " ", true); }
 int64_t rt_builtin_string_pad_left_with(Runtime *rt, const char *text, int64_t width, const char *filler) { return pad(rt, CALLER, "string_pad_left", text, width, filler, true); }
 
+/* string_repeat(text, times). The limit is checked by dividing, because multiplying two big numbers could go over the biggest one. */
 int64_t rt_builtin_string_repeat(Runtime *rt, const char *text, int64_t times) {
     if (!text) text = "";
     size_t length = rt_text_length(text);
@@ -1068,11 +1140,14 @@ int64_t rt_builtin_string_repeat(Runtime *rt, const char *text, int64_t times) {
     return text_done(&made);
 }
 
+/* string_starts(text, part): the lengths first, so nothing past the end is read. */
 int64_t rt_builtin_string_starts(const char *text, const char *part) {
     if (!text || !part) return 0;
     size_t length = rt_text_length(part);
     return length <= rt_text_length(text) && memcmp(text, part, length) == 0;
 }
+
+/* string_ends(text, part). */
 int64_t rt_builtin_string_ends(const char *text, const char *part) {
     if (!text || !part) return 0;
     size_t length = rt_text_length(part), all = rt_text_length(text);
@@ -1081,12 +1156,14 @@ int64_t rt_builtin_string_ends(const char *text, const char *part) {
 
 /* ---------- Numbers ---------- */
 
+/* absolute(x). The way through uint64_t is for the smallest number of all: it has no positive twin, and -x would be undefined in C. */
 int64_t rt_builtin_absolute(int64_t number) { return number < 0 ? (int64_t)(0 - (uint64_t)number) : number; }
 int64_t rt_builtin_minimum(int64_t a, int64_t b) { return b < a ? b : a; }
 int64_t rt_builtin_maximum(int64_t a, int64_t b) { return b > a ? b : a; }
 
 /* ---------- assert ---------- */
 
+/* One side of a failed comparison, for the message. */
 static void assert_side(int64_t value, int64_t kind, char *buffer, size_t size) {
     if (kind == ASSERT_FLOATS) { float_to_text(float_of(value), buffer, size); return; }
     if (rt_is_text(value)) snprintf(buffer, size, "\"%.60s\"%s", (const char *)(uintptr_t)value, strlen((const char *)(uintptr_t)value) > 60 ? "..." : "");
@@ -1094,6 +1171,8 @@ static void assert_side(int64_t value, int64_t kind, char *buffer, size_t size) 
     if (rt_kind_of(value) != HANDED_NONE && !rt_is_text(value)) { char number[24]; snprintf(buffer, size, "%s", describe_word(value, number, sizeof(number))); }
 }
 
+/* assert(a == b) failed: shows both sides. If they say the same but are two different texts or lists, == was the mistake, and the message says
+ * so. */
 int64_t rt_assert_failed(Runtime *rt, const char *condition, int64_t left, int64_t right, int64_t kind) {
     if (kind == ASSERT_PLAIN) { rt_error(rt, CALLER, "assert failed: %.200s", condition); return 0; }
     char first[80], second[80];
@@ -1107,10 +1186,13 @@ int64_t rt_assert_failed(Runtime *rt, const char *condition, int64_t left, int64
     return 0;
 }
 
+/* assert(condition), for a condition that isn't a comparison. */
 int64_t rt_builtin_assert(Runtime *rt, int64_t condition) {
     if (!condition) rt_error(rt, CALLER, "assert failed");
     return condition;
 }
+
+/* assert(condition, "text"). */
 int64_t rt_builtin_assert_message(Runtime *rt, int64_t condition, int64_t message) {
     if (condition) return condition;
     if (rt_is_text(message)) rt_error(rt, CALLER, "assert failed: %.300s", (const char *)(uintptr_t)message);
@@ -1120,11 +1202,12 @@ int64_t rt_builtin_assert_message(Runtime *rt, int64_t condition, int64_t messag
 
 /* ---------- Dates ---------- */
 
-static int64_t time_as(Runtime *rt, void *caller, int64_t seconds, const char *format) {
+/* utc: the time in London in winter, the same for everyone. Otherwise the time where this computer is. */
+static int64_t time_as(Runtime *rt, void *caller, const char *who, int64_t seconds, const char *format, bool utc) {
     time_t when = (time_t)seconds;
     struct tm parts;
     if (!format || !*format) return part_of("", "", 0);
-    if (!localtime_r(&when, &parts)) { rt_error(rt, caller, "format_time: %lld seconds is no date (time() gives them, time_milliseconds() a thousand times as many)", (long long)seconds); return 0; }
+    if (!(utc ? gmtime_r(&when, &parts) : localtime_r(&when, &parts))) { rt_error(rt, caller, "%s: %lld seconds is no date (time() gives them, time_milliseconds() a thousand times as many)", who, (long long)seconds); return 0; }
     for (size_t size = 64 + strlen(format) * 2; ; size *= 4) {
         char *made = rt_take_memory(size);
         size_t length = strftime(made, size, format, &parts);
@@ -1132,8 +1215,10 @@ static int64_t time_as(Runtime *rt, void *caller, int64_t seconds, const char *f
         free(made);
     }
 }
-int64_t rt_builtin_format_time(Runtime *rt, int64_t seconds) { return time_as(rt, CALLER, seconds, "%Y-%m-%d %H:%M:%S"); }
-int64_t rt_builtin_format_time_as(Runtime *rt, int64_t seconds, const char *format) { return time_as(rt, CALLER, seconds, format); }
+int64_t rt_builtin_format_time(Runtime *rt, int64_t seconds) { return time_as(rt, CALLER, "format_time", seconds, "%Y-%m-%d %H:%M:%S", false); }
+int64_t rt_builtin_format_time_as(Runtime *rt, int64_t seconds, const char *format) { return time_as(rt, CALLER, "format_time", seconds, format, false); }
+int64_t rt_builtin_format_time_utc(Runtime *rt, int64_t seconds) { return time_as(rt, CALLER, "format_time_utc", seconds, "%Y-%m-%d %H:%M:%S", true); }
+int64_t rt_builtin_format_time_utc_as(Runtime *rt, int64_t seconds, const char *format) { return time_as(rt, CALLER, "format_time_utc", seconds, format, true); }
 
 /* ---------- Input, time, chance ---------- */
 
@@ -1157,12 +1242,15 @@ int64_t rt_builtin_read_line(void) {
 
 int64_t rt_builtin_time(void) { return (int64_t)time(NULL); }
 
+/* time_milliseconds(): for measuring how long something takes. */
 int64_t rt_builtin_time_milliseconds(void) {
     struct timespec now;
     clock_gettime(CLOCK_REALTIME, &now);
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
+/* sleep(milliseconds). What was printed is shown first. A signal can wake nanosleep up early; then it sleeps for what's left, unless it was
+ * Ctrl+C. */
 int64_t rt_builtin_sleep(int64_t milliseconds) {
     fflush(stdout);
     if (milliseconds <= 0) return 0;
@@ -1188,6 +1276,7 @@ int64_t rt_builtin_random(Runtime *rt, int64_t limit) {
 
 /* ---------- The system ---------- */
 
+/* environment("HOME"): a setting of the shell, or 0. */
 int64_t rt_builtin_environment(const char *name) {
     const char *value = name && *name ? getenv(name) : NULL;
     if (!value) return 0;
@@ -1199,6 +1288,8 @@ int64_t rt_builtin_environment(const char *name) {
 /* What a command ended with: its exit code, or 128 + the signal that stopped it (as in a shell). */
 static int64_t exit_code_of(int status) { return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status); }
 
+/* run_command("ls"): the shell runs it, and its output goes to the screen. Never put text from someone else in there: the shell would run what's
+ * in it. */
 int64_t rt_builtin_run_command(const char *command) {
     fflush(stdout);
     int status = system(command ? command : "");
@@ -1206,6 +1297,7 @@ int64_t rt_builtin_run_command(const char *command) {
     return status == -1 ? -errno : exit_code_of(status);
 }
 
+/* command_output("ls"): the same, but what it prints comes back as a text. */
 int64_t rt_builtin_command_output(Runtime *rt, const char *command) {
     fflush(stdout);
     FILE *output = popen(command ? command : "", "r");
@@ -1247,6 +1339,7 @@ int64_t rt_literal(const char *word) {
     return rt_kind_of(address) == HANDED_LITERAL ? address : rt_hand_out((void *)(uintptr_t)word, HANDED_LITERAL, 0);
 }
 
+/* A text from C for the program: a copy, that the program can free. */
 int64_t rt_new_text(const char *text) {
     size_t length = strlen(text);
     char *copy = rt_take_memory(length + 1);
@@ -1254,4 +1347,6 @@ int64_t rt_new_text(const char *text) {
     return rt_hand_out(copy, HANDED_TEXT, length);
 }
 
+/* Sets one entry in a map that C code makes, like the one file_info gives. "key" must be a text in the C code itself, because it isn't copied
+ * here. */
 void rt_map_put(Runtime *rt, int64_t map, const char *key, int64_t value) { rt_builtin_map_set(rt, map, rt_literal(key), value); }

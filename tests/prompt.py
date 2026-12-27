@@ -302,7 +302,7 @@ def tab(s):
     s.typed("\t", ["In [3]: string_con", "string_concat    string_contains"])
     s.typed("\x15:h\t", ["In [3]: :h", "h         hardware  help      hex       history"])
     s.typed("\x15:source ga\t", ["In [3]: :source gather"])
-    s.typed("\x15:he\t mem\t", ["In [3]: :he mem"])           # :he is several commands
+    s.typed("\x15:he\t decim\t", ["In [3]: :he decim"])           # :he is several commands
     s.typed("\x15__lo\t\t", ["In [3]: __loaded__", "__loaded__  true in a program run with edit_lang FILE, false in the interpreter"])
     s.typed("\x15:history v\t", ["In [3]: :history variables"])
     s.typed("\x15:help mem\t", ["In [3]: :help memory"])

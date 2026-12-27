@@ -16,14 +16,19 @@ typedef int64_t (*Code)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 static uintptr_t *g_calls;
 static size_t     g_depth, g_room;
 
+/* How many traced calls are going on. try/rescue writes it down and puts it back after an error. */
 size_t trace_depth(void) { return g_depth; }
 void   trace_set_depth(size_t depth) { if (depth < g_depth) g_depth = depth; }
 
+/* Starts a line of the trace, further to the right the deeper the call is. */
 static void start_line(size_t depth) {
     if (rt_line_open()) rt_builtin_write_string(NULL, "\n");
     printf("%*s", (int)(depth < 40 ? depth * 2 : 80), "");
 }
 
+/* A traced function starts here instead of in its own code. It shows the values, calls the real code, and shows what came back. After an error
+ * or a throw some calls never came back. Those are taken off the list first: a call that's still going on is always at a higher address on the
+ * stack than this one. */
 int64_t rt_traced_call(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, CodeCell *cell) {
     const int64_t values[EDIT_MAX_ARGS] = { a, b, c, d, e, f };
     uintptr_t here = (uintptr_t)__builtin_frame_address(0);

@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Packages: using other people's code - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html" aria-current="page">Packages: using other people's code</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">8.</span> Packages: using other people's code</h1>
+
+<p>A package is edit code that somebody wrote so that others can use it. You put it in a folder, write <code>import</code> and its name, and its functions are there.</p>
+
+<p class="like"><strong>Python</strong>The word and the idea are Python's. In edit, <code>import money</code> gives you everything the package defines. There's no <code>from</code>, and no <code>as</code>.</p>
+
+<h2 id="importing-a-package"><span class="number">8.1</span> Importing a package</h2>
+
+<p>Edit comes with a package called <code>evidence</code>, in the folder <code>packages</code> next to <code>edit_lang</code>. It looks into folders for you, for example to see whether a file has changed. This program uses it:</p>
+
+<pre class="session"><b>$ </b><code class="sh">mkdir -p packages</code>
+<b>$ </b><code class="sh">cp -r ~/edit_lang/packages/evidence packages/</code>
+<b>$ </b><code class="sh">ls packages/evidence</code>
+<samp>evidence.edit</samp></pre>
+
+<p class="file">check.edit</p>
+<pre><code class="edit">import evidence
+
+make_folder("letters")
+write_file("letters/a.txt", "Dear Ada")
+write_file("letters/b.txt", "Dear Mel")
+
+before = Evidence.manifest("letters")
+write_file("letters/b.txt", "Dear Bob")
+for change in Evidence.check(before) do: print_string(change)
+
+run_command("rm -r letters")</code></pre>
+<pre class="output"><samp>changed: letters/b.txt</samp></pre>
+
+<ul>
+  <li><code>import evidence</code> finds <code>packages/evidence/evidence.edit</code> and runs it. Now its module <code>Evidence</code> is there.</li>
+  <li>The package has a small letter, because it goes by the name of its file. The module has a capital letter, as all modules do.</li>
+  <li><code>import</code> stands on a line of its own, usually at the top of the file. So anyone can see what a program needs.</li>
+</ul>
+
+<p>A second <code>import</code> of the same package does nothing, wherever it is. That's why every file can import what it uses, without knowing what the others did.</p>
+
+<p class="like"><strong>Python</strong>In Python you'd write <code>import evidence</code> and then <code>evidence.manifest(...)</code>. In edit, the name in front is that of the module.</p>
+
+<h2 id="installing-a-package"><span class="number">8.2</span> Installing a package</h2>
+
+<p>There's no installer to learn. A package is a folder with text files, so installing means putting it in the right place. If a package is on GitHub or another git server, clone it into <code>packages</code>, next to your program:</p>
+
+<pre class="output"><samp>$ mkdir -p packages
+$ git clone ADDRESS packages/NAME</samp></pre>
+
+<p>Take the address from the package's own page. If you have it as an archive, unpack it there instead. Then <code>import NAME</code> works.</p>
+
+<p>Edit looks in these places, and takes the first package that it finds:</p>
+
+<div class="wide"><table>
+<thead><tr><th>Place</th><th>What for</th></tr></thead>
+<tbody>
+<tr><td>the folder of the file with the <code>import</code></td><td>your own files, and the parts of a package</td></tr>
+<tr><td><code>packages/</code> next to the program you started</td><td>what this one program needs</td></tr>
+<tr><td>the folders in <code>EDIT_PATH</code>, with <code>:</code> between them</td><td>a collection that you share, or tests</td></tr>
+<tr><td><code>~/.local/share/edit_lang/packages/</code></td><td>packages for all your programs</td></tr>
+</tbody></table></div>
+
+<p>In each of them it looks for <code>NAME.edit</code> first, then for <code>NAME/NAME.edit</code>. At the prompt, the folder you're in counts as the program's folder.</p>
+
+<p class="note"><strong>Note</strong> Prefer <code>packages/</code> next to the program. Then the program and what it needs stay together, and two programs can have two versions of the same package.</p>
+
+<p>If a package isn't there, the error lists all the places:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang -e 'import weather'</code>
+<samp>edit: import weather: there's no weather.edit and no weather/weather.edit in /home/ada/edit, /home/ada/edit/packages or /home/ada/.local/share/edit_lang/packages, called from top level, line 1</samp></pre>
+
+<h2 id="before-you-run-it"><span class="number">8.3</span> Before you run it</h2>
+
+<p>A package can do everything your own program can: read your files, delete them, or send them somewhere. So read it first. <code>melbox check</code> helps. It doesn't run the code, and it lists every line that reaches outside:</p>
+
+<pre class="session"><b>$ </b><code class="sh">melbox check packages/evidence/evidence.edit</code>
+<samp>check: packages/evidence/evidence.edit (read, not run)
+
+files:
+  line 17   list_folder(a path decided while running) reads the names in a folder
+  line 20   file_info(a path decided while running) looks at who owns a file, how big it is, and its times
+  line 37   hash_file(a path decided while running) reads a whole file to work out its hash
+  line 48   hash_file(a path decided while running) reads a whole file to work out its hash
+  line 68   file_info(a path decided while running) looks at who owns a file, how big it is, and its times
+  line 97   file_type(a path decided while running) reads what kind of file it is
+
+summary: files 6</samp></pre>
+
+<p>This one reads files, which is its job. If a package for rounding prices wanted the network, you'd ask why. Then try your program in <code>melbox run</code>, which stops what you didn't allow. Let it read the package:</p>
+
+<pre class="session"><b>$ </b><code class="sh">echo 'import evidence' &gt; try.edit</code>
+<b>$ </b><code class="sh">echo 'print_string("it works")' &gt;&gt; try.edit</code>
+<b>$ </b><code class="sh">melbox run --read packages try.edit 2&gt;/dev/null</code>
+<samp>it works
+
+--- melbox report ---
+ran:      edit_lang /home/ada/edit/try.edit
+result:   finished, exit code 0
+time:     0.009 s, peak memory 2.8 MB
+fences:   Landlock 6, seccomp, namespaces (user, network, IPC, UTS, mount: scratch folder in memory)
+
+files:
+  open read: /home/ada/edit/packages/evidence/evidence.edit
+
+edit_lang, its libraries and the code file:
+  /etc/ld.so.cache
+  /usr/lib/x86_64-linux-gnu/libm.so.6
+  /usr/lib/x86_64-linux-gnu/libc.so.6
+  ... and 1 more (--trace-all lists them)
+
+verdict:  stayed inside the sandbox</samp></pre>
+
+<ul>
+  <li>Take a package from its author's own page, and not from a copy.</li>
+  <li>Check the name letter by letter. A wrong letter can lead to a package that somebody made for exactly that mistake.</li>
+  <li>Look at the license. It says what you may do with the code.</li>
+</ul>
+
+<p class="note careful"><strong>Careful</strong> <code>melbox check</code> sees calls, not intentions. A package can also hide what it does. If you can't read it, or nobody you trust has, don't run it with your own files.</p>
+
+<h2 id="keeping-the-same-version"><span class="number">8.4</span> Keeping the same version</h2>
+
+<p>A program that works today should work next year. With git you can hold on to the version that you tested:</p>
+
+<pre class="output"><samp>$ git -C packages/NAME log --oneline      # which versions there are
+$ git -C packages/NAME checkout VERSION   # stay at this one</samp></pre>
+
+<p>Or keep a copy of the package in your program's own repository. It's only text, and then everybody has the same one. To move on to a newer version, read what changed, take it, and run your tests.</p>
+
+<p>You can also write down the fingerprint of the version you read, and check it when the program starts:</p>
+
+<p class="file">pinned.edit</p>
+<pre><code class="edit">import evidence
+
+seen = hash_file("packages/evidence/evidence.edit", "sha256")
+print(string_length(seen))</code></pre>
+<pre class="output"><samp>64</samp></pre>
+
+<h2 id="import-or-load-file"><span class="number">8.5</span> import or load_file?</h2>
+
+<div class="wide"><table>
+<thead><tr><th><code>import money</code></th><th><code>load_file("money.edit")</code></th></tr></thead>
+<tbody>
+<tr><td>runs the file once, however often you write it</td><td>runs the file every time</td></tr>
+<tr><td>takes a name, and looks for it</td><td>takes a path, and only that one</td></tr>
+<tr><td>gives <code>nil</code></td><td>gives the last value of the file</td></tr>
+<tr><td>for code: functions and modules</td><td>for a file that should run now, such as settings</td></tr>
+</tbody></table></div>
+
+<p>Both share functions and <code>@attributes</code>, and neither shares variables. Both work when you <a href="prompt.html#making-a-program-that-runs-by-itself">build a program</a>: all packages go into the executable. Whoever gets it doesn't have to install any.</p>
+
+<p>To see a package's changes at the prompt, use <code>:load packages/money/money.edit</code>, since a second <code>import</code> does nothing.</p>
+
+<h2 id="writing-a-package"><span class="number">8.6</span> Writing a package</h2>
+
+<p>If you have functions that you use in several programs, you have a package already. It needs a folder and a file with the same name:</p>
+
+<pre class="output"><samp>money/
+  money.edit      the package
+  README.md       what it does, and one example
+  LICENSE         what others may do with it
+  test.edit       shows that it works</samp></pre>
+
+<pre class="session"><b>$ </b><code class="sh">mkdir -p packages/money</code></pre>
+
+<p class="file">packages/money/money.edit</p>
+<pre><code class="edit"># money: prices with tax. All amounts are in cents.
+#
+#   import money
+#   Money.with_tax(1000)       1200
+#   Money.show(1200)           "$12.00"
+#
+# Version 1.0
+
+defmodule Money do
+  @percent = 20
+
+  def with_tax(cents) do: cents + cents * @percent / 100
+
+  def show(cents) do
+    rest = string_pad_left("#{cents % 100}", 2, "0")
+    "$#{cents / 100}.#{rest}"
+  end
+end</code></pre>
+
+<p class="file">shop.edit</p>
+<pre><code class="edit">import money
+
+print_string(Money.show(Money.with_tax(1005)))</code></pre>
+<pre class="output"><samp>$12.06</samp></pre>
+
+<p>A few habits make a package pleasant to use:</p>
+
+<ul>
+  <li><strong>One module, with the package's name.</strong> <code>Money.show</code> can't collide with a <code>show</code> of someone else. A <code>def</code> outside a module would replace a function with the same name in the program that imports yours.</li>
+  <li><strong>Nothing happens on import.</strong> Define functions, and leave the rest to whoever calls them. Don't print, and don't open files or connections.</li>
+  <li><strong>Say what you give back</strong>, and whether it's new memory that the caller can <code>free</code>.</li>
+  <li><strong>Raise errors with a hint.</strong> <code>raise("Money.show takes cents, as a whole number")</code> saves someone an evening.</li>
+  <li><strong>Names of files</strong> have small letters, digits, <code>_</code> and <code>-</code>. A name with a <code>-</code> needs quotes: <code>import "my-money"</code>.</li>
+</ul>
+
+<p>A bigger package can have more files. They lie next to the main file and are imported from there, since each file's own folder is searched first:</p>
+
+<pre class="session"><b>$ </b><code class="sh">echo 'defmodule Rates do def of(land) do: if string_equal(land, "at") do 20 else 19 end end' &gt; packages/money/rates.edit</code>
+<b>$ </b><code class="sh">echo 'import rates' &gt;&gt; packages/money/money.edit</code>
+<b>$ </b><code class="sh">edit_lang -e 'import money; print(Rates.of("at"))'</code>
+<samp>20</samp></pre>
+
+<p>If two packages both have a file with a common name, such as <code>tools.edit</code>, there's no problem: each finds its own. Their modules still need different names. If a program should import only one part, it can: <code>import "money/rates"</code>.</p>
+
+<h2 id="testing-and-sharing-it"><span class="number">8.7</span> Testing and sharing it</h2>
+
+<p>A test is a program that stops with an error if something's wrong:</p>
+
+<p class="file">packages/money/test.edit</p>
+<pre><code class="edit">import money
+
+assert(Money.with_tax(1000) == 1200)
+assert(string_equal(Money.show(5), "$0.05"))
+print_string("money: all tests passed")</code></pre>
+<pre class="output"><samp>money: all tests passed</samp></pre>
+
+<p>Then share the folder like any other code. With git, that's a repository whose name is the package's name, so that cloning it into <code>packages</code> gives the right folder. If the repository has another name, tell people to clone it as yours: <code>git clone ADDRESS packages/money</code>.</p>
+
+<p>Write in the README:</p>
+
+<ol>
+  <li>what it does, in one sentence,</li>
+  <li>an example that can be copied,</li>
+  <li>which version of edit_lang you tested it with (<code>edit_lang --version</code>), and on which machines,</li>
+  <li>what it reaches for: files, the network, other programs. People will run <code>melbox check</code>, and it's good if they find what you said.</li>
+</ol>
+
+<p>When you change it later, keep the old functions working where you can. If you can't, give the version a new first number, 2.0 after 1.4, and write down what to change.</p>
+
+<p class="like"><strong>Python, Elixir</strong>Python has PyPI and <code>pip</code>, and Elixir has Hex and <code>mix</code>. In edit, a package is found through its author, and git does the rest.</p>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="modules.html"><span>Previous</span> Modules and more than one file</a>
+      <a rel="next" href="input_output.html"><span>Next</span> Input, output and files</a>
+    </nav>
+  </main>
+</body>
+</html>

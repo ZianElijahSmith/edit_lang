@@ -43,12 +43,15 @@ typedef struct {
 
 /* ---------- Reading ---------- */
 
+/* Reads a number out of the file. Outside the file it's 0. All reading goes through here, so a broken file can't make edit read past its end. */
 static uint64_t number_at(const Elf *elf, uint64_t offset, size_t size) {
     uint64_t number = 0;
     if (offset > elf->length || elf->length - offset < size) return 0;
     for (size_t i = 0; i < size; i++) number |= (uint64_t)elf->bytes[offset + i] << 8 * (elf->big ? size - 1 - i : i);
     return number;
 }
+
+/* A number that has 4 bytes in 32-bit files and 8 in 64-bit ones. */
 static uint64_t word_at(const Elf *elf, uint64_t offset) { return number_at(elf, offset, elf->wide ? 8 : 4); }
 
 /* "" if there's no text there that ends inside the file */
@@ -57,6 +60,7 @@ static const char *name_at(const Elf *elf, uint64_t offset) {
     return (const char *)elf->bytes + offset;
 }
 
+/* Memory for a list, filled with zeros. */
 static void *take_items(size_t count, size_t size) {
     void *items = calloc(count ? count : 1, size);
     if (!items) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -70,6 +74,7 @@ static size_t at_most(const Elf *elf, uint64_t count, uint64_t offset, uint64_t 
     return (size_t)(count < room ? count : room);
 }
 
+/* Reads the table of sections: how a compiler divides a file, by names like .text and .data. */
 static void read_sections(Elf *elf) {
     uint64_t at = word_at(elf, elf->wide ? 0x28 : 0x20), size = number_at(elf, elf->wide ? 0x3a : 0x2e, 2);
     uint64_t count = number_at(elf, elf->wide ? 0x3c : 0x30, 2), names = number_at(elf, elf->wide ? 0x3e : 0x32, 2);
@@ -97,6 +102,7 @@ static void read_sections(Elf *elf) {
     }
 }
 
+/* Reads the table of segments: what Linux puts into memory when it starts the program. */
 static void read_parts(Elf *elf) {
     uint64_t at = word_at(elf, elf->wide ? 0x20 : 0x1c), size = number_at(elf, elf->wide ? 0x36 : 0x2a, 2), count = number_at(elf, elf->wide ? 0x38 : 0x2c, 2);
     elf->part_count = at == 0 || size < (elf->wide ? 56 : 32) ? 0 : at_most(elf, count, at, size);
@@ -153,6 +159,7 @@ static bool next_dynamic(const Elf *elf, size_t *index, uint64_t *tag, uint64_t 
     return false;
 }
 
+/* One value from the list for the loader, by its number. */
 static uint64_t dynamic_value(const Elf *elf, uint64_t wanted) {
     size_t index = 0;
     uint64_t tag, value;
@@ -160,11 +167,13 @@ static uint64_t dynamic_value(const Elf *elf, uint64_t wanted) {
     return 0;
 }
 
+/* The same for a name. */
 static const char *dynamic_text(const Elf *elf, uint64_t value) {
     uint64_t offset, room;
     return find_offset(elf, dynamic_value(elf, DT_STRTAB), 0, &offset, &room) && value < room ? name_at(elf, offset + value) : "";
 }
 
+/* For qsort: by address, and imported ones last. */
 static int by_address(const void *a, const void *b) {
     const Symbol *x = a, *y = b;
     if (x->imported != y->imported) return x->imported ? 1 : -1;
@@ -185,6 +194,7 @@ static char *symbol_name(const Elf *elf, const Section *table, uint64_t index) {
     return copy_string_part(text, length ? length : strlen(text));
 }
 
+/* Reads the names of functions and variables. */
 static void read_symbols(Elf *elf) {
     /* .symtab has all of them. strip takes it out, and then .dynsym still has those that other files use. */
     const Section *table = NULL;
@@ -233,6 +243,7 @@ static void read_slots(Elf *elf) {
     }
 }
 
+/* The name of the library function that a place in the table of jumps belongs to. */
 static const char *slot_name(const Elf *elf, uint64_t address, uint64_t section, uint64_t length) {
     for (size_t i = 0; i < elf->slot_count; i++)
         if (elf->slots[i].address >= address && elf->slots[i].address - address < length && (elf->type != ET_REL || elf->slots[i].section == section)) return elf->slots[i].name;
@@ -274,6 +285,7 @@ static void read_stubs(Elf *elf) {
     }
 }
 
+/* Frees everything that was read. */
 static void elf_close(Elf *elf) {
     for (size_t i = 0; i < elf->symbol_count; i++) free(elf->symbols[i].name);
     for (size_t i = 0; i < elf->slot_count; i++) free((char *)(uintptr_t)elf->slots[i].name);
@@ -336,6 +348,7 @@ static const char *processor_name(const Elf *elf, char *buffer, size_t size) {
     return buffer;
 }
 
+/* The program that loads this one, usually ld-linux. */
 static const char *interpreter(const Elf *elf) {
     for (size_t i = 0; i < elf->part_count; i++) if (elf->parts[i].type == PT_INTERP) return name_at(elf, elf->parts[i].offset);
     return "";
@@ -352,11 +365,13 @@ static const char *kind_name(const Elf *elf) {
     }
 }
 
+/* "rx" and the like: what's allowed with this memory. */
 static void flags_text(uint64_t flags, bool of_section, char *buffer) {   /* "rx", as ls writes it */
     bool read = of_section ? flags & SHF_ALLOC : flags & PF_R, write = of_section ? flags & SHF_WRITE : flags & PF_W, run = of_section ? flags & SHF_EXECINSTR : flags & PF_X;
     snprintf(buffer, 4, "%s%s%s", read ? "r" : "", write ? "w" : "", run ? "x" : "");
 }
 
+/* Is it a function that's in this file? */
 static bool is_code_symbol(const Symbol *symbol) { return symbol->kind == SYMBOL_FUNCTION && !symbol->imported; }
 
 typedef struct { const char *name, *processor; char processor_text[32]; uint64_t address, offset, size, section; } Function;
@@ -389,6 +404,7 @@ static bool function_at(const Elf *elf, uint64_t address, uint64_t section, cons
     return true;
 }
 
+/* Finds a function by its name. If it isn't there, the error says why, or names one that's close. */
 static bool find_function(const Elf *elf, const char *name, Function *out, char *error, size_t error_size) {
     const Symbol *found = NULL;
     bool imported = false, any = false;
@@ -418,6 +434,7 @@ static bool resolve_function(const Elf *elf, int64_t which, Function *out, char 
 
 /* ---------- For programs ---------- */
 
+/* Opens what a program gave: a path, or a binary with the whole file. */
 static bool open_value(Runtime *rt, void *caller, const char *who, int64_t file, Elf *elf) {
     char error[256];
     size_t length = 0;
@@ -430,6 +447,7 @@ static bool open_value(Runtime *rt, void *caller, const char *who, int64_t file,
     return false;
 }
 
+/* elf_info(file): what the file is, as a map. */
 int64_t rt_builtin_elf_info(Runtime *rt, int64_t file) {
     Elf elf;
     char text[40];
@@ -476,6 +494,7 @@ int64_t rt_builtin_elf_info(Runtime *rt, int64_t file) {
 
 static const char *const SYMBOL_KINDS[] = { "function", "object", "other" };
 
+/* elf_symbols(file): its functions and variables, as a list of maps. */
 int64_t rt_builtin_elf_symbols(Runtime *rt, int64_t file) {
     Elf elf;
     if (!open_value(rt, CALLER, "elf_symbols", file, &elf)) return 0;
@@ -494,6 +513,7 @@ int64_t rt_builtin_elf_symbols(Runtime *rt, int64_t file) {
     return list;
 }
 
+/* elf_function(file, name): the machine code of one function, as a binary. */
 int64_t rt_builtin_elf_function(Runtime *rt, int64_t file, int64_t which) {
     Elf elf;
     Function function;
@@ -554,6 +574,7 @@ int64_t rt_builtin_live_function(Runtime *rt, int64_t pid, int64_t file, int64_t
     }
     const char *path = (const char *)(uintptr_t)file;
     if (!open_value(rt, CALLER, "live_function", file, &elf)) return 0;
+    /* 1. Where is the function in the file? */
     bool found = resolve_function(&elf, which, &function, error, sizeof(error));
     char name[256] = "", processor[32] = "";
     uint64_t file_offset = 0, size = 0;
@@ -569,6 +590,7 @@ int64_t rt_builtin_live_function(Runtime *rt, int64_t pid, int64_t file, int64_t
     elf_close(&elf);
     if (!found) { rt_error(rt, CALLER, "live_function: %s", error); return 0; }
 
+    /* 2. Which part of the file is where in the memory of the program? Linux tells it in /proc/PID/maps, one line for each part. */
     char maps_path[64];
     snprintf(maps_path, sizeof(maps_path), "/proc/%lld/maps", (long long)pid);
     char *maps = read_whole(maps_path, error, sizeof(error));
@@ -576,6 +598,8 @@ int64_t rt_builtin_live_function(Runtime *rt, int64_t pid, int64_t file, int64_t
 
     uint64_t live = 0;
     bool mapped = false, in_file = false;
+    /* 3. Find the part that can run and has the function in it. Its place in memory is as far from the start of that part as it is in the
+     * file. */
     for (char *line = maps; *line;) {
         char *stop_at = line + strcspn(line, "\n");
         char saved = *stop_at;
@@ -602,6 +626,7 @@ int64_t rt_builtin_live_function(Runtime *rt, int64_t pid, int64_t file, int64_t
         else rt_error(rt, CALLER, "live_function: process %lld isn't running %.180s (its /proc/%lld/maps doesn't name that file)", (long long)pid, want, (long long)pid);
         return 0;
     }
+    /* 4. The answer */
     int64_t map = rt_map_new();
     rt_map_put(rt, map, "name", rt_new_text(name));
     rt_map_put(rt, map, "processor", rt_new_text(processor));
@@ -657,6 +682,7 @@ static void note_address(void *context, const Instruction *now, uint64_t address
     }
 }
 
+/* What a section is for, in plain words. */
 static const char *section_meaning(const Section *section) {
     static const struct { const char *name, *text; } MEANINGS[] = {
         { ".text", "the machine code" }, { ".rodata", "constants, like texts" }, { ".data", "variables with a value at the start" },
@@ -677,6 +703,7 @@ static const char *section_meaning(const Section *section) {
     return "";
 }
 
+/* :elf FILE at the prompt. */
 static void show_summary(const Elf *elf, const char *path) {
     static const char *const HEADS[] = { "What", "This file" }, *const SECTION_HEADS[] = { "Section", "Address", "In the file", "Size", "What it's for" };
     char text[1000];

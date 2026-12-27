@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html" aria-current="page">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,9 +37,9 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">9.</span> Errors</h1>
+<h1><span class="number">10.</span> Errors</h1>
 
-<h2 id="two-kinds-of-errors"><span class="number">9.1</span> Two kinds of errors</h2>
+<h2 id="two-kinds-of-errors"><span class="number">10.1</span> Two kinds of errors</h2>
 
 <p>Edit finds some mistakes before the program starts. Those have a line number, and often a hint:</p>
 
@@ -66,7 +68,7 @@ print(area(3))</code></pre>
 
 <p class="note"><strong>Note</strong> Edit has no types to check, so <code>name + 1</code> with a text in <code>name</code> is no error: it's the address plus 1. C lets you do that too. Python and Elixir would stop you.</p>
 
-<h2 id="catching-an-error"><span class="number">9.2</span> Catching an error</h2>
+<h2 id="catching-an-error"><span class="number">10.2</span> Catching an error</h2>
 
 <pre><code class="edit">def half(n) do
   if n % 2 == 1 do: raise("#{n} is odd")
@@ -112,7 +114,7 @@ print(number_of_lines("/no/such/file"))</code></pre>
 
 <p>There's no <code>finally</code> as in Python or <code>after</code> as in Elixir. Put the clean-up behind the <code>try</code>, because the program goes on there in both cases.</p>
 
-<h2 id="assert"><span class="number">9.3</span> assert</h2>
+<h2 id="assert"><span class="number">10.3</span> assert</h2>
 
 <p><code>assert</code> stops with an error when something isn't true. For a comparison, it shows both sides:</p>
 
@@ -131,7 +133,7 @@ assert(double(5) == 10)</code></pre>
 
 <p>A few lines with <code>assert</code> at the end of a file are all you need to test a small program.</p>
 
-<h2 id="finding-a-mistake"><span class="number">9.4</span> Finding a mistake</h2>
+<h2 id="finding-a-mistake"><span class="number">10.4</span> Finding a mistake</h2>
 
 <p><code>trace</code> shows every call of a function, with what goes in and what comes out:</p>
 

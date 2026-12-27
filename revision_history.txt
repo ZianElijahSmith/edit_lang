@@ -911,8 +911,8 @@ tests now
   terminal: 46 (1 new). Not run on the phone yet.
 
 
-2026-12-27: a tutorial in web pages
------------------------------------
+2026-12-27: a tutorial in web pages  [14bce1c]
+----------------------------------------------
 
 new
 - web_documentation/ is a tutorial in 17 chapters, from the first line at the prompt to patching
@@ -926,3 +926,54 @@ new
   not run for it: the serial port (it needs a board), and http_get, which was tried apart.
 
 nothing changed in edit_lang itself, so the numbers of the tests are the same
+
+
+2026-12-27: programs that run by themselves
+-------------------------------------------
+
+new
+- edit_lang --build FILE.edit makes a program of a file: an executable that runs without
+  edit_lang and without the .edit files. -o NAME gives it another name.
+- The files that it loads with load_file("...") are put in too. If a path is only known while
+  the program runs, --build says so.
+- --build compiles everything once without running it, so mistakes show up before that.
+- web_documentation: chapter 2 shows it.
+- alter, rewrite, source, revert and snapshot work in such a program: it's edit_lang itself with
+  your code in it (about 2 MB). The code can be read in the file, so don't keep a password in it.
+
+tests now
+- edit: 337 (8 new), 330 for ARM64 in an emulator. melbox: 124. prompt at a terminal: 46.
+  Not run on the phone yet.
+
+
+2026-12-27: import, looking for traces, and comments in the source
+------------------------------------------------------------------
+
+new
+- import NAME runs a package: NAME.edit or NAME/NAME.edit, next to the file, in packages/ next
+  to the program, in the folders of EDIT_PATH, or in ~/.local/share/edit_lang/packages. Each file
+  runs once. If there's no such package, the error lists the places. --build puts packages into
+  the program, and melbox check lists each import. "import" is a taken word now.
+- 20 functions for forensics: hash, hash_file, file_info, file_type, find_files (also deleted
+  files), find_pattern, find_wide_texts, compare_bytes, entropy, disk_partitions, memory_regions,
+  read_memory, network_connections, time_from, format_time_utc, xor_bytes, and bytes to and from
+  hex and base64. :help forensics lists them. None of them writes to what it reads.
+- packages/evidence is the first package: fingerprints of a folder, what changed since, a
+  timeline, and files that aren't what their name says. 14_evidence.edit uses it.
+- web_documentation: two new chapters, packages (using, checking, writing and sharing them) and
+  forensics. 19 chapters now.
+- make test-memory runs the tests with AddressSanitizer and UndefinedBehaviorSanitizer.
+
+for people and AI that work on edit_lang
+- src/edit.h is the place to start: a map of the source, its words, and where to change what.
+  Each file starts with what it's for, and nearly every function says what it does, in plain words.
+  Only comments were added for this: the code without them was compared before and after.
+
+looked into
+- list_sort(list, func) crashed in about 1 of 50 runs of a sanitizer build. It isn't a bug in
+  edit_lang: one check of clang reads 8 bytes in front of a function that's called through a
+  pointer, and there can be nothing in front of edit's functions. NOTES.md has the details.
+
+tests now
+- edit: 357 (20 new), 349 for ARM64 in an emulator, 354 with the sanitizers. melbox: 124. prompt at
+  a terminal: 46. Not run on the phone yet.

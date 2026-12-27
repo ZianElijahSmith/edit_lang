@@ -711,11 +711,13 @@ static const char *const NAMES[463] = {
 
 long system_call_count(void) { return (long)(sizeof(NAMES) / sizeof(NAMES[0])); }
 
+/* The name of a system call, or NULL. */
 const char *system_call_name(long number) {
     if (number < 0 || number >= (long)(sizeof(NAMES) / sizeof(NAMES[0]))) return NULL;
     return NAMES[number];
 }
 
+/* Its number on this machine, or -1. */
 long system_call_number(const char *name) {
     for (long number = 0; number < (long)(sizeof(NAMES) / sizeof(NAMES[0])); number++) {
         if (NAMES[number] && strcmp(NAMES[number], name) == 0) return number;

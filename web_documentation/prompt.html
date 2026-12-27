@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -87,7 +89,7 @@ make install    # runs all the tests, then copies them to ~/.local/bin</code></p
 <b>   ...: </b><code>end</code>
 <samp>describe(n) is defined</samp>
 <b>In [2]: </b><code>describe(7)</code>
-<samp>Out[2]: 93951470107664  "small"</samp></pre>
+<samp>Out[2]: 94598729337872  "small"</samp></pre>
 
 <p><code>describe</code> gave a text. A text in edit is the address of its letters, so the prompt shows you the address, and then the text that it found there.</p>
 
@@ -167,6 +169,25 @@ Hello, Mel!</samp>
 <p>An argument is always a text. <code>string_to_integer(argument(0))</code> makes a number of it.</p>
 
 <p>To run a file as a command of its own, make <code>#!/usr/bin/env edit_lang</code> its first line, and make it executable with <code>chmod +x</code>.</p>
+
+<h2 id="making-a-program-that-runs-by-itself"><span class="number">2.7</span> Making a program that runs by itself</h2>
+
+<p><code>--build</code> makes an executable of a file:</p>
+
+<p class="file">hi.edit</p>
+<pre><code class="edit">name = if argument_count() &gt; 0 do: argument(0) else: "you"
+print_string("Hi, #{name}!")</code></pre>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang --build hi.edit</code>
+<samp>made hi from hi.edit (run it with ./hi)</samp>
+<b>$ </b><code class="sh">./hi Ada</code>
+<samp>Hi, Ada!</samp></pre>
+
+<p><code>hi</code> runs on another computer with the same kind of processor, without edit_lang and without <code>hi.edit</code>. <code>-o NAME</code> gives it another name. Mistakes in the code show up now, because <code>--build</code> compiles everything once.</p>
+
+<p>It's about 2 MB, because edit_lang itself is in it. So a program can still rewrite itself, as in <a href="self_rewriting.html">the chapter on that</a>. Your code is in there too and people can read it, so don't keep a password in it.</p>
+
+<p class="like"><strong>Rust, Python, Elixir</strong>Go's <code>go build</code> and Rust's <code>cargo build</code> give you one file to hand out too. What's inside is closer to PyInstaller for Python, or an <code>escript</code> in Elixir: your code, and what's needed to run it.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="appetite.html"><span>Previous</span> Whetting your appetite</a>

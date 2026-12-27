@@ -58,6 +58,7 @@ static struct {
 /* Numbers from OpenSSL's own headers */
 enum { WANT_READ = 2, WANT_WRITE = 3, ENDED = 6, VERIFY_PEER = 1, PEM = 1, SET_HOST_NAME = 55, SET_LOWEST_VERSION = 123, TLS_1_2 = 0x0303 };
 
+/* Opens OpenSSL the first time it's needed, and looks up each function that's used here by its name. */
 static bool open_library(char *why, size_t size) {
     if (ssl.ready) return true;
     static const char *const NAMES[] = { "libssl.so.3", "libssl.so.1.1", "libssl.so", "/data/data/com.termux/files/usr/lib/libssl.so" };
@@ -93,14 +94,19 @@ typedef struct { int fd; SSL *ssl; SSL_CTX *context; } Link;
 static Link  *g_links;
 static size_t g_link_count;
 
+/* What belongs to an encrypted connection, or NULL for an ordinary one. */
 static Link *find_link(int64_t fd) {
     for (size_t i = 0; i < g_link_count; i++) if (g_links[i].fd == fd) return &g_links[i];
     return NULL;
 }
+
+/* Is this connection an encrypted one? tcp_send and the others ask this each time, so the usual answer, no, is quick. */
 bool tls_is_open(int64_t fd) { return g_link_count > 0 && find_link(fd) != NULL; }
 
 /* A connection the other side has closed gives a signal when something is written to it, which would end the program */
 typedef struct { struct sigaction before; } Quiet;
+/* Writing to a connection that the other side closed normally ends the whole program (SIGPIPE). While OpenSSL writes, that's switched off, so
+ * that it becomes an error that can be handled. */
 static void quiet_start(Quiet *quiet) {
     struct sigaction ignore = { .sa_handler = SIG_IGN };
     sigaction(SIGPIPE, &ignore, &quiet->before);
@@ -119,6 +125,7 @@ static int keep_trying(SSL *link, int (*step)(SSL *ssl)) {
     }
 }
 
+/* Sends everything, encrypted. */
 bool tls_write(int64_t fd, const char *data, size_t length) {
     const Link *link = find_link(fd);
     Quiet quiet;
@@ -136,6 +143,7 @@ bool tls_write(int64_t fd, const char *data, size_t length) {
     return sent == length;
 }
 
+/* Reads what has arrived, decrypted. 0 at the end, -1 if something went wrong. */
 ssize_t tls_read(int64_t fd, char *buffer, size_t size) {
     const Link *link = find_link(fd);
     if (!link) return -1;
@@ -154,6 +162,8 @@ ssize_t tls_read(int64_t fd, char *buffer, size_t size) {
     return result;
 }
 
+/* Ends the encryption, before the connection itself is closed. "say_goodbye" tells the other side that this is really the end, and nobody cut
+ * the line. */
 void tls_end(int64_t fd, bool say_goodbye) {
     Link *link = g_link_count ? find_link(fd) : NULL;
     if (!link) return;
@@ -167,6 +177,7 @@ void tls_end(int64_t fd, bool say_goodbye) {
     *link = g_links[--g_link_count];
 }
 
+/* Why the last thing failed, in the words of OpenSSL. */
 static const char *openssl_reason(void) {
     unsigned long code = ssl.ERR_get_error();
     const char *reason = code ? ssl.ERR_reason_error_string(code) : NULL;
@@ -232,6 +243,7 @@ static bool encrypt(int fd, const char *host, const char *certificate, const cha
     return false;
 }
 
+/* Connects, and encrypts the connection if it should be "secure". */
 static int64_t open_connection(const char *host, int64_t port, bool secure, char *why, size_t size) {
     if (secure && !open_library(why, size)) return -1;
     int64_t fd = rt_builtin_tcp_connect(host, port);
@@ -240,6 +252,7 @@ static int64_t open_connection(const char *host, int64_t port, bool secure, char
     return fd;
 }
 
+/* tls_connect(host, port). */
 int64_t rt_builtin_tls_connect(Runtime *rt, const char *host, int64_t port) {
     char why[400];
     if (!host || port < 1 || port > 65535) snprintf(why, sizeof(why), "it takes a name and a port, like tls_connect(\"example.com\", 443)");
@@ -302,6 +315,7 @@ static bool read_address(const char *url, Address *address, char *why, size_t si
 
 typedef struct { char *bytes; size_t length, capacity; } Bytes;
 
+/* Adds bytes to a buffer that grows by itself. */
 static void add_bytes(Bytes *to, const char *bytes, size_t length) {
     if (to->length + length + 1 > to->capacity) {
         to->capacity = (to->length + length + 1) * 2;
@@ -313,6 +327,7 @@ static void add_bytes(Bytes *to, const char *bytes, size_t length) {
     to->bytes[to->length] = '\0';
 }
 static void add_format(Bytes *to, const char *format, ...) __attribute__((format(printf, 2, 3)));
+/* The same, written like printf. */
 static void add_format(Bytes *to, const char *format, ...) {
     char *made = NULL;
     va_list arguments;
@@ -362,6 +377,7 @@ static bool read_line(Reader *reader, Bytes *line) {
     }
 }
 
+/* Reads this many bytes of the answer: first what's already here, then from the connection. */
 static bool read_exactly(Reader *reader, uint64_t length, Bytes *body) {
     while (length > 0) {
         size_t left = reader->held.length - reader->at, part = left < length ? left : (size_t)length;
@@ -376,11 +392,13 @@ static bool read_exactly(Reader *reader, uint64_t length, Bytes *body) {
 /* What came back. The headers are a map with their names in small letters. */
 typedef struct { int status; int64_t headers; Bytes body; } Answer;
 
+/* One header of the answer, like "content-type", or NULL. */
 static const char *header(Runtime *rt, const Answer *answer, const char *name) {
     int64_t value = rt_builtin_map_get(rt, answer->headers, rt_intern_string(rt, name));
     return value ? (const char *)(uintptr_t)value : NULL;
 }
 
+/* Takes the line "Name: value" apart and keeps it. Names in small letters, because servers write them in every way. */
 static void keep_header(Runtime *rt, Answer *answer, const Bytes *line) {
     char *colon = memchr(line->bytes, ':', line->length);
     if (!colon) return;
@@ -397,6 +415,8 @@ static void keep_header(Runtime *rt, Answer *answer, const Bytes *line) {
     rt_builtin_free(rt, key);
 }
 
+/* Reads the answer of a server: its number (200 is "fine", 404 "not found"), its headers, and then the body, whose length can be told in three
+ * ways. */
 static bool read_answer(Runtime *rt, Reader *reader, const char *method, Answer *answer, char *why, size_t size) {
     Bytes line = { 0 };
     bool ok = false;
@@ -445,6 +465,7 @@ done:
 
 typedef struct { Bytes *request; bool agent, accept, type, bad; } Headers;
 
+/* Adds one of the caller's headers to the request. */
 static void add_header(void *context, int64_t name, int64_t value) {
     Headers *to = context;
     char number[24];
@@ -459,6 +480,7 @@ static void add_header(void *context, int64_t name, int64_t value) {
     add_format(to->request, "%s: %s\r\n", key, shown);
 }
 
+/* Sends one request and reads its answer. */
 static bool ask(Runtime *rt, const char *method, const Address *address, int64_t headers, const char *body, size_t body_length, Answer *answer, char *why, size_t size) {
     Bytes request = { 0 };
     bool usual_port = address->port == (address->secure ? 443 : 80);
@@ -533,6 +555,8 @@ static char *next_address(const Address *from, const char *location) {
 
 #define MOST_STEPS 10
 
+/* http_get(url): the page as a text. It follows if the server says that the page moved, but never from https to http, because that would drop
+ * the encryption. */
 int64_t rt_builtin_http_get(Runtime *rt, const char *url) {
     char why[400] = "it takes a web address, like \"https://example.com\"";
     char *current = url ? copy_string(url) : NULL;
@@ -562,6 +586,7 @@ int64_t rt_builtin_http_get(Runtime *rt, const char *url) {
     return 0;
 }
 
+/* http_request(method, url, headers, body): gives a map with everything, and doesn't follow. */
 int64_t rt_builtin_http_request(Runtime *rt, const char *method, const char *url, int64_t headers, int64_t body) {
     char why[400];
     Address address = { 0 };

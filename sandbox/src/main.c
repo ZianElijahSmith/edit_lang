@@ -12,10 +12,12 @@
 
 const char *program_name = "edit_sandbox";
 
+/* An error with the reason that Linux gave. */
 void system_error(const char *what) {
     fprintf(stderr, "%s: %s: %s\n", program_name, what, strerror(errno));
 }
 
+/* How to use it. */
 static void usage(FILE *to) {
     fprintf(to,
         "%1$s: find out what code does before you trust it (melbox and edit_sandbox are the same program)\n"
@@ -47,6 +49,7 @@ static void usage(FILE *to) {
         program_name, SANDBOX_MACHINE, SANDBOX_RESULT_REGISTER);
 }
 
+/* Reads a whole number, and nothing else after it. */
 static bool parse_number(const char *text, long *out) {
     char *end = NULL;
     errno = 0;
@@ -102,6 +105,7 @@ static const char *absolute_path(const char *path) {
     return joined[used++];
 }
 
+/* Reads the options into a SandboxPolicy, then goes to check.c or run.c. */
 int main(int argc, char **argv) {
     if (argc > 0 && argv[0]) {
         const char *started_as = strrchr(argv[0], '/');

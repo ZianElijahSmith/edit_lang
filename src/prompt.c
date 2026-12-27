@@ -15,6 +15,7 @@
 static size_t g_number = 0;   /* of the input that's running, at a terminal; 0: a pipe, or a terminal without cursor keys */
 static Runtime *g_debug_rt = NULL;   /* so show_error can keep the message for __debug__ */
 
+/* An error at the prompt. It's also kept in __debug__. */
 static void show_error(const char *message) {
     fflush(stdout);
     fprintf(stderr, "%serror: %s%s\n", error_color(), message, error_color_end());
@@ -23,6 +24,7 @@ static void show_error(const char *message) {
 
 /* What edit_lang says itself, next to what the program shows. */
 __attribute__((format(printf, 1, 2)))
+/* A remark from edit, in another color than what the program prints. */
 static void show_info(const char *format, ...) {
     va_list values;
     va_start(values, format);
@@ -69,8 +71,10 @@ static const struct { const char *name; Command command; } COMMANDS[] = {
 };
 #define COMMAND_COUNT (sizeof(COMMANDS) / sizeof(COMMANDS[0]))
 
+/* Every command at the prompt, one by one, for Tab. */
 const char *prompt_command(size_t index) { return index < COMMAND_COUNT ? COMMANDS[index].name : NULL; }
 
+/* The command with this name. */
 static bool find_command(const char *word, Command *command) {
     for (size_t i = 0; i < COMMAND_COUNT; i++) {
         if (strcmp(COMMANDS[i].name, word) == 0) { *command = COMMANDS[i].command; return true; }
@@ -78,11 +82,13 @@ static bool find_command(const char *word, Command *command) {
     return false;
 }
 
+/* Its full name: h and help are the same command. */
 static const char *command_name(Command command) {
     for (size_t i = 0; i < COMMAND_COUNT; i++) if (COMMANDS[i].command == command) return COMMANDS[i].name;
     return "help";
 }
 
+/* Cuts off spaces at the end. */
 static void trim_end(char *text) {
     size_t length = strlen(text);
     while (length > 0 && isspace((unsigned char)text[length - 1])) text[--length] = '\0';
@@ -116,6 +122,7 @@ static char *plain_name(char *text) {
     return text;
 }
 
+/* :history functions */
 static void list_functions(Runtime *rt) {
     int count = 0;
     for (int i = 0; i < rt->cell_count; i++) {
@@ -176,6 +183,7 @@ static void show_captured(const char *name, int64_t value, size_t index) {
     else show_part(value, false, SHOWN_LEVELS);
 }
 
+/* One item of a list or map. Only the first ones, unless all are wanted. */
 static void show_item(void *context, int64_t key, int64_t value) {
     Shown *shown = context;
     if (!shown->whole && shown->count >= SHOWN_ITEMS) return;
@@ -190,6 +198,7 @@ static void show_item(void *context, int64_t key, int64_t value) {
 /* Nothing in a word says that it's a decimal. But as a whole number, a decimal of an everyday size is about 4 or -5
  * billion times a billion, which hardly ever is what's meant. */
 
+/* Shows any value, and calls itself for what's in it. "level" keeps a list that contains itself from going on forever. */
 static void show_part(int64_t value, bool whole, int level) {
     HandedKind kind = rt_kind_of(value);
     const char *text = rt_known_text(value);
@@ -220,6 +229,7 @@ static void show_part(int64_t value, bool whole, int level) {
     }
 }
 
+/* What print_value and the Out line show. */
 void show_value(int64_t value, bool whole) { show_part(value, whole, 0); }
 
 /* Is there more to see at this address than a number? */
@@ -242,6 +252,7 @@ static void show_word(int64_t value) {
     putchar('\n');
 }
 
+/* :history variables */
 static void list_variables(Runtime *rt) {
     for (size_t i = 0; i < rt->variable_count; i++) {
         printf("  %s = ", rt->variables[i]->name);
@@ -254,6 +265,7 @@ static void list_variables(Runtime *rt) {
     if (rt->variable_count == 0 && rt->attr_count == 0) show_info("(no variables yet: x = 5 makes one)");
 }
 
+/* After a def at the prompt: is it new, or a new version of one that was there? */
 static void show_replaced(Runtime *rt, const char *name, int arity, bool existed) {
     const CodeCell *cell = rt_find_cell(rt, name, arity);
     if (!cell) return;
@@ -271,6 +283,7 @@ static void show_replaced(Runtime *rt, const char *name, int arity, bool existed
     show_info("%s is now version %llu (:revert %s goes back)", who, (unsigned long long)cell->version, who);
 }
 
+/* After exit(5) at the prompt: says so, and goes on. */
 bool show_exit(Runtime *rt) {
     if (!rt->exited) return false;
     rt->exited = false;
@@ -279,6 +292,7 @@ bool show_exit(Runtime *rt) {
     return true;
 }
 
+/* :help and :help NAME */
 static void show_help(Runtime *rt, char *argument) {
     if (!*argument) { help_show(); return; }
     char *name = argument;
@@ -296,6 +310,7 @@ static void show_help(Runtime *rt, char *argument) {
     show_error(message);
 }
 
+/* :load FILE */
 static void load(Runtime *rt, char *path) {
     if (*path == '"') { path++; path[strcspn(path, "\"")] = '\0'; }
     if (!*path) { show_error("which file? For example :load tools.edit"); return; }
@@ -340,6 +355,7 @@ static bool run_history(Runtime *rt, const char *argument) {
     return true;
 }
 
+/* The commands that take the name of a function, like :source f. */
 static void run_function_command(Runtime *rt, Command command, char *argument) {
     char error[512];
     if (command == COMMAND_HISTORY && run_history(rt, argument)) return;
@@ -392,6 +408,7 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
     }
 }
 
+/* A command that doesn't exist, with the closest one that does. */
 static void unknown_command(Runtime *rt, const char *word) {
     char hint[256] = "", message[400];
     size_t length = strlen(word);
@@ -414,11 +431,13 @@ static void unknown_command(Runtime *rt, const char *word) {
     show_error(message);
 }
 
+/* :colors dark, light or off */
 static void choose_colors(const char *theme) {
     if (g_number == 0) show_error("only a terminal has colors");
     else if (!colors_choose(*theme ? theme : "?")) show_error("which colors? :colors dark, :colors light or :colors off");
 }
 
+/* :processes */
 static void show_running(const char *search) {
     char error[256];
     if (!show_processes(search, error, sizeof(error))) show_error(error);
@@ -511,6 +530,7 @@ static bool read_command(Runtime *rt, const char *input, CommandLine *out) {
 
 typedef enum { NOT_A_COMMAND, COMMAND_DONE, COMMAND_LEAVE } CommandResult;
 
+/* Runs a line that starts with a colon. If it isn't a command it's code, because :name is also a value. */
 static CommandResult run_command(Runtime *rt, const char *input) {
     CommandLine line;
     CommandResult result = NOT_A_COMMAND;
@@ -557,6 +577,7 @@ static bool only_shows(const char *name) {
            strcmp(name, "write_string") == 0;
 }
 
+/* Shows what came out of a line, as Out[5]: ... */
 static void show_result(Runtime *rt, const Expr *last, int64_t value) {
     if (last->kind == EXPR_WHILE || last->kind == EXPR_FOR) return;   /* always 0 */
     if (last->kind == EXPR_ALTER) {
@@ -584,6 +605,7 @@ static void show_result(Runtime *rt, const Expr *last, int64_t value) {
     show_word(value);
 }
 
+/* Runs what was typed. */
 static void run_code(Runtime *rt, const char *source) {
     char error[512];
     Program program;
@@ -628,6 +650,7 @@ static void dying(int signal_number) {
     (void)signal_number;
 }
 
+/* edit was stopped from outside: puts the terminal back, then ends the usual way. */
 static void stopped(int signal_number) {
     line_editor_restore();
     signal(signal_number, SIG_DFL);
@@ -718,6 +741,7 @@ static LineResult read_block(Runtime *rt, bool interactive, char **text) {
     return LINE_READ;
 }
 
+/* The loop of the prompt: read, run, show, again. An error never ends it. */
 int run_prompt(Runtime *rt) {
     g_debug_rt = rt;
     bool interactive = isatty(STDIN_FILENO) != 0;

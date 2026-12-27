@@ -7,9 +7,12 @@
 
 /* ---------- Builtins (every name follows the six-letter rule) ---------- */
 
+/* One line for each builtin: its name in the language, how many values it takes, whether the C function wants the Runtime first ("pass_rt"),
+ * and the C function. The same name can be there more than once, with other numbers of values. */
 #define BUILTIN(name, arity, pass_rt, function) { name, arity, pass_rt, (AnyFunction)function, #function }
 
 static const Builtin BUILTINS[] = {
+    /* Showing things, and texts */
     BUILTIN("print",             1, false, rt_builtin_print),
     BUILTIN("print_hex",         1, false, rt_builtin_print_hex),
     BUILTIN("print_string",      1, true,  rt_builtin_print_string),
@@ -20,6 +23,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("string_byte",       2, false, rt_builtin_string_byte),
     BUILTIN("string_slice",      3, false, rt_builtin_string_slice),
     BUILTIN("string_contains",   2, false, rt_builtin_string_contains),
+    /* Numbers to texts and back, decimals */
     BUILTIN("integer_to_string", 1, false, rt_builtin_integer_to_string),
     BUILTIN("hex_to_string",     1, false, rt_builtin_hex_to_string),
     BUILTIN("string_to_integer", 1, false, rt_builtin_string_to_integer),
@@ -36,6 +40,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("float_minimum",     2, false, rt_builtin_float_minimum),
     BUILTIN("float_maximum",     2, false, rt_builtin_float_maximum),
     BUILTIN("print_value",       1, false, rt_builtin_print_value),
+    /* Errors, memory, C libraries, numbers with a sign */
     BUILTIN("raise",             1, true,  rt_builtin_raise),
     BUILTIN("free_all",          1, true,  rt_builtin_free_all),
     BUILTIN("bytes_at",          2, true,  rt_builtin_bytes_at),
@@ -45,6 +50,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("signed_8",          1, false, rt_builtin_signed_8),
     BUILTIN("signed_16",         1, false, rt_builtin_signed_16),
     BUILTIN("signed_32",         1, false, rt_builtin_signed_32),
+    /* Lists and maps */
     BUILTIN("range",             2, true,  rt_builtin_range),
     BUILTIN("range",             1, true,  rt_builtin_range_to),
     BUILTIN("range",             3, true,  rt_builtin_range_step),
@@ -73,6 +79,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("map_keys",          1, true,  rt_builtin_map_keys),
     BUILTIN("map_values",        1, true,  rt_builtin_map_values),
     BUILTIN("map_equal",         2, true,  rt_builtin_map_equal),
+    /* More for texts, and small helpers for numbers */
     BUILTIN("string_find",       2, false, rt_builtin_string_find),
     BUILTIN("string_replace",    3, false, rt_builtin_string_replace),
     BUILTIN("string_split",      2, false, rt_builtin_string_split),
@@ -91,11 +98,13 @@ static const Builtin BUILTINS[] = {
     BUILTIN("maximum",           2, false, rt_builtin_maximum),
     BUILTIN("assert",            1, true,  rt_builtin_assert),
     BUILTIN("assert",            2, true,  rt_builtin_assert_message),
+    /* JSON */
     BUILTIN("json_to_value",     1, true,  rt_builtin_json_to_value),
     BUILTIN("value_to_json",     1, true,  rt_builtin_value_to_json),
     BUILTIN("json_true",         0, false, rt_builtin_json_true),
     BUILTIN("json_false",        0, false, rt_builtin_json_false),
     BUILTIN("json_null",         0, false, rt_builtin_json_null),
+    /* The keyboard, time, chance, other programs, this computer */
     BUILTIN("read_line",         0, false, rt_builtin_read_line),
     BUILTIN("time",              0, false, rt_builtin_time),
     BUILTIN("time_milliseconds", 0, false, rt_builtin_time_milliseconds),
@@ -112,10 +121,13 @@ static const Builtin BUILTINS[] = {
     BUILTIN("process_info",      0, true,  rt_builtin_process_info_own),
     BUILTIN("process_info",      1, true,  rt_builtin_process_info),
     BUILTIN("hardware_info",     0, true,  rt_builtin_hardware_info),
+    /* The program itself: its arguments, its end, its other files */
     BUILTIN("argument",          1, true,  rt_builtin_argument),
     BUILTIN("argument_count",    0, true,  rt_builtin_argument_count),
     BUILTIN("exit",              1, true,  rt_builtin_exit),
     BUILTIN("load_file",         1, true,  rt_builtin_load_file),
+    BUILTIN("import",            1, true,  rt_builtin_import),
+    /* Memory and Linux, as directly as in C */
     BUILTIN("allocate",          1, false, rt_builtin_allocate),
     BUILTIN("free",              1, true,  rt_builtin_free),
     BUILTIN("system_call",       6, false, rt_builtin_system_call),
@@ -141,6 +153,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("bits",              3, false, rt_builtin_bits),
     BUILTIN("hex_dump",          2, false, rt_builtin_hex_dump),
     BUILTIN("hex_dump",          3, false, rt_builtin_hex_dump_from),
+    /* Programs and machine code */
     BUILTIN("disassemble",       2, true,  rt_builtin_disassemble),
     BUILTIN("disassemble",       3, true,  rt_builtin_disassemble_at),
     BUILTIN("instructions",      2, true,  rt_builtin_instructions),
@@ -153,6 +166,31 @@ static const Builtin BUILTINS[] = {
     BUILTIN("live_function",     3, true,  rt_builtin_live_function),
     BUILTIN("find_texts",        1, true,  rt_builtin_find_texts),
     BUILTIN("find_texts",        2, true,  rt_builtin_find_texts_from),
+    /* Looking for traces (forensics.c) */
+    BUILTIN("hash",               2, true,  rt_builtin_hash),
+    BUILTIN("hash_file",          2, true,  rt_builtin_hash_file),
+    BUILTIN("file_info",          1, true,  rt_builtin_file_info),
+    BUILTIN("file_type",          1, true,  rt_builtin_file_type),
+    BUILTIN("find_files",         1, true,  rt_builtin_find_files),
+    BUILTIN("find_pattern",       2, true,  rt_builtin_find_pattern),
+    BUILTIN("find_wide_texts",    1, true,  rt_builtin_find_wide_texts),
+    BUILTIN("find_wide_texts",    2, true,  rt_builtin_find_wide_texts_from),
+    BUILTIN("compare_bytes",      2, true,  rt_builtin_compare_bytes),
+    BUILTIN("entropy",            1, true,  rt_builtin_entropy),
+    BUILTIN("bytes_to_hex",       1, true,  rt_builtin_bytes_to_hex),
+    BUILTIN("hex_to_bytes",       1, true,  rt_builtin_hex_to_bytes),
+    BUILTIN("bytes_to_base64",    1, true,  rt_builtin_bytes_to_base64),
+    BUILTIN("base64_to_bytes",    1, true,  rt_builtin_base64_to_bytes),
+    BUILTIN("xor_bytes",          2, true,  rt_builtin_xor_bytes),
+    BUILTIN("disk_partitions",    1, true,  rt_builtin_disk_partitions),
+    BUILTIN("memory_regions",     0, true,  rt_builtin_memory_regions_own),
+    BUILTIN("memory_regions",     1, true,  rt_builtin_memory_regions),
+    BUILTIN("read_memory",        3, true,  rt_builtin_read_memory),
+    BUILTIN("network_connections",0, true,  rt_builtin_network_connections),
+    BUILTIN("time_from",          2, true,  rt_builtin_time_from),
+    BUILTIN("format_time_utc",    1, true,  rt_builtin_format_time_utc),
+    BUILTIN("format_time_utc",    2, true,  rt_builtin_format_time_utc_as),
+    /* The network */
     BUILTIN("tcp_listen",        2, false, rt_builtin_tcp_listen),
     BUILTIN("tcp_accept",        1, false, rt_builtin_tcp_accept),
     BUILTIN("tcp_connect",       2, false, rt_builtin_tcp_connect),
@@ -163,6 +201,7 @@ static const Builtin BUILTINS[] = {
     BUILTIN("tls_accept",        3, true,  rt_builtin_tls_accept),
     BUILTIN("http_get",          1, true,  rt_builtin_http_get),
     BUILTIN("http_request",      4, true,  rt_builtin_http_request),
+    /* Functions of the running program: looking at them and changing them */
     BUILTIN("inspect_ast",       1, true,  rt_builtin_inspect_ast),
     BUILTIN("inspect_asm",       1, true,  rt_builtin_inspect_asm),
     BUILTIN("inspect_hex",       1, true,  rt_builtin_inspect_hex),
@@ -214,6 +253,7 @@ static const struct { const char *short_name; const char *full_name; } SHORT_NAM
     { "unquote",     "bake" },   /* Elixir's name; not short, but people will try it */
 };
 
+/* Some builtins have a short name that people try first, like "len". This gives the full one for the hint, or NULL. */
 const char *codegen_full_name(const char *short_name) {
     for (size_t i = 0; i < sizeof(SHORT_NAMES) / sizeof(SHORT_NAMES[0]); i++) {
         if (strcmp(short_name, SHORT_NAMES[i].short_name) == 0) return SHORT_NAMES[i].full_name;
@@ -221,6 +261,7 @@ const char *codegen_full_name(const char *short_name) {
     return NULL;
 }
 
+/* Finds a builtin by its name. The same name can be in the table more than once, with other argument counts; this gives the first. */
 const Builtin *find_builtin(const char *name) {
     for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) {
         if (strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
@@ -228,6 +269,7 @@ const Builtin *find_builtin(const char *name) {
     return NULL;
 }
 
+/* Finds the row for exactly this many arguments. NULL if the name is wrong or the count is. */
 const Builtin *find_builtin_call(const char *name, size_t argument_count) {
     for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) {
         if (BUILTINS[i].arity == argument_count && strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
@@ -235,15 +277,20 @@ const Builtin *find_builtin_call(const char *name, size_t argument_count) {
     return NULL;
 }
 
+/* "label" is unique for each row, also when names aren't. The code generator uses it in its listings. */
 const Builtin *find_builtin_label(const char *label) {
     for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) if (strcmp(label, BUILTINS[i].label) == 0) return &BUILTINS[i];
     return NULL;
 }
 
+/* Would this call go to a builtin? If the name isn't in the table, it can still be one of those that the code generator makes itself, like
+ * load8. */
 bool is_builtin_call(const char *name, size_t argument_count) {
     return find_builtin(name) ? find_builtin_call(name, argument_count) != NULL : is_builtin_name(name);
 }
 
+/* The builtins that change machine code. The code generator handles them itself, because the first value is the name of a function and not a
+ * value. */
 bool is_patch_name(const char *name) {
     return strcmp(name, "patch_byte") == 0 || strcmp(name, "patch_hex") == 0 || strcmp(name, "poke") == 0;
 }
@@ -255,6 +302,7 @@ static const MemoryAccess MEMORY_ACCESS[] = {
     { "load_word",  true,  8 }, { "store_word",  false, 8 },
 };
 
+/* load8, store32 and so on: how many bytes, and whether it reads or writes. These become a few machine instructions, not a call. */
 const MemoryAccess *find_memory_access(const char *name) {
     for (size_t i = 0; i < sizeof(MEMORY_ACCESS) / sizeof(MEMORY_ACCESS[0]); i++) {
         if (strcmp(name, MEMORY_ACCESS[i].name) == 0) return &MEMORY_ACCESS[i];
@@ -262,6 +310,7 @@ const MemoryAccess *find_memory_access(const char *name) {
     return NULL;
 }
 
+/* Is it one of those? */
 bool is_memory_name(const char *name) {
     return find_memory_access(name) != NULL;
 }
@@ -271,6 +320,7 @@ bool is_byte_swap_name(const char *name) {
     return strcmp(name, "byte_swap") == 0 || strcmp(name, "byte_swap_32") == 0 || strcmp(name, "byte_swap_16") == 0;
 }
 
+/* Is this name taken by any builtin at all? A def can't use it then. */
 bool is_builtin_name(const char *name) {
     return find_builtin(name) || is_patch_name(name) || is_memory_name(name) || is_byte_swap_name(name);
 }

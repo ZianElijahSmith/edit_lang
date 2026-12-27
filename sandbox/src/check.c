@@ -51,6 +51,7 @@ static const Rule RULES[] = {
     { "file_exists", KIND_FILES,  "asks whether a file is there" },
     { "map_file",    KIND_FILES,  "maps a file into memory (stores change the file)" },
     { "load_file",   KIND_FILES,  "runs the code in another file (check that file too)" },
+    { "import",      KIND_FILES,  "runs the code of a package (check its file too)" },
     { "snapshot",    KIND_FILES,  "writes its own source to a file" },
     { "ioctl",       KIND_DEVICES, "sends a device a control request" },
     { "system_call", KIND_SYSTEM_CALLS, "makes a raw Linux system call" },
@@ -71,6 +72,15 @@ static const Rule RULES[] = {
     { "elf_symbols", KIND_FILES, "reads the names in a program file" },
     { "elf_function", KIND_FILES, "reads the code of a function in a program file" },
     { "live_function", KIND_FILES, "finds a function in a running program (reads its /proc/PID/maps and the file)" },
+    { "hash_file", KIND_FILES, "reads a whole file to work out its hash" },
+    { "file_info", KIND_FILES, "looks at who owns a file, how big it is, and its times" },
+    { "file_type", KIND_FILES, "reads what kind of file it is" },
+    { "find_files", KIND_FILES, "reads a file or disk, to find files in it" },
+    { "find_pattern", KIND_FILES, "reads a file or disk, to find bytes in it" },
+    { "disk_partitions", KIND_FILES, "reads how a disk is divided" },
+    { "memory_regions", KIND_FILES, "looks at how the memory of a running program is used" },
+    { "read_memory", KIND_FILES, "reads the memory of a running program" },
+    { "network_connections", KIND_FILES, "looks at the connections of this computer" },
     { "run_command", KIND_PROGRAMS, "runs a shell command" },
     { "command_output", KIND_PROGRAMS, "runs a shell command and reads what it prints" },
     { "environment", KIND_PROGRAMS, "reads a setting of your shell" },
@@ -101,6 +111,7 @@ typedef struct {
     bool       touches_device_path;
 } Checker;
 
+/* Notes that a variable holds this text, so that open(path) can be shown with the path. If it gets a second value, nothing is known anymore. */
 static void note_text(Checker *checker, const char *name, const Expr *value) {
     for (size_t i = 0; i < checker->known_count; i++) {
         KnownText *known = &checker->known[i];
@@ -122,6 +133,7 @@ static void note_text(Checker *checker, const char *name, const Expr *value) {
     };
 }
 
+/* The text that an expression surely is, or NULL. */
 static const char *text_of(const Checker *checker, const Expr *expr) {
     if (!expr) return NULL;
     if (expr->kind == EXPR_STRING) return expr->as.string_value;
@@ -140,11 +152,13 @@ typedef void (*Visit)(Checker *checker, const Expr *expr);
 
 typedef struct { Checker *checker; Visit visit; } Walk;
 static void walk(Checker *checker, const Expr *expr, Visit visit);
+/* Goes on into a child of a node. */
 static void walk_child(void *context, const Expr *child) {
     const Walk *inside = context;
     walk(inside->checker, child, inside->visit);
 }
 
+/* Calls "visit" for a node and everything below it. */
 static void walk(Checker *checker, const Expr *expr, Visit visit) {
     if (!expr) return;
     visit(checker, expr);
@@ -152,6 +166,7 @@ static void walk(Checker *checker, const Expr *expr, Visit visit) {
     expr_each_child(expr, walk_child, &inside);
 }
 
+/* The same for all functions and lines of a program. */
 static void walk_program(Checker *checker, const Program *program, Visit visit) {
     for (size_t d = 0; d < program->def_count; d++) {
         const FnDef *function = program->defs[d];
@@ -171,6 +186,7 @@ static void note_names(Checker *checker, const Expr *pattern) {
     else if (pattern->kind == EXPR_BINARY) { note_names(checker, pattern->as.binary.left); note_names(checker, pattern->as.binary.right); }   /* first | rest */
 }
 
+/* The first round: which variables hold which texts? */
 static void collect_texts(Checker *checker, const Expr *expr) {
     if (expr->kind == EXPR_ASSIGN) note_text(checker, expr->as.assign.name, expr->as.assign.value);
     else if (expr->kind == EXPR_FOR) {
@@ -195,6 +211,7 @@ static bool calls_own_func(const Checker *checker, const Expr *target) {
 }
 
 static void add_line(Checker *checker, Kind kind, int line, const char *format, ...) __attribute__((format(printf, 4, 5)));
+/* Adds a line to the report, under its kind. */
 static void add_line(Checker *checker, Kind kind, int line, const char *format, ...) {
     checker->counts[kind]++;
     if (checker->line_counts[kind] >= 256) return;
@@ -218,10 +235,13 @@ static const char *start_of(const Checker *checker, const Expr *expr) {
     return text_of(checker, expr);
 }
 
+/* Is it a device, or something that Linux tells about the computer? */
 static bool is_device_path(const char *text) {
     return text && (strncmp(text, "/dev/", 5) == 0 || strncmp(text, "/sys/", 5) == 0 || strncmp(text, "/proc/", 6) == 0);
 }
 
+/* The second round: if a call reaches outside, says how. The table RULES above has all of those; a new builtin that touches files, the network
+ * or other programs belongs in it. */
 static void describe_call(Checker *checker, const Expr *expr) {
     if (expr->kind == EXPR_ALTER) {
         add_line(checker, KIND_CODE_CHANGES, expr->line, "alter %s: replaces a function while it runs", expr->as.alter_expr.target_name);
@@ -236,6 +256,7 @@ static void describe_call(Checker *checker, const Expr *expr) {
     const char *name = expr->as.call.callee;
     const ExprList *args = &expr->as.call.args;
     const Rule *rule = NULL;
+    /* What isn't in RULES only computes, so there's nothing to report. */
     for (size_t i = 0; i < sizeof(RULES) / sizeof(RULES[0]); i++) {
         if (strcmp(RULES[i].name, name) == 0) { rule = &RULES[i]; break; }
     }
@@ -251,17 +272,23 @@ static void describe_call(Checker *checker, const Expr *expr) {
             snprintf(detail, sizeof(detail), "system_call(a number decided while running, ...)");
         }
     } else if (rule->kind == KIND_FILES || rule->kind == KIND_NETWORK || rule->kind == KIND_PROGRAMS || rule->kind == KIND_LIBRARIES) {
+        /* Say as much about the path, address or command as the source gives away: all of it, how it starts, or that it's only known while the
+         * program runs. */
         size_t path_at = strcmp(name, "live_function") == 0 ? 1 : 0;
         const Expr *path_arg = args->count > path_at ? args->items[path_at] : NULL;
         const char *text = path_arg ? text_of(checker, path_arg) : NULL;
         bool takes_path = strcmp(name, "open") == 0 || strcmp(name, "file_size") == 0 || strcmp(name, "read_file") == 0 ||
                           strcmp(name, "write_file") == 0 || strcmp(name, "map_file") == 0 || strcmp(name, "snapshot") == 0 || strcmp(name, "load_file") == 0 ||
                           strcmp(name, "append_file") == 0 || strcmp(name, "delete_file") == 0 || strcmp(name, "rename_file") == 0 || strcmp(name, "make_folder") == 0 ||
-                          strcmp(name, "file_exists") == 0 || strcmp(name, "http_get") == 0 || strcmp(name, "list_folder") == 0 || strcmp(name, "library_open") == 0 || strncmp(name, "elf_", 4) == 0 || strcmp(name, "live_function") == 0;
+                          strcmp(name, "file_exists") == 0 || strcmp(name, "http_get") == 0 || strcmp(name, "list_folder") == 0 || strcmp(name, "library_open") == 0 || strncmp(name, "elf_", 4) == 0 || strcmp(name, "live_function") == 0 ||
+                          strcmp(name, "hash_file") == 0 || strcmp(name, "file_info") == 0 || strcmp(name, "file_type") == 0 || strcmp(name, "find_files") == 0 ||
+                          strcmp(name, "find_pattern") == 0 || strcmp(name, "disk_partitions") == 0;
         const char *start = !text && takes_path && rule->kind != KIND_NETWORK && path_arg ? start_of(checker, path_arg) : NULL;
         bool takes_command = rule->kind == KIND_PROGRAMS;
         bool takes_host = strcmp(name, "tcp_connect") == 0 || strcmp(name, "tcp_listen") == 0 || strcmp(name, "tls_connect") == 0;
-        if (takes_command && text) {
+        if (strcmp(name, "import") == 0 && text) {
+            snprintf(detail, sizeof(detail), "import %s", text);
+        } else if (takes_command && text) {
             snprintf(detail, sizeof(detail), "%s(\"%s\")", name, text);
         } else if (takes_command) {
             snprintf(detail, sizeof(detail), "%s(%s decided while running)", name, strcmp(name, "environment") == 0 ? "a name" : "a command");
@@ -284,6 +311,7 @@ static void describe_call(Checker *checker, const Expr *expr) {
     add_line(checker, rule->kind, expr->line, "%-38s %s", detail, rule->meaning);
 }
 
+/* melbox check FILE. The file is parsed and never run. */
 int check_file(const char *path) {
     FILE *file = fopen(path, "rb");
     if (!file) { perror(path); return 2; }

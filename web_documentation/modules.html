@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html" aria-current="page">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -96,7 +98,19 @@ print(Shapes.rectangle(3, 5))</code></pre>
 
 <p>A relative path starts from the folder of the file that's running, so <code>garden.edit</code> works from every folder.</p>
 
-<p class="like"><strong>Ruby, Python</strong>Like <code>load</code> in Ruby. Python's <code>import shapes</code> runs a file only once. <code>load_file</code> runs it every time: its functions are replaced, and the old versions are kept.</p>
+<p class="like"><strong>Ruby</strong>Like <code>load</code> in Ruby. It runs the file every time: its functions are replaced, and the old versions are kept.</p>
+
+<p>There's a shorter way to say it, which also runs a file only once:</p>
+
+<p class="file">garden2.edit</p>
+<pre><code class="edit">import shapes
+
+print(Shapes.square(5))</code></pre>
+<pre class="output"><samp>25</samp></pre>
+
+<p><code>import</code> is for code that you use like a tool: your own helpers, and packages that other people wrote. The <a href="packages.html">next chapter</a> is about those. <code>load_file</code> is for a file that should run now, whatever happened before.</p>
+
+<p>When you <a href="prompt.html#making-a-program-that-runs-by-itself">build a program</a> of <code>garden.edit</code>, <code>shapes.edit</code> goes in too, whether it's loaded or imported.</p>
 
 <p>Files share functions and <code>@attributes</code>. They don't share variables. <code>load_file</code> gives the last value of the file, so a settings file can end with a map:</p>
 
@@ -169,7 +183,7 @@ if __loaded__ do: main()</code></pre>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="data_structures.html"><span>Previous</span> Lists, maps and binaries</a>
-      <a rel="next" href="input_output.html"><span>Next</span> Input, output and files</a>
+      <a rel="next" href="packages.html"><span>Next</span> Packages: using other people's code</a>
     </nav>
   </main>
 </body>

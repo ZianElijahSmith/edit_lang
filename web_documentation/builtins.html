@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html" aria-current="page">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,11 +37,11 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">13.</span> A brief tour of the builtins</h1>
+<h1><span class="number">14.</span> A brief tour of the builtins</h1>
 
-<p>Edit has no packages to install and nothing to import. What there is, is always there. <code>:functions</code> at the prompt lists all of it, and <code>:help NAME</code> explains one with an example.</p>
+<p>These functions are built in. They're always there, and you don't import them. <code>:functions</code> at the prompt lists all of them, and <code>:help NAME</code> explains one with an example. For everything else there are <a href="packages.html">packages</a>.</p>
 
-<h2 id="the-computer-and-its-files"><span class="number">13.1</span> The computer and its files</h2>
+<h2 id="the-computer-and-its-files"><span class="number">14.1</span> The computer and its files</h2>
 
 <pre><code class="edit">make_folder("letters")
 write_file("letters/a.txt", "Dear Ada")
@@ -59,7 +61,7 @@ b.txt: 8 bytes
 
 <p class="like"><strong>Python, Elixir</strong>Python's <code>os</code> and <code>os.path</code>, and Elixir's <code>File</code> and <code>System</code>. <code>environment("HOME")</code> is <code>os.environ.get("HOME")</code>.</p>
 
-<h2 id="running-other-programs"><span class="number">13.2</span> Running other programs</h2>
+<h2 id="running-other-programs"><span class="number">14.2</span> Running other programs</h2>
 
 <pre><code class="edit">print_string(string_trim(command_output("echo hello | tr a-z A-Z")))
 print(run_command("test -d /tmp"))
@@ -72,7 +74,7 @@ print(run_command("test -d /no/such/folder"))</code></pre>
 
 <p class="note careful"><strong>Careful</strong> These go through the shell. Never put a text from someone else into a command: <code>; rm -rf ~</code> in it would run. The same goes for <code>os.system</code> in Python and <code>system</code> in C.</p>
 
-<h2 id="time-and-chance"><span class="number">13.3</span> Time and chance</h2>
+<h2 id="time-and-chance"><span class="number">14.3</span> Time and chance</h2>
 
 <pre><code class="edit">start = time_milliseconds()
 sleep(50)
@@ -90,7 +92,7 @@ print(dice &gt;= 1 and dice &lt;= 6)</code></pre>
 
 <p class="like"><strong>C, Python, Elixir</strong>The letters in <code>format_time</code> are those of <code>strftime</code> in C, Python and Elixir's <code>Calendar</code>. <code>random(6)</code> is Python's <code>random.randrange(6)</code>.</p>
 
-<h2 id="what-this-computer-is"><span class="number">13.4</span> What this computer is</h2>
+<h2 id="what-this-computer-is"><span class="number">14.4</span> What this computer is</h2>
 
 <pre><code class="edit">h = hardware_info()
 print(map_get(h, "threads") &gt; 0)
@@ -106,7 +108,7 @@ edit_lang</samp></pre>
 
 <p class="like"><strong>Python</strong>Python needs the package <code>psutil</code> for this.</p>
 
-<h2 id="a-small-web-server"><span class="number">13.5</span> A small web server</h2>
+<h2 id="a-small-web-server"><span class="number">14.5</span> A small web server</h2>
 
 <p>This answers three visitors, and stops:</p>
 
@@ -133,11 +135,11 @@ tcp_close(server)</code></pre>
 <b>$ </b><code class="sh">curl -s http://127.0.0.1:8765/bye</code>
 <samp>You are visitor 3. You asked for: GET /bye HTTP/1.1</samp></pre>
 
-<p><code>"127.0.0.1"</code> lets in only this computer. A server that runs for longer should <code>free</code> what each visitor used, as <a href="memory.html#giving-memory-back">chapter 10</a> says.</p>
+<p><code>"127.0.0.1"</code> lets in only this computer. A server that runs for longer should <code>free</code> what each visitor used, as <a href="memory.html#giving-memory-back">the chapter on memory</a> says.</p>
 
 <p class="like"><strong>Python, Elixir</strong>The same steps as <code>socket</code> in Python and <code>:gen_tcp</code> in Elixir: listen, accept, receive, send, close. Elixir would give each visitor a process of their own. Edit serves one at a time.</p>
 
-<h2 id="functions-from-c"><span class="number">13.6</span> Functions from C</h2>
+<h2 id="functions-from-c"><span class="number">14.6</span> Functions from C</h2>
 
 <p>Any C library on your computer is within reach:</p>
 
@@ -159,7 +161,7 @@ library_close(c)</code></pre>
 
     <nav class="turn" aria-label="Previous and next chapter">
       <a rel="prev" href="machine_code.html"><span>Previous</span> Looking at machine code, and changing it</a>
-      <a rel="next" href="other_code.html"><span>Next</span> Programs, other machines, and the sandbox</a>
+      <a rel="next" href="forensics.html"><span>Next</span> Looking for traces: forensics</a>
     </nav>
   </main>
 </body>

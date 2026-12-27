@@ -580,7 +580,8 @@ const HelpDetail HELP_DETAILS[] = {
       "A function that you make yourself. If a file has only functions and no code outside them, edit_lang "
       "FILE runs main(). In a file with other code, call it yourself. \"if __loaded__ do: main()\" at the "
       "end runs it in a program, but not when you open the file with edit_lang -i FILE to try its "
-      "functions.",
+      "functions.\n"
+      "In your shell, edit_lang --build FILE.edit makes a program of a file, which runs by itself.",
       "def main() do\n"
       "  print_string(\"the program starts here\")\n"
       "end\n"
@@ -708,11 +709,25 @@ const HelpDetail HELP_DETAILS[] = {
       "end\n"
       "print_string(\"not reached\")\n",
       "return raise argument_count" },
+    { "import",
+      "Uses a package: code that you or someone else wrote, in a file of its own. import money runs money.edit, or "
+      "money/money.edit when the package is a folder. Afterwards its functions are there: Money.add(1, 2).\n"
+      "It's searched in the folder of the file with the import in it; in the folder \"packages\" next to your program; in "
+      "the folders in EDIT_PATH; and in ~/.local/share/edit_lang/packages. The first one found is used.\n"
+      "However often it's imported, it runs once. load_file runs a file again each time, so that's the one for trying out a change.\n"
+      "A name with a / or - goes in quotes: import \"shop/money\". A package can do all that your own program can, so read "
+      "it first: melbox check FILE shows what it reaches for. edit_lang --build puts packages in the program it makes.",
+      "make_folder(\"packages\")\n"
+      "write_file(\"packages/help_money.edit\", \"defmodule Money do def add(a, b) do: a + b end\")\n"
+      "import help_money\n"
+      "print(Money.add(1, 2))              # 3\n",
+      "load_file defmodule source library_open" },
     { "load_file",
       "Runs another file as part of this program. Afterwards you can call its functions and use its "
       "@attributes. Its variables stay its own. It gives the last value of that file.\n"
       "A path without a slash in front starts from the folder of the file that's running, so files that "
-      "lie together find each other.",
+      "lie together find each other.\n"
+      "edit_lang --build puts the files in the program that it makes, if their path is written out here.",
       "write_file(\"help_tools.edit\", \"def twice(x) do: x * 2\", 22)\n"
       "load_file(\"help_tools.edit\")\n"
       "print(twice(21))                    # 42\n",
@@ -2053,6 +2068,208 @@ const HelpDetail HELP_DETAILS[] = {
       "  print_value(map_get(b, \"next\"))   # [32768, 32771], []\n"
       "end\n",
       "instructions disassemble elf_function" },
+    { "hash",
+      "A hash is a fingerprint of data: a short text that is completely different as soon as one bit of the"
+      " data is. If two hashes are the same, so is the data.\n"
+      "The second value is the method. Take \"sha256\" or \"sha512\" for evidence. \"md5\" and \"sha1\" are still "
+      "in many lists, but someone who wants to can make two files with the same one. \"crc32\" only finds "
+      "accidents, not intent.\n"
+      "The result is a new text of hex digits. hash works on the text or binary itself; for a file there is"
+      " hash_file.",
+      "print_string(hash(\"abc\", \"md5\"))      # 900150983cd24fb0d6963f7d28e17f72\n"
+      "print_string(hash(\"abc\", \"crc32\"))    # 352441c2\n"
+      "print(string_length(hash(\"\", \"sha256\")))  # 64\n",
+      "hash_file bytes_to_hex compare_bytes" },
+    { "hash_file",
+      "The hash of a file: the same as sha256sum, md5sum and the others give. It reads the file piece by "
+      "piece, so the file can be bigger than the memory, and a disk like /dev/sda works too (as root).\n"
+      "Write the hash of evidence down before you look at it, and work it out again afterwards: that shows "
+      "that nothing changed.",
+      "write_file(\"help_a.txt\", \"abc\")\n"
+      "print_string(hash_file(\"help_a.txt\", \"sha1\"))  # a9993e364706816aba3e25717850c26c9cd0d89d\n",
+      "hash file_info" },
+    { "file_info",
+      "What Linux knows about a file, as a new map. The file isn't opened, so its times stay as they are.\n"
+      "\"kind\" is \"file\", \"folder\", \"link\", \"device\", \"pipe\" or \"socket\", and a link also has its \"target\". "
+      "\"size\" is in bytes, \"rights\" as ls -l writes them. Then there are \"owner\", \"group\", \"inode\" and "
+      "\"links\".\n"
+      "The times are seconds, for format_time: \"modified\" (the content was written), \"accessed\" (it was "
+      "read), \"changed\" (its name, rights or content), and \"created\", 0 if the disk doesn't say. Each also "
+      "has its nanoseconds: \"modified_nanoseconds\" and so on. Anyone can set \"modified\" and \"accessed\" to "
+      "any time, but not \"changed\". So a \"changed\" long after \"modified\", or nanoseconds that are exactly "
+      "0, can mean that someone turned a clock back. It can also be an unpacked archive.",
+      "write_file(\"help_a.txt\", \"abc\")\n"
+      "info = file_info(\"help_a.txt\")\n"
+      "print_string(map_get(info, \"kind\"))  # file\n"
+      "print(map_get(info, \"size\"))         # 3\n"
+      "print(time() - map_get(info, \"modified\") < 5)  # 1\n"
+      "free_all(info)\n",
+      "file_type format_time_utc time_from list_folder" },
+    { "file_type",
+      "What a file really is. It looks at the bytes, and never at the name: so a program called holiday.jpg"
+      " is \"exe\" or \"elf\".\n"
+      "It takes the path, or a binary with the start of the file in it (a text is always taken as a path). "
+      "It knows about 70 formats: pictures, sound, documents, packed files, programs, and what's often in "
+      "an investigation, like \"sqlite\", \"windows_events\", \"windows_registry\", \"pcap\", \"luks\" and copies of "
+      "disks (\"ntfs\", \"ext\", \"fat\", \"disk\"). Something with only letters in it is \"text\", and what it "
+      "doesn't know is \"unknown\".",
+      "print_string(file_type(\"/proc/self/exe\"))  # elf\n"
+      "print_string(file_type(<<\"GIF89a\", 0, 0>>))  # gif\n"
+      "write_file(\"holiday.jpg\", \"only text\")\n"
+      "print_string(file_type(\"holiday.jpg\"))  # text\n",
+      "find_files elf_info find_pattern" },
+    { "find_files",
+      "Finds files inside other data: a copy of a disk, a memory dump, a firmware. This is called carving. "
+      "Deleting a file mostly takes away only its name, and until something else is written there, its "
+      "bytes are still on the disk.\n"
+      "It takes the path or a binary, and gives a list of maps with \"offset\", \"length\" and \"type\". \"length\""
+      " is 0 when the format doesn't say where it ends. A file that was stored in several places on the "
+      "disk is only found up to the first gap.\n"
+      "To save one: open the disk, seek to the offset, read that many bytes and write_file them.",
+      "disk = <<0::64, \"GIF89a\", 1::16-little, 1::16-little, 0, 0, 0, 0x3b, 0::64>>\n"
+      "for file in find_files(disk) do\n"
+      "  print_string(\"#{map_get(file, \"type\")} at #{map_get(file, \"offset\")}, #{map_get(file, \"length\")} bytes\")  # gif at 8, 14 bytes\n"
+      "end\n",
+      "file_type find_pattern disk_partitions seek" },
+    { "disk_partitions",
+      "How a disk, or a copy of one, is divided. It takes the path or a binary, knows both kinds of tables "
+      "(MBR and GPT), and gives a list of maps with \"number\", \"start\", \"length\", \"type\" and \"name\". \"start\""
+      " and \"length\" are in bytes: ready for seek and map_file.\n"
+      "\"type\" is a word like \"linux\", \"efi\" or \"windows data\", or the number itself if edit doesn't know "
+      "it. The list is empty if there's no table, for example in a copy of only one partition: ask "
+      "file_type then.",
+      "def zeros(count) do: bytes_at(allocate(count), count)\n"
+      "line = <<0x80, 0, 0, 0, 0x83, 0, 0, 0, 2048::32-little, 4096::32-little>>\n"
+      "disk = zeros(446) <> line <> zeros(48) <> <<0x55, 0xaa>>\n"
+      "part = list_get(disk_partitions(disk), 0)\n"
+      "print_string(map_get(part, \"type\"))  # linux\n"
+      "print(map_get(part, \"start\"))        # 1048576\n"
+      "print(list_length(disk_partitions(zeros(512))))  # 0\n",
+      "find_files file_type map_file seek" },
+    { "find_pattern",
+      "Finds bytes, in a file of any size or in a binary, and gives a list of all the places. The pattern "
+      "is a text of hex bytes; a ? stands for any digit. So \"7f 45 4c 46 ?? 01\" is five fixed bytes with "
+      "one between them that can be anything, and \"4?\" is 40 to 4f. The rules that describe malware (YARA) "
+      "write them in the same way.\n"
+      "The first value is a path or a binary. A text is always taken as a path; string_find looks inside a "
+      "text.",
+      "code = <<0x55, 0x48, 0x89, 0xe5, 0x90, 0x48, 0x8b, 0xe5>>\n"
+      "print_value(find_pattern(code, \"48 ?? e5\"))  # [1, 5]\n"
+      "print_value(find_pattern(code, \"5?\"))        # [0]\n",
+      "find_texts find_files string_find disassemble" },
+    { "find_wide_texts",
+      "find_texts looks for one byte for each letter. Windows writes most of its texts with two bytes for "
+      "each (UTF-16), so they stay hidden from it. This one finds those: a map from the position to the "
+      "text, for 4 letters or more, or your own shortest length.\n"
+      "It finds letters without accents.",
+      "data = <<1, \"h\", 0, \"i\", 0, \"d\", 0, \"e\", 0, 2>>\n"
+      "print_value(find_wide_texts(data))   # %{1 => \"hide\"}\n"
+      "print_value(find_texts(data))        # %{}\n",
+      "find_texts find_pattern" },
+    { "compare_bytes",
+      "Where two binaries (or texts) differ. It gives a list with a map for each run of different bytes: "
+      "\"offset\" and \"length\". An empty list means they're the same. If one is longer, its extra bytes count"
+      " as a difference too.\n"
+      "Use it to see what an update, or someone else, changed in a program.",
+      "print_value(compare_bytes(\"hello world\", \"hellO wOrld\"))  # [%{\"offset\" => 4, \"length\" => 1}, %{\"offset\" => 7, \"length\" => 1}]\n"
+      "print(list_length(compare_bytes(\"same\", \"same\")))  # 0\n",
+      "hash find_pattern hex_dump" },
+    { "entropy",
+      "Measures disorder, in bits for each byte: a decimal from 0.0 (always the same byte) to 8.0 (every "
+      "byte equally often). English text has about 4.5 and machine code about 6. Above 7.9, something is "
+      "packed or encrypted: a secret container, or malware that hides its code.\n"
+      "It needs some data for that: with less than a few hundred bytes the number is always low.",
+      "print_float(entropy(\"aaaaaaaa\"))      # 0.0\n"
+      "print_float(entropy(\"abcdabcd\"))      # 2.0\n"
+      "print(entropy(read_file(\"/proc/self/exe\")) <. 7.5)  # 1\n",
+      "find_files file_type hash" },
+    { "bytes_to_hex",
+      "Writes every byte of a text or binary as two hex digits, in a new text. hex_to_bytes goes the other "
+      "way, and hex_dump shows bytes with their positions.",
+      "print_string(bytes_to_hex(<<127, \"ELF\">>))  # 7f454c46\n",
+      "hex_to_bytes hex_dump hex_to_string" },
+    { "hex_to_bytes",
+      "Makes a binary of a text with hex digits, two for each byte. Between the bytes there can be spaces, "
+      "new lines or colons, so what other tools print can go in as it is.",
+      "print_string(hex_to_bytes(\"68 69 21\"))  # hi!\n"
+      "print(string_length(hex_to_bytes(\"00:ff\")))  # 2\n",
+      "bytes_to_hex base64_to_bytes" },
+    { "bytes_to_base64",
+      "base64 writes bytes with only letters, digits, + and /, so that they survive in a mail or a web "
+      "page. The new text is a third longer than the data. It hides nothing: anyone can turn it back.",
+      "print_string(bytes_to_base64(\"hello\"))  # aGVsbG8=\n",
+      "base64_to_bytes bytes_to_hex" },
+    { "base64_to_bytes",
+      "Makes a binary of a base64 text. Spaces and new lines in it are skipped, the = at the end can be "
+      "missing, and - and _ are read as + and /, which web addresses can't have.",
+      "print_string(base64_to_bytes(\"aGVsbG8=\"))  # hello\n",
+      "bytes_to_base64 hex_to_bytes" },
+    { "xor_bytes",
+      "Mixes data with a key, bit by bit (^), and gives a new binary. The key is a text or binary, used "
+      "again and again, or a number from 0 to 255. With the same key a second time, the data is back.\n"
+      "Malware often hides its texts and addresses this way, with a key of one byte. There are only 255 of "
+      "those, so a loop tries them all.",
+      "hidden = xor_bytes(\"http://bad.example\", 0x5a)\n"
+      "for key in range(1, 256) do\n"
+      "  open_text = xor_bytes(hidden, key)\n"
+      "  if string_starts(open_text, \"http\") do: print(\"#{key}\" |> string_to_integer)  # 90\n"
+      "  free(open_text)\n"
+      "end\n",
+      "entropy ^ find_pattern" },
+    { "memory_regions",
+      "How a running program uses its memory: a list of maps, one for each piece. \"address\" and \"length\" "
+      "say where, \"rights\" is made of r, w and x (read, write, run), \"path\" is the file it came from, or \"\""
+      " for memory of its own, and \"offset\" the place in that file. Without a value it's about this program"
+      " itself.\n"
+      "A piece with both w and x, or with x and no path, holds code that was made while the program ran. In"
+      " a language like this one that's normal. In an ordinary program it can be code that someone put "
+      "there.",
+      "mine = memory_regions()\n"
+      "print(list_length(mine) > 5)         # 1\n"
+      "print(string_length(map_get(list_get(mine, 0), \"rights\")) < 4)  # 1\n"
+      "free_all(mine)\n",
+      "read_memory process_list live_function" },
+    { "read_memory",
+      "Copies bytes out of a running program, into a new binary. memory_regions says which addresses there "
+      "are. What the program does isn't changed or stopped, so the bytes can change while you read. If its "
+      "memory ends earlier, the binary is shorter.\n"
+      "Linux decides who may do this: mostly only root, or the program itself. Only do it with programs of "
+      "your own, or with permission.",
+      "secret = \"find me\"\n"
+      "me = map_get(process_info(), \"pid\")\n"
+      "print_string(read_memory(me, secret, 7))  # find me\n",
+      "memory_regions live_function process_info find_texts" },
+    { "network_connections",
+      "The network connections of this computer, and the ports that are open: a list of maps. \"protocol\" is"
+      " \"tcp\", \"tcp6\", \"udp\" or \"udp6\"; \"address\" and \"port\" are on this side, \"remote_address\" and "
+      "\"remote_port\" on the other. \"state\" is \"listening\", \"connected\", \"open\" (udp) and so on.\n"
+      "\"user\" is whose it is, and \"pid\" the program, for process_info. \"pid\" is 0 for programs of other "
+      "users, unless you're root. Android shows this list to nobody.",
+      "server = tcp_listen(\"127.0.0.1\", 48213)\n"
+      "for c in network_connections() do\n"
+      "  if map_get(c, \"port\") == 48213 do: print_string(map_get(c, \"state\"))  # listening\n"
+      "end\n"
+      "tcp_close(server)\n",
+      "process_info tcp_connect process_list" },
+    { "time_from",
+      "Every system counts time in its own way. This turns such a number into seconds since the start of "
+      "1970 (UTC), which time() and format_time use. The second value says whose it is:\n"
+      "\"windows\" (files, events and the registry: steps of 100 nanoseconds since 1601), \"chrome\" "
+      "(microseconds since 1601), \"firefox\" (microseconds since 1970), \"apple\" (seconds since 2001), \"mac\" "
+      "(old Macs: seconds since 1904), \"dos\" (USB sticks with FAT, and zip files: the date in the upper 16 "
+      "bits, the time in the lower), \"milliseconds\" (JavaScript, Android) and \"nanoseconds\".\n"
+      "What is smaller than a second is left out. \"dos\" and \"mac\" times are in the time zone of the "
+      "computer that wrote them, and nothing in them says which one that was.",
+      "print_string(format_time_utc(time_from(132223104000000000, \"windows\")))  # 2020-01-01 00:00:00\n"
+      "print(time_from(5000, \"milliseconds\"))  # 5\n",
+      "format_time_utc file_info time" },
+    { "format_time_utc",
+      "format_time shows a moment as the clocks here do. This one shows it in UTC, which is the same all "
+      "over the world and has no summer time. Use it in logs and reports, and when you put files from "
+      "several computers in order. The second value is a format, as for format_time.",
+      "print_string(format_time_utc(0))      # 1970-01-01 00:00:00\n"
+      "print_string(format_time_utc(86399, \"%H:%M\"))  # 23:59\n",
+      "format_time time_from time" },
     { "elf_info",
       "What kind of file a program, a library or a .o file is, as a new map. It takes the path, or a binary with the "
       "whole file in it. Nothing in the file is run.\n"

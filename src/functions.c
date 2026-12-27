@@ -24,6 +24,7 @@ struct FuncValue {
 
 #define STUBS_RESTING 64   /* a stub isn't used again right away, so calling a func after free gives an error for a while */
 
+/* Compiles a func. It gets a cell like any other function, but in a list of its own: it has no name that anyone could look for. */
 CodeCell *rt_compile_func(Runtime *rt, FnDef *fn, char *error, size_t error_size) {
     CodeCell *cell = calloc(1, sizeof(CodeCell));
     if (!cell) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -74,11 +75,14 @@ int64_t rt_func_new(Runtime *rt, CodeCell *cell, const int64_t *values) {
     return rt_hand_out(value->stub, HANDED_FUNCTION, (size_t)(uintptr_t)value);
 }
 
+/* The stub of a freed func leads here, so that calling it is an error with a line and not a crash. */
 static int64_t called_after_free(Runtime *rt) {
     rt_error(rt, CALLER, "this func was freed, so it can't be called anymore");
     return 0;
 }
 
+/* free(f). The stub isn't used for a new func right away, but rests for a while: so a call by mistake finds the error above, and not some other
+ * function. */
 bool rt_func_release(Runtime *rt, FuncValue *value) {
     if (!value->stub) return false;
     codegen_write_stub(rt, value->stub, value->stub_writable, (uint64_t)(uintptr_t)rt, (const void *)(uintptr_t)called_after_free, true);
@@ -93,11 +97,13 @@ bool rt_func_release(Runtime *rt, FuncValue *value) {
     return true;
 }
 
+/* Frees the memory behind a func value, at the very end. */
 void rt_func_forget(FuncValue *value) {
     free(value->values);
     free(value);
 }
 
+/* The function behind a func value, or NULL. */
 CodeCell *rt_func_cell(int64_t word) {
     const FuncValue *value = rt_func_value(word);
     return value ? value->cell : NULL;
@@ -153,12 +159,14 @@ void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word,
 static void **g_libraries = NULL;   /* the open ones, so that a wrong number gives an error and not a crash */
 static size_t g_library_count = 0;
 
+/* The place of an open library in the list. If it isn't there: the count. */
 static size_t find_library(void *library) {
     size_t i = 0;
     while (i < g_library_count && g_libraries[i] != library) i++;
     return i;
 }
 
+/* An address that isn't an open library would crash inside dlsym. This makes an error of it. */
 static bool need_library(Runtime *rt, void *caller, const char *who, void *library) {
     if (find_library(library) < g_library_count) return true;
     rt_error(rt, caller, "%s: this isn't an open library (library_open(\"libm.so.6\") opens one)", who);
@@ -184,6 +192,7 @@ typedef struct { const void *target; CType types[EDIT_MAX_ARGS], result; int cou
 static CStub *g_stubs = NULL;
 static size_t g_stub_count = 0;
 
+/* Is this word a function that library_function gave? */
 static bool is_c_stub(int64_t word) {
     for (size_t i = 0; i < g_stub_count; i++) if ((int64_t)(uintptr_t)g_stubs[i].stub == word) return true;
     return false;
@@ -334,6 +343,7 @@ int64_t rt_builtin_library_function(Runtime *rt, int64_t library, const char *na
     return line ? c_stub(rt, CALLER, &stub) : (int64_t)(uintptr_t)function;
 }
 
+/* library_close(m). The last one in the list takes its place. */
 int64_t rt_builtin_library_close(Runtime *rt, int64_t library) {
     if (!need_library(rt, CALLER, "library_close", (void *)(uintptr_t)library)) return 0;
     g_libraries[find_library((void *)(uintptr_t)library)] = g_libraries[g_library_count - 1];

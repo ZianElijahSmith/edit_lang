@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html" aria-current="page">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,16 +37,16 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">12.</span> Looking at machine code, and changing it</h1>
+<h1><span class="number">13.</span> Looking at machine code, and changing it</h1>
 
 <p>The listings and the patched bytes in this chapter are for x86-64. The functions are the same on ARM64, but the instructions and their bytes are different: don't use these patches there. <code>04_mel_patch_arm64.edit</code> in the edit_lang folder shows one for ARM64.</p>
 
-<h2 id="seeing-it"><span class="number">12.1</span> Seeing it</h2>
+<h2 id="seeing-it"><span class="number">13.1</span> Seeing it</h2>
 
 <pre><code class="edit">def add_ten(x) do: x + 10
 
 inspect_asm(:add_ten)</code></pre>
-<pre class="output"><samp>--- x86-64 [add_ten/1 v1, 57 bytes @ 0x7f3f62b92040, trampoline @ 0x7f3f63297000] ---
+<pre class="output"><samp>--- x86-64 [add_ten/1 v1, 57 bytes @ 0x7f96cdd20040, trampoline @ 0x7f96ce425000] ---
   +0x000: 55                             push rbp
   +0x001: 48 89 e5                       mov rbp, rsp
   +0x004: 48 81 ec 10 00 00 00           sub rsp, 16
@@ -81,7 +83,7 @@ inspect_asm(:add_ten)</code></pre>
 
 <p>It works for edit's own functions too, which are written in C: <code>inspect_asm(:string_length)</code>.</p>
 
-<h2 id="changing-one-byte"><span class="number">12.2</span> Changing one byte</h2>
+<h2 id="changing-one-byte"><span class="number">13.2</span> Changing one byte</h2>
 
 <p><code>patch_hex</code> puts bytes into a function that's in use. In the listing above, the 10 is the byte at place 0x23. Here the program finds that place itself:</p>
 
@@ -121,7 +123,7 @@ print(add_ten(5))</code></pre>
 
 <p class="note careful"><strong>Careful</strong> A wrong byte can make a program do anything, or crash. Edit warns you when you patch the first or last lines of a function.</p>
 
-<h2 id="changing-an-instruction"><span class="number">12.3</span> Changing an instruction</h2>
+<h2 id="changing-an-instruction"><span class="number">13.3</span> Changing an instruction</h2>
 
 <p><code>add rax, rcx</code> is <code>48 01 c8</code>. <code>sub rax, rcx</code> is <code>48 29 c8</code>. One byte turns a plus into a minus:</p>
 
@@ -139,7 +141,7 @@ print(calculate(10, 3))</code></pre>
 
 <p class="note"><strong>Note</strong> <code>source(:calculate)</code> still shows a plus: the source is what was compiled, and the patch came after that. <code>inspect_asm</code> shows what really runs.</p>
 
-<h2 id="calling-an-address"><span class="number">12.4</span> Calling an address</h2>
+<h2 id="calling-an-address"><span class="number">13.4</span> Calling an address</h2>
 
 <p>A function is some bytes at an address, and <code>.()</code> calls an address:</p>
 
@@ -157,7 +159,7 @@ print(both(where, 3, 4))</code></pre>
 
 <p>An address stays with the version that it came from. If <code>double</code> changes later, <code>where</code> still leads to the old one.</p>
 
-<h2 id="the-other-machines"><span class="number">12.5</span> The other machines</h2>
+<h2 id="the-other-machines"><span class="number">13.5</span> The other machines</h2>
 
 <p>Edit makes code for the machine it runs on. It can read the code of ten kinds of processor, from bytes that you give it. This is a loop for the 6502, the processor of the Commodore 64 and the Apple II:</p>
 

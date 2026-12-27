@@ -4,3 +4,4 @@ src/*.o
 /sandbox/edit_sandbox
 /sandbox/melbox
 *.so
+/edit_checked

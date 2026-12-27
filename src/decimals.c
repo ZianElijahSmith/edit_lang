@@ -10,6 +10,7 @@
 #define CALLER __builtin_return_address(0)
 #define MOST_DIGITS 20   /* behind the point */
 
+/* print_float(x): prints a decimal and gives it back. A decimal comes in as a word like everything else; float_of reads its bits. */
 int64_t rt_builtin_print_float(int64_t number) {
     char text[40];
     float_to_text(float_of(number), text, sizeof(text));
@@ -19,6 +20,7 @@ int64_t rt_builtin_print_float(int64_t number) {
     return number;
 }
 
+/* A text for the program: it gets memory that edit keeps count of, so that free(x) works and nothing is freed twice. */
 static int64_t new_text(const char *text) {
     size_t length = strlen(text) + 1;
     char *copy = rt_take_memory(length);
@@ -26,6 +28,7 @@ static int64_t new_text(const char *text) {
     return rt_hand_out(copy, HANDED_TEXT, 0);
 }
 
+/* float_to_string(x): the same digits that print_float shows. */
 int64_t rt_builtin_float_to_string(int64_t number) {
     char text[40];
     float_to_text(float_of(number), text, sizeof(text));
@@ -57,6 +60,7 @@ static void round_to_text(double number, int digits, char *text, size_t size) {
     if (strtod(text, NULL) == 0) snprintf(text, size, "%.*f", digits, 0.0);   /* not -0.00 */
 }
 
+/* Checks how many digits someone asked for. */
 static bool need_digits(Runtime *rt, void *caller, const char *who, int64_t digits) {
     if (digits >= 0 && digits <= MOST_DIGITS) return true;
     rt_error(rt, caller, "%s: 0 to %d digits behind the point, not %lld", who, MOST_DIGITS, (long long)digits);
@@ -73,6 +77,8 @@ int64_t rt_builtin_float_to_string_digits(Runtime *rt, int64_t word, int64_t dig
     return new_text(text);
 }
 
+/* float_round(x, digits). It rounds the number as it's written, not as it's stored: so 2.675 to 2 digits is 2.68, as on paper, although the
+ * stored number is a tiny bit below 2.675. */
 int64_t rt_builtin_float_round_digits(Runtime *rt, int64_t word, int64_t digits) {
     if (!need_digits(rt, CALLER, "float_round", digits)) return 0;
     double number = float_of(word);

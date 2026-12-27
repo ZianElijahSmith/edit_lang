@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html" aria-current="page">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,11 +37,11 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">11.</span> Code that rewrites itself</h1>
+<h1><span class="number">12.</span> Code that rewrites itself</h1>
 
 <p>This is what edit was made for. A program can look at its own functions, replace them, and go back.</p>
 
-<h2 id="alter"><span class="number">11.1</span> alter</h2>
+<h2 id="alter"><span class="number">12.1</span> alter</h2>
 
 <p><code>alter</code> replaces a function while the program runs:</p>
 
@@ -64,7 +66,7 @@ hello</samp></pre>
 
 <p class="like"><strong>Python, Elixir</strong>In Python you can write <code>greet = other_function</code>, and Elixir can load a new version of a whole module while the system runs. In edit, it's a normal thing for a single function to do, and the old version stays within reach.</p>
 
-<h2 id="bake"><span class="number">11.2</span> bake</h2>
+<h2 id="bake"><span class="number">12.2</span> bake</h2>
 
 <p>The code inside <code>alter</code> can't see the variables around it. <code>bake</code> puts the value of one into the new code:</p>
 
@@ -87,7 +89,7 @@ end
 
 <p class="like"><strong>Elixir, Lisp</strong>Elixir's <code>unquote</code> does this inside a <code>quote</code>, while the program is compiled. Lisp has the comma inside a backquote. In edit it happens while the program runs.</p>
 
-<h2 id="a-function-that-remembers"><span class="number">11.3</span> A function that remembers</h2>
+<h2 id="a-function-that-remembers"><span class="number">12.3</span> A function that remembers</h2>
 
 <p>Here's the function from <a href="appetite.html">chapter 1</a> again, in a more useful shape. It does its slow work once:</p>
 
@@ -129,7 +131,7 @@ def scale(x) do
   ((x * 2) + 1)
 end</samp></pre>
 
-<h2 id="once"><span class="number">11.4</span> once</h2>
+<h2 id="once"><span class="number">12.4</span> once</h2>
 
 <p><code>once</code> runs its block one time, and then the program jumps over it:</p>
 
@@ -150,7 +152,7 @@ hello</samp></pre>
 
 <p class="like"><strong>Other languages</strong>Go has <code>sync.Once</code>, and C++ has <code>std::call_once</code>. Those look at a flag each time.</p>
 
-<h2 id="attributes-live-in-the-code"><span class="number">11.5</span> Attributes live in the code</h2>
+<h2 id="attributes-live-in-the-code"><span class="number">12.5</span> Attributes live in the code</h2>
 
 <pre><code class="edit">@limit = 10
 def limit() do: @limit
@@ -165,7 +167,7 @@ print(versions(:limit))</code></pre>
 
 <p>The value of <code>@limit</code> stands in the machine code of every function that uses it. Setting it writes the new value there. It's not a new version of the function, so <code>versions</code> still says 1.</p>
 
-<h2 id="writing-code-as-text"><span class="number">11.6</span> Writing code as text</h2>
+<h2 id="writing-code-as-text"><span class="number">12.6</span> Writing code as text</h2>
 
 <p><code>source</code> gives a function's source as a text, and <code>rewrite</code> compiles a text. In between, you can do anything with it that you can do with a text:</p>
 
@@ -200,7 +202,7 @@ end</samp></pre>
 
 <p>If the text has a mistake, <code>rewrite</code> gives 0, and everything stays as it was.</p>
 
-<h2 id="keeping-the-changes"><span class="number">11.7</span> Keeping the changes</h2>
+<h2 id="keeping-the-changes"><span class="number">12.7</span> Keeping the changes</h2>
 
 <p><code>snapshot</code> writes the program as it is now to a file, with all the changes to its functions:</p>
 

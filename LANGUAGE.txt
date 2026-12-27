@@ -21,6 +21,7 @@ Contents
   edit_lang -i FILE.edit [ARGUMENT...]  run a file, then the prompt
   edit_lang -e 'CODE' [ARGUMENT...]     run code from the command line
   edit_lang                             the prompt
+  edit_lang --build FILE.edit           make a program of it that runs by itself
   edit_lang --version                   which version this is
 
 A file's functions are defined first, then its top-level code runs from top to
@@ -34,6 +35,24 @@ a list or map can be on lines of their own.
     print(1 +                           # 6
       2 +
       3)
+
+
+edit_lang --build tool.edit makes the program "tool" in the folder you're in. "-o NAME"
+gives it another name or place. ./tool then runs like any other program, on this
+computer or on one like it (the same processor, and a C library that isn't older),
+without edit_lang and without the .edit files:
+
+- It's edit_lang itself, about 2 MB, with your code in it. That code becomes machine
+  code when the program starts. So alter, rewrite, source and all the rest still work.
+- The files that it loads are put in too, if their path is written out:
+  load_file("lib/lists.edit"). So are the packages that it imports. For other paths,
+  --build says so, and the program looks for them next to itself. Libraries (.so) and data files are never put in.
+- --build compiles everything once without running it, and stops at a mistake.
+- argument(0) is the first word after the program's name. All words go to the program.
+- __loaded__ is true. __file__ is where the .edit file would be if it lay next to the
+  program, so "the folder of __file__" is the program's own folder.
+- Your code can be read in the program, so don't keep a password in it. And "strip"
+  takes the code out: the program then says that it has to be built again.
 
 
 2. VALUES
@@ -232,7 +251,7 @@ A name is letters, digits and _, and can end in ? or !. It starts with a letter
 or _. An assignment gives its value. These words are taken:
 
   def defmodule do end if unless else cond case when while break return once
-  for in try rescue continue func lambda alter bake and or not true false nil
+  for in try rescue continue func lambda alter bake import and or not true false nil
 
 These have a value that edit gives them, everywhere, also inside functions:
 
@@ -514,6 +533,25 @@ A function without a name is a value. func and lambda are the same word:
 - source(f), inspect_asm(f) and :source f work on one too.
 
 
+Packages
+
+    import money                        # money.edit, or money/money.edit
+    import "money/rates"                # one file of it, and names with a - in them
+    print(Money.with_tax(1000))
+
+import looks in these places, in this order, and takes the first file there is:
+  1. the folder of the file with the import (at the prompt: the folder you're in)
+  2. packages/ next to the program you started
+  3. the folders in EDIT_PATH, with : between them
+  4. $XDG_DATA_HOME/edit_lang/packages, which is usually
+     ~/.local/share/edit_lang/packages
+
+- A file runs once, however often and from wherever it's imported. A file that load_file
+  ran counts too. Two packages can import each other.
+- If the package stops with an error, it isn't imported, and the next import tries again.
+- NAME is the name of the file: letters, digits, _ and -, with / between folders.
+- It shares functions and @attributes, not variables. There's no "from" and no "as".
+
 7. CHANGING CODE WHILE IT RUNS
 ------------------------------
 
@@ -601,6 +639,9 @@ The program
   load_file(path)             runs another file and shares its functions and
                               @attributes; gives its last value. A relative path
                               starts from the folder of the file that's running
+  import NAME                 runs a package once and shares its functions and
+                              @attributes; gives nil. Not a function, so there are no
+                              parentheses, and it has a line of its own. See below
   assert(condition)           stops with an error if it's false (0). For a comparison
                               the error shows both sides: assert(add(2, 3) == 5)
   assert(condition, text)     the same, with your text in the error
@@ -777,6 +818,8 @@ Time, chance, and other programs
   format_time(seconds, format)
                               %Y %m %d %H %M %S are year, month, day, hour, minute
                               and second; "man date" has the others
+  format_time_utc(seconds)    the same moment in UTC, for logs and reports; also with
+                              a format
   sleep(milliseconds)         waits
   random(limit)               a number from 0 to limit - 1, good enough for
                               passwords
@@ -880,6 +923,46 @@ Machine code
 
   trace(:f)                   from now on, shows each call of f with its values and
                               its result; untrace(:f) stops that
+
+Looking for traces (forensics)
+  "file" is a path, or a binary with the whole file in it. A text is always a path.
+  "data" is a text or binary. Nothing here writes to what it reads.
+
+  hash(data, method)          its fingerprint, as hex digits. The method is "md5",
+                              "sha1", "sha256", "sha512" or "crc32"
+  hash_file(path, method)     the same for a file or disk of any size
+  file_info(path)             a map: "path", "kind", "size", "rights", "owner",
+                              "group", "inode", "links", and the times "modified",
+                              "accessed", "changed" and "created" in seconds, each
+                              also as "modified_nanoseconds" and so on. "target" too,
+                              for a link
+  file_type(file)             what it really is, by its bytes: "png", "docx", "elf",
+                              ..., "text", "empty" or "unknown"
+  find_files(file)            files inside it, also deleted ones: a list of maps with
+                              "offset", "length" (0: not known) and "type"
+  disk_partitions(file)       a list of maps with "number", "start" and "length" (in
+                              bytes), "type" and "name"
+  find_pattern(file, pattern) every place with these bytes. "7f 45 ?? 4?": hex, and ?
+                              is any digit
+  find_wide_texts(binary)     find_texts for texts with two bytes for each letter, as
+                              Windows writes them. Also with a shortest length
+  compare_bytes(a, b)         where they differ: a list of maps with "offset" and
+                              "length"
+  entropy(data)               disorder, a decimal from 0.0 to 8.0
+  bytes_to_hex(data)          "7f454c46"          hex_to_bytes(text) goes back
+  bytes_to_base64(data)       "aGVsbG8="          base64_to_bytes(text) goes back
+  xor_bytes(data, key)        each byte ^ the key, which is a text, a binary (used
+                              again and again) or a number from 0 to 255
+  memory_regions(pid)         the memory of a running program: a list of maps with
+                              "address", "length", "rights", "offset" and "path".
+                              Without pid: this program
+  read_memory(pid, address, length)
+                              a copy of it, as a binary. Linux decides who may
+  network_connections()       a list of maps: "protocol", "address", "port",
+                              "remote_address", "remote_port", "state", "user", "pid"
+  time_from(value, system)    seconds since 1970 from a time of "windows", "chrome",
+                              "firefox", "apple", "mac", "dos", "milliseconds" or
+                              "nanoseconds"
 
 Code of other machines
   disassemble(binary, processor)

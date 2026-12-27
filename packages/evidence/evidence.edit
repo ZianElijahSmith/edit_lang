@@ -1,0 +1,102 @@
+# evidence: a package for looking into a folder, or a copied disk that's mounted read-only.
+#
+#   import evidence
+#
+#   Evidence.files(folder)               every file in it and in its folders, as a list of paths
+#   Evidence.manifest(folder)            the sha256 of each file, as sha256sum writes it
+#   Evidence.check(manifest)             a list of what changed since then: [] means nothing did
+#   Evidence.timeline(folder)            what happened when: a list of ["time", "what", "path"], the oldest first
+#   Evidence.disguised(folder)           files that aren't what their name says: a list of ["path", "type"]
+#
+# This is also an example of a package: one file, one module with a capital letter, and nothing
+# that runs by itself when it's imported. web_documentation/packages.html shows how to make one.
+
+defmodule Evidence do
+  # Adds the files in a folder to "found". A link isn't followed: it could lead out of the folder, or round in a circle.
+  def add_files(folder, found) do
+    names = try do: list_folder(folder) rescue: []          # a folder that we may not read
+    for name in names do
+      path = "#{folder}/#{name}"
+      info = try do: file_info(path) rescue: 0
+      if info do
+        kind = map_get(info, "kind")
+        if string_equal(kind, "folder") do: add_files(path, found)
+        if string_equal(kind, "file") do: list_add(found, path)
+        free_all(info)
+      end
+    end
+    found
+  end
+
+  def files(folder) do: list_sort(add_files(folder, []))
+
+  # Two spaces between the hash and the path, like sha256sum. So "sha256sum -c" can check it too.
+  def manifest(folder) do
+    lines = []
+    for path in files(folder) do
+      hash = try do: hash_file(path, "sha256") rescue: 0
+      if hash do: list_add(lines, "#{hash}  #{path}\n")
+    end
+    list_join(lines, "")
+  end
+
+  def check(manifest) do
+    changes = []
+    for line in string_split(string_trim(manifest), "\n") do
+      if string_length(line) > 66 do
+        path = string_slice(line, 66, string_length(line) - 66)
+        now = try do: hash_file(path, "sha256") rescue: 0
+        if not now do
+          list_add(changes, "gone: #{path}")
+        else
+          if not string_starts(line, now) do: list_add(changes, "changed: #{path}")
+        end
+      end
+    end
+    changes
+  end
+
+  def add_moment(moments, info, what, path) do
+    seconds = map_get(info, what)
+    if seconds > 0 do: list_add(moments, [format_time_utc(seconds), what, path])
+  end
+
+  # Times are in UTC. They're texts like "2026-12-27 09:30:00", so sorting the texts sorts the times.
+  def timeline(folder) do
+    moments = []
+    for path in files(folder) do
+      info = file_info(path)
+      for what in ["created", "modified", "accessed", "changed"] do: add_moment(moments, info, what, path)
+    end
+    list_sort(moments, func a, b -> earlier(a, b) end)
+  end
+
+  def earlier([a, _, _], [b, _, _]) do
+    if string_equal(a, b) do: return false
+    string_equal(a, list_get(list_sort([a, b]), 0))
+  end
+
+  # The types that a name may have. A name that isn't in here isn't judged.
+  def fits(name, type) do
+    endings = %{
+      ".png" => "png", ".gif" => "gif", ".bmp" => "bmp", ".webp" => "webp", ".jpg" => "jpeg", ".jpeg" => "jpeg",
+      ".pdf" => "pdf", ".docx" => "docx", ".xlsx" => "xlsx", ".pptx" => "pptx", ".zip" => "zip", ".mp3" => "mp3",
+      ".txt" => "text", ".csv" => "text", ".log" => "text"
+    }
+    small = string_lower(name)
+    answer = true
+    for ending, wanted in endings do
+      if string_ends(small, ending) do: answer = string_equal(wanted, type) or string_equal(type, "empty")
+    end
+    answer
+  end
+
+  def disguised(folder) do
+    found = []
+    for path in files(folder) do
+      type = try do: file_type(path) rescue: 0
+      if type and not fits(path, type) do: list_add(found, [path, type])
+    end
+    found
+  end
+end

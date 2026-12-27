@@ -1,0 +1,81 @@
+# 14: forensics, and using a package.
+#
+#   ./edit_lang 14_evidence.edit           makes a small case of its own, and looks into it
+#   ./edit_lang 14_evidence.edit FOLDER    looks into a folder of yours
+#
+# "import evidence" runs packages/evidence/evidence.edit, once, and then its module Evidence is
+# there. Everything here only reads. For a real case, work on a copy of the disk, never on the
+# disk itself, and only on computers that are yours or that you have permission to look at.
+
+import evidence
+
+# ---------- A folder ----------
+
+def show_disguised([path, type]) do: print_string("  #{path} is really: #{type}")
+def show_moment([time, what, path]) do: print_string("  #{time}  #{string_pad(what, 8)}  #{path}")
+
+def look_into(folder) do
+  before = Evidence.manifest(folder)                 # the fingerprints first: they show later that nothing changed
+  print_string("#{list_length(Evidence.files(folder))} files in #{folder}")
+
+  print_string("not what their name says:")
+  for file in Evidence.disguised(folder) do: show_disguised(file)
+
+  moments = Evidence.timeline(folder)
+  print_string("the last things that happened (UTC):")
+  first = maximum(list_length(moments) - 5, 0)
+  for moment in list_slice(moments, first, list_length(moments) - first) do: show_moment(moment)
+
+  changes = Evidence.check(before)
+  print_string("changed while we looked: #{list_length(changes)}")
+  for change in changes do: print_string("  #{change}")
+end
+
+# ---------- A disk with a deleted picture on it ----------
+
+# Nothing leads to this picture anymore, but its bytes are still there. find_files finds them.
+def recover(disk, folder) do
+  for found in find_files(disk) do
+    offset = map_get(found, "offset")
+    length = map_get(found, "length")
+    type = map_get(found, "type")
+    print_string("found a #{type} of #{length} bytes at #{offset}")
+    if length > 0 do
+      all = map_file(disk, 0, 0)                     # the whole disk as memory, however big it is
+      write_file("#{folder}/found_#{offset}.#{type}", all + offset, length)
+      unmap(all, file_size(disk))
+    end
+  end
+end
+
+def hidden_address(data) do
+  for key in range(1, 256) do                        # one byte was mixed into every byte: try them all
+    text = xor_bytes(data, key)
+    if string_starts(text, "http") do: return text
+    free(text)
+  end
+  "nothing found"
+end
+
+def zeros(count) do: bytes_at(allocate(count), count)      # allocate gives memory with only zeros in it
+
+def make_case(folder) do
+  gif = <<"GIF89a", 1::16-little, 1::16-little, 0, 0, 0, 0x2c, 0::64, 0, 2, 2, 0x4c, 1, 0, 0x3b>>
+  run_command("mkdir -p '#{folder}/photos'")
+  write_file("#{folder}/notes.txt", "meet at nine\n")
+  write_file("#{folder}/photos/cat.gif", gif)
+  write_file("#{folder}/photos/dog.jpg", <<0x7f, "ELF", 2, 1, 1, 0::64>>)      # a program that calls itself a picture
+  write_file("#{folder}.disk", zeros(512) <> gif <> zeros(500))
+end
+
+if argument_count() > 0 do
+  look_into(argument(0))
+else
+  folder = string_trim(command_output("mktemp -d"))
+  make_case("#{folder}/case")
+  look_into("#{folder}/case")
+  recover("#{folder}/case.disk", folder)
+  print_string("the same as cat.gif: #{string_equal(hash_file("#{folder}/found_512.gif", "md5"), hash_file("#{folder}/case/photos/cat.gif", "md5"))}")
+  print_string("hidden in the program: #{hidden_address(xor_bytes("http://bad.example/", 0x5a))}")
+  run_command("rm -r '#{folder}'")                   # only the folder that mktemp made for us above
+end

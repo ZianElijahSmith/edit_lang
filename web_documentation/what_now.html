@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,11 +37,11 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">17.</span> What now?</h1>
+<h1><span class="number">19.</span> What now?</h1>
 
 <p>You've seen most of the language. These are good places to go next.</p>
 
-<h2 id="the-examples"><span class="number">17.1</span> The examples</h2>
+<h2 id="the-examples"><span class="number">19.1</span> The examples</h2>
 
 <p>The edit_lang folder has small programs, from easy to advanced. Read one, run it, then change it:</p>
 
@@ -58,11 +60,13 @@
 <tr><td><code>11_other_machines.edit</code></td><td>code of a Raspberry Pi, DOS and a Commodore 64</td></tr>
 <tr><td><code>12_elf_tools.edit</code></td><td>taking programs apart</td></tr>
 <tr><td><code>13_live_patch.edit</code></td><td>changing a program while it runs</td></tr>
+<tr><td><code>14_evidence.edit</code></td><td>forensics, with the package <code>evidence</code></td></tr>
 </tbody></table></div>
 
-<h2 id="the-documents"><span class="number">17.2</span> The documents</h2>
+<h2 id="the-documents"><span class="number">19.2</span> The documents</h2>
 
 <ul>
+  <li><code>packages/evidence/evidence.edit</code> is a small package to read, use and copy from.</li>
   <li><code>LANGUAGE.txt</code> is the reference: every rule and every function, in one file.</li>
   <li><code>EXTENDING.txt</code> is about C libraries, and adding to edit itself.</li>
   <li><code>NOTES.md</code> explains why edit is the way it is.</li>
@@ -70,13 +74,14 @@
   <li><code>:help NAME</code> at the prompt has an example for every function and every keyword.</li>
 </ul>
 
-<h2 id="things-to-try"><span class="number">17.3</span> Things to try</h2>
+<h2 id="things-to-try"><span class="number">19.3</span> Things to try</h2>
 
 <ol>
   <li>Write a guessing game: <code>random(100)</code> chooses a number, and <code>read_line()</code> asks for a guess.</li>
   <li>Count how often each word is in a text file, and show the ten most common ones.</li>
   <li>Write a function that counts its own calls, by using <code>alter</code> on itself.</li>
   <li>Take the width and height out of a PNG file. They're two 32-bit numbers, highest byte first, 16 bytes from the start.</li>
+  <li>Put functions that you use often into a <a href="packages.html#writing-a-package">package of your own</a>, with a test.</li>
   <li>Turn a <code>&lt;</code> into a <code>&lt;=</code> in a running function, with one byte. <code>inspect_asm</code> shows you both.</li>
 </ol>
 

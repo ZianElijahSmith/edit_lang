@@ -1,3 +1,18 @@
+/* From a tree to machine code, for x86-64 processors. arm64.c does the same for ARM64, function by function. The Makefile takes
+ * one of the two. Whatever changes here usually has to change there too.
+ *
+ * It's a simple compiler. It goes through the tree once and writes instructions as it goes, with one rule that makes everything
+ * else easy: after the code for any expression, its value is in the register rax. So "a + b" is: code for a, put rax away, code
+ * for b, add the two. Values that are put away go on the stack, in "slots" of 8 bytes below rbp.
+ *
+ * What to know before changing something:
+ *   - "Emitter" is everything about the function that's being compiled: its bytes so far, its variables, its first error.
+ *   - An x86-64 instruction has 1 to 15 bytes. The names x64_... are functions that write one of them. Others are written out as
+ *     bytes, with what they mean next to them. inspect_asm(:name) shows the result, and "objdump -d" can check it.
+ *   - Calls follow the rules of Linux (System V): the first six arguments are in ARG_REGS, the result in rax, and any call may
+ *     change the other registers. So nothing that's still needed may be only in a register when something is called.
+ *   - A jump forward is written before its goal is known. It gets a 0, and x64_patch_rel32 fills it in later.
+ *   - Nothing here runs the code. That's call_native_guarded in runtime.c. */
 #include "edit.h"
 #include "builtins.h"
 
@@ -25,6 +40,7 @@ static const int ARG_REGS[EDIT_MAX_PARAMS] = {
     REG_RDI, REG_RSI, REG_RDX, REG_RCX, REG_R8, REG_R9
 };
 
+/* The name of a register, for the listing that inspect_asm shows. The processor only knows their numbers. */
 static const char *reg_name(int reg) {
     switch (reg) {
         case REG_RAX: return "rax"; case REG_RCX: return "rcx";
@@ -109,6 +125,7 @@ typedef struct {
     int        current_line; /* source line of the expression being compiled */
 } Emitter;
 
+/* Notes the first error while compiling. After that nothing more is made (see "failed"), and the caller gets the message. */
 static void emit_error(Emitter *emitter, const char *format, ...) {
     if (emitter->failed) return;
     va_list args;
@@ -125,6 +142,7 @@ static void emit_argument_count(Emitter *emitter, const Expr *call) {
     emit_error(emitter, "line %d: %s", call->line, message);
 }
 
+/* Makes sure there's room for "extra" more bytes of machine code. */
 static void emit_reserve(Emitter *emitter, size_t extra) {
     if (emitter->length + extra <= emitter->capacity) return;
     size_t next = emitter->capacity ? emitter->capacity * 2 : 256;
@@ -162,6 +180,7 @@ static size_t emit_insn_tagged(Emitter *emitter, const uint8_t *bytes, size_t co
 
 #define emit_insn(e, b, n, ...) emit_insn_tagged((e), (b), (n), false, false, __VA_ARGS__)
 
+/* Writes a number as 4 bytes, the lowest first: that's how x86-64 stores numbers ("little-endian"). */
 static void put_u32(uint8_t *dest, uint32_t value) {
     dest[0] = (uint8_t)(value & 0xff);
     dest[1] = (uint8_t)((value >> 8) & 0xff);
@@ -169,22 +188,27 @@ static void put_u32(uint8_t *dest, uint32_t value) {
     dest[3] = (uint8_t)((value >> 24) & 0xff);
 }
 
+/* The same with 8 bytes. */
 static void put_u64(uint8_t *dest, uint64_t value) {
     put_u32(dest, (uint32_t)(value & 0xffffffffu));
     put_u32(dest + 4, (uint32_t)(value >> 32));
 }
 
+/* Takes 8 more bytes on the stack, for a variable or for a value that's needed later. A slot is named by how far it is below rbp, the register
+ * that stays the same during the whole function. */
 static int alloc_slot(Emitter *emitter) {
     emitter->frame_bytes += 8;
     return emitter->frame_bytes;
 }
 
+/* Several slots next to each other, for when C code gets their address and goes through them. */
 static int alloc_slots_contiguous(Emitter *emitter, int count) {
     if (count <= 0) return 0;
     emitter->frame_bytes += count * 8;
     return emitter->frame_bytes;
 }
 
+/* The slot of a variable, or -1. It looks from the newest to the oldest: an inner one with the same name is found first. */
 static int find_local(Emitter *emitter, const char *name) {
     for (int i = emitter->local_count - 1; i >= 0; i--) {
         if (strcmp(emitter->locals[i].name, name) == 0) return emitter->locals[i].rbp_offset;
@@ -200,6 +224,7 @@ static int find_waiting(Emitter *emitter, const char *name) {
     return -1;
 }
 
+/* From here on, this name means this slot. */
 static int bind_local_to_slot(Emitter *emitter, const char *name, int slot) {
     if (emitter->local_count >= EDIT_MAX_LOCALS) {
         emit_error(emitter, "too many local variables (max %d)", EDIT_MAX_LOCALS);
@@ -211,6 +236,7 @@ static int bind_local_to_slot(Emitter *emitter, const char *name, int slot) {
     return slot;
 }
 
+/* The slot of a variable, with a new one if it's the first time. */
 static int get_or_alloc_local(Emitter *emitter, const char *name) {
     int offset = find_local(emitter, name);
     if (offset >= 0) return offset;
@@ -220,6 +246,8 @@ static int get_or_alloc_local(Emitter *emitter, const char *name) {
 
 /* ---------- x86-64 Instruction Encoders ---------- */
 
+/* Puts a register into a slot. The bytes of an instruction, as in the manual of the processor: 48 or 4c says "64 bits" (and which half of the
+ * registers), 89 is "store", the next byte says which register and that the address is rbp plus a number, and then comes that number. */
 static void x64_mov_rbp_from_reg(Emitter *e, int rbp_offset, int reg) {
     uint8_t b[7];
     b[0] = (reg >= 8) ? 0x4c : 0x48;
@@ -229,6 +257,7 @@ static void x64_mov_rbp_from_reg(Emitter *e, int rbp_offset, int reg) {
     emit_insn(e, b, 7, "mov [rbp - %d], %s", rbp_offset, reg_name(reg));
 }
 
+/* The other way: from a slot into a register. Only the second byte differs (8b, "load"). */
 static void x64_mov_reg_from_rbp(Emitter *e, int reg, int rbp_offset) {
     uint8_t b[7];
     b[0] = (reg >= 8) ? 0x4c : 0x48;
@@ -238,6 +267,7 @@ static void x64_mov_reg_from_rbp(Emitter *e, int reg, int rbp_offset) {
     emit_insn(e, b, 7, "mov %s, [rbp - %d]", reg_name(reg), rbp_offset);
 }
 
+/* The address of a slot, and not what's in it. */
 static void x64_lea_rdx_rbp(Emitter *e, int rbp_offset) {
     uint8_t b[7];
     b[0] = 0x48; b[1] = 0x8d; b[2] = 0x95;
@@ -245,6 +275,7 @@ static void x64_lea_rdx_rbp(Emitter *e, int rbp_offset) {
     emit_insn(e, b, 7, "lea rdx, [rbp - %d]", rbp_offset);
 }
 
+/* Puts a number into rax, where every result goes. If it fits into 32 bits there's a shorter instruction. */
 static void x64_mov_rax_imm(Emitter *e, int64_t value) {
     if (value >= INT32_MIN && value <= INT32_MAX) {
         uint8_t b[7];
@@ -259,6 +290,8 @@ static void x64_mov_rax_imm(Emitter *e, int64_t value) {
     }
 }
 
+/* Puts any 64-bit number into any register: 10 bytes, 8 of them the number itself. It gives the number of the instruction, for code that changes
+ * the value later. */
 static size_t x64_mov_reg_imm64(Emitter *e, int reg, uint64_t value, const char *comment) {
     uint8_t b[10];
     b[0] = (reg >= 8) ? 0x49 : 0x48;
@@ -270,12 +303,14 @@ static size_t x64_mov_reg_imm64(Emitter *e, int reg, uint64_t value, const char 
     return emit_insn(e, b, 10, "mov %s, 0x%llx", reg_name(reg), (unsigned long long)value);
 }
 
+/* Calls a C function. Its address goes into r10 first: a direct call only reaches 2 GB far, and edit's own code can be further away. */
 static void x64_call_abs(Emitter *e, void *target, const char *label) {
     x64_mov_reg_imm64(e, REG_R10, (uint64_t)(uintptr_t)target, label);
     uint8_t b[3] = { 0x41, 0xff, 0xd2 };
     emit_insn(e, b, 3, "call r10  ; %s", label);
 }
 
+/* The end of a function: gives the stack back and returns. */
 static void x64_epilogue(Emitter *e) {
     uint8_t mov_sp_bp[3] = { 0x48, 0x89, 0xec };
     uint8_t pop_rbp[1]   = { 0x5d };
@@ -285,6 +320,8 @@ static void x64_epilogue(Emitter *e) {
     emit_insn_tagged(e, ret_op,    1, false, true, "ret");
 }
 
+/* A jump whose goal isn't known yet, because the code there hasn't been made. It has zeros in it for now. x64_patch_rel32 fills in the distance
+ * later. */
 static size_t x64_emit_jcc_placeholder(Emitter *e, uint8_t cc, const char *mnem) {
     uint8_t b[6] = { 0x0f, cc, 0, 0, 0, 0 };
     return emit_insn(e, b, 6, "%s <pending>", mnem);
@@ -296,6 +333,7 @@ static size_t x64_emit_jump_placeholder(Emitter *e) {
     return emit_insn(e, b, 5, "jmp <pending>");
 }
 
+/* Now the goal is known: writes the distance, counted from the end of the jump. */
 static void x64_patch_rel32(Emitter *e, size_t insn_index, size_t target_offset, const char *mnem) {
     InsnInfo *info = &e->insns[insn_index];
     size_t disp_pos = info->offset + info->length - 4;
@@ -350,6 +388,8 @@ static void emit_memory_builtin(Emitter *e, const Expr *expr) {
     emit_insn(e, mov_rax_rcx, 3, "mov rax, rcx  ; the stored value");
 }
 
+/* A call of one of the C functions behind the builtins. Every argument is worked out and put into a slot first; only then do they go into the
+ * registers, because working out the next one uses those registers too. */
 static void emit_c_call(Emitter *e, bool pass_rt, void *fn, const char *label, const ExprList *args) {
     size_t argc = args->count;
     int slots[EDIT_MAX_ARGS];
@@ -369,11 +409,13 @@ static void emit_c_call(Emitter *e, bool pass_rt, void *fn, const char *label, c
     x64_call_abs(e, fn, label);
 }
 
+/* A call of a builtin. A few, like load8, become instructions right here. The others are in the table of builtins.c. */
 static void emit_builtin_call(Emitter *e, const Expr *expr) {
     const char *name = expr->as.call.callee;
     size_t argc = expr->as.call.args.count;
 
     if (is_memory_name(name)) { emit_memory_builtin(e, expr); return; }
+    /* One instruction each: call a C function for this, and the call would take longer than the work. */
     if (is_byte_swap_name(name)) {
         if (argc != 1) { emit_argument_count(e, expr); return; }
         emit_expr(e, expr->as.call.args.items[0], false);
@@ -389,6 +431,8 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
         return;
     }
 
+    /* patch_hex(:f, offset, a, b, c): any number of bytes, so it can't be in the table. It becomes one call for each byte, at offset, offset +
+     * 1 and so on. */
     if (strcmp(name, "patch_byte") == 0 || strcmp(name, "patch_hex") == 0 || strcmp(name, "poke") == 0) {
         if (argc < 3) { emit_argument_count(e, expr); return; }
         int s_fn = alloc_slot(e);
@@ -426,6 +470,7 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
         return;
     }
 
+    /* All others: look it up by its name, then by its name with this many values. */
     const Builtin *builtin = find_builtin(name);
     if (!builtin) { emit_error(e, "line %d: unknown builtin '%s'", expr->line, name); return; }
     builtin = find_builtin_call(name, argc);
@@ -436,6 +481,7 @@ static void emit_builtin_call(Emitter *e, const Expr *expr) {
     emit_c_call(e, builtin->pass_rt, (void *)(uintptr_t)builtin->function, builtin->label, &expr->as.call.args);
 }
 
+/* Checks the list of jumps to be filled in. */
 static bool room_for_jump(Emitter *e, size_t count, size_t most) {
     if (count < most) return true;
     emit_error(e, "line %d: this pattern has too many parts", e->current_line);
@@ -452,6 +498,7 @@ static void emit_list_call(Emitter *e, const ListPattern *pattern, int base, int
     x64_call_abs(e, function, label);
 }
 
+/* A jump that's taken if rax is 0. In edit, 0 is false and everything else is true. */
 static size_t emit_jump_if_zero(Emitter *e) {
     uint8_t test_aa[3] = { 0x48, 0x85, 0xc0 };
     emit_insn(e, test_aa, 3, "test rax, rax");
@@ -515,7 +562,11 @@ static void emit_rests_and_guard(Emitter *e, const Expr *guard, size_t *fail_jum
     if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = emit_jump_if_zero(e);
 }
 
+/* Code that compares the value in a slot with a pattern, and jumps away if it doesn't fit. Those jumps are collected in fail_jumps: they lead to
+ * the next clause, wherever that will be. */
 static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size_t *fail_jumps, size_t *fail_count, size_t max_fails) {
+    /* A name takes any value: it simply becomes the name of that slot, without a single instruction. But if it already has a value
+     * in this function, as in f(x, x) or a case on something else, it only fits that value. */
     if (pat->kind == EXPR_VAR) {
         if (strcmp(pat->as.var.name, "_") == 0) return;
         int existing = find_local(e, pat->as.var.name);
@@ -530,6 +581,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         }
         return;
     }
+    /* A number: compare all 64 bits. */
     if (pat->kind == EXPR_INT || pat->kind == EXPR_FLOAT) {
         x64_mov_rax_imm(e, pat->as.int_value);
         uint8_t mov_rcx_rax[3] = { 0x48, 0x89, 0xc1 };
@@ -540,6 +592,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
         return;
     }
+    /* An atom is there only once in memory, so comparing addresses is enough. */
     if (pat->kind == EXPR_ATOM) {
         int64_t ptr = rt_intern_string(e->rt, pat->as.string_value);
         x64_mov_reg_imm64(e, REG_RCX, (uint64_t)ptr, pat->as.string_value);
@@ -549,6 +602,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jnz_placeholder(e);
         return;
     }
+    /* A text can be there more than once, so a C function compares the letters. */
     if (pat->kind == EXPR_STRING) {
         int64_t ptr = rt_intern_string(e->rt, pat->as.string_value);
         x64_mov_reg_from_rbp(e, REG_RDI, value_slot);
@@ -559,6 +613,7 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
         if (room_for_jump(e, *fail_count, max_fails)) fail_jumps[(*fail_count)++] = x64_emit_jz_placeholder(e);
         return;
     }
+    /* <<...>>: a C function takes the binary apart, and says if it fits. */
     if (pat->kind == EXPR_BYTES) {
         int base = emit_bytes_match(e, pat, value_slot, false);
         if (e->failed) return;
@@ -619,6 +674,8 @@ static void add_to(size_t **sites, size_t *count, size_t *capacity, size_t site)
     }
     (*sites)[(*count)++] = site;
 }
+
+/* Adds a jump that leaves this block. */
 static void add_site(Scope *scope, size_t site) { add_to(&scope->sites, &scope->site_count, &scope->site_capacity, site); }
 static void free_scope(Scope *scope) { free(scope->sites); free(scope->continues); }
 
@@ -652,11 +709,13 @@ static void emit_try_done(Emitter *e) {
     x64_call_abs(e, (void *)(uintptr_t)rt_try_end, "rt_try_end  ; no error: gives the value back");
 }
 
+/* What has to happen when a return or break jumps out of a try or once. */
 static void emit_leave(Emitter *e, Scope *scope) {
     if (scope->is_try) emit_try_done(e);
     else emit_once_done(e, scope);
 }
 
+/* break and continue: finds the loop around it, and leaves everything in between properly. */
 static void emit_break(Emitter *e, const Expr *expr) {   /* and continue */
     bool goes_on = expr->kind == EXPR_CONTINUE;
     Scope *loop = e->scope;
@@ -667,6 +726,7 @@ static void emit_break(Emitter *e, const Expr *expr) {   /* and continue */
     else add_site(loop, x64_emit_jump_placeholder(e));
 }
 
+/* return x. A tail call isn't possible inside a try: the try has to be closed after the call. */
 static void emit_return(Emitter *e, const Expr *expr) {
     if (e->top_level) {
         emit_error(e, "line %d: return only works inside a function (exit(code) ends the program)", expr->line);
@@ -681,6 +741,7 @@ static void emit_return(Emitter *e, const Expr *expr) {
 
 /* The variables outside a func that it uses become its captures, if they're there. */
 typedef struct { Emitter *e; FnDef *fn; } CaptureSearch;
+/* Notes a variable from outside that a func uses. */
 static void capture_name(void *context, const char *name) {
     CaptureSearch *search = context;
     Emitter *e = search->e;
@@ -692,6 +753,7 @@ static void capture_name(void *context, const char *name) {
     expr_list_push(captures, variable);
 }
 
+/* func x -> ... end: compiles it as a function of its own, then makes a value at run time from its code and copies of the outside variables. */
 static void emit_func(Emitter *e, const Expr *expr) {
     FnDef *fn = fndef_from_func(expr, e->file, e->path);
     CaptureSearch search = { .e = e, .fn = fn };
@@ -779,6 +841,8 @@ static void emit_assert(Emitter *e, const Expr *condition) {
     x64_patch_rel32(e, to_end, e->length, "jnz");
 }
 
+/* Code for one node of the tree. Afterwards its value is in rax: that's the rule everything here relies on. "tail" means that nothing is left to
+ * do after it, so a call can be a jump and takes no stack. */
 static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
     if (!expr || e->failed) return;
     int saved_line = e->current_line;
@@ -819,12 +883,16 @@ static void emit_float_operator(Emitter *e, OpKind op) {
     emit_insn(e, extend, 4, "movzx rax, al");
 }
 
+/* One case for each kind of node (ExprKind in edit.h). A new kind of node needs a case here and one in arm64.c. To see what a case makes, write
+ * a small function and look at it with inspect_asm(:name). */
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
     switch (expr->kind) {
+        /* 5: the number itself is in the instruction. (Try inspect_asm on a function: 10 shows up as 0a in its bytes.) */
         case EXPR_INT:
             x64_mov_rax_imm(e, expr->as.int_value);
             break;
 
+        /* 3.5: the same. A decimal is 64 bits too, and only the operators like +. treat it as one. */
         case EXPR_FLOAT: {
             char text[40];
             float_to_text(float_of(expr->as.int_value), text, sizeof(text));
@@ -832,6 +900,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* "text" and :name: the value is the address of the text, which stays in memory as long as edit runs. */
         case EXPR_ATOM:
         case EXPR_STRING: {
             int64_t ptr = rt_intern_string(e->rt, expr->as.string_value);
@@ -839,6 +908,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* x: one of the special names, or a variable of this function (on the stack), or a top-level one (at a fixed address). */
         case EXPR_VAR: {
             if (is_special_name(expr->as.var.name)) {
                 const ExprList none = { 0 };
@@ -872,11 +942,14 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* return, break, continue and func have functions of their own, above. */
         case EXPR_RETURN: emit_return(e, expr); break;
         case EXPR_BREAK:
         case EXPR_CONTINUE: emit_break(e, expr); break;
         case EXPR_FUNC:   emit_func(e, expr);   break;
 
+        /* [a, b] = x and <<a, b>> = x: a C function takes the value apart and puts the pieces into slots next to each other. Then each goes to
+         * its variable. If it doesn't fit, the C function raises the error. */
         case EXPR_MATCH: {
             const Expr *pattern = expr->as.match.pattern;
             emit_expr(e, expr->as.match.value, false);
@@ -909,6 +982,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* "a #{x} b": start a text, add each part, finish it. */
         case EXPR_JOIN: {
             x64_call_abs(e, (void *)(uintptr_t)rt_text_start, "rt_text_start  ; \"");
             int builder_slot = alloc_slot(e), value_slot = alloc_slot(e);
@@ -927,6 +1001,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* f.(x): works out the address and all arguments into slots, then loads the registers, then calls. If it's the last thing a function
+         * does, it jumps instead (a "tail call"): the stack is given back first, so it can go on forever. */
         case EXPR_CALL_ADDRESS: {
             const Expr *target = expr->as.call_address.target;
             if (target->kind == EXPR_ATOM) {
@@ -965,6 +1041,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* <<a, b::16>>: start a binary, add each part with its format, finish it. */
         case EXPR_BYTES: {
             x64_call_abs(e, (void *)(uintptr_t)rt_bytes_start, "rt_bytes_start  ; <<");
             int builder_slot = alloc_slot(e), value_slot = alloc_slot(e);
@@ -984,6 +1061,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* @name: the value is written right into the instruction. Where that is gets noted (a "fixup"), so that @name = x can find and change
+         * it. */
         case EXPR_ATTR: {
             AttrEntry *entry = rt_get_or_create_attr(e->rt, expr->as.string_value);
             char label[EDIT_MAX_NAME + 4];
@@ -1000,6 +1079,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* @name = x: a small loop that goes through the table of all places with this value, and overwrites each of them. So reading an @name
+         * costs nothing, and setting it costs more. */
         case EXPR_ATTR_SET: {
             emit_expr(e, expr->as.attr_set.value, false);
             if (e->failed) return;
@@ -1023,6 +1104,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* once do ... end: starts with a jump that goes nowhere, to the next instruction. When the body is done, that jump is rewritten so
+         * that it goes past the body, forever. */
         case EXPR_ONCE: {
             expr_visit_assigns(expr->as.once_expr.body, start_at_zero, e);
             uint8_t jump_bytes[5] = { 0xe9, 0, 0, 0, 0 };
@@ -1052,6 +1135,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* [a, b] and %{k => v}: make an empty one, then add each item. The slots keep the values safe during the calls. */
         case EXPR_LIST:
         case EXPR_MAP: {
             bool map = expr->kind == EXPR_MAP;
@@ -1103,6 +1187,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* x = value. The value stays where it is, so "x = 5" has a value too. */
         case EXPR_ASSIGN: {
             emit_expr(e, expr->as.assign.value, false);
             if (e->failed) return;
@@ -1117,6 +1202,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* -x, -.x and not x. */
         case EXPR_UNARY: {
             emit_expr(e, expr->as.unary.operand, false);
             if (e->failed) return;
@@ -1137,6 +1223,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* a + b and the others. "and" and "or" are special: if the left side already decides, the right one isn't run at all. For all the
+         * rest: work out the left side, keep it in a slot, work out the right side, then do the operation with both. */
         case EXPR_BINARY: {
             if (expr->as.binary.op == OP_CONCAT) {
                 emit_expr(e, expr->as.binary.left, false);
@@ -1234,6 +1322,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* f(x): is it an old short name, a builtin, or a function of the program? In the last case the call goes to its trampoline, never to
+         * the code itself, so it always finds the newest version. A last call becomes a jump, as above. */
         case EXPR_CALL: {
             const char *full_name = codegen_full_name(expr->as.call.callee);
             if (full_name && !rt_find_cell_by_name(e->rt, expr->as.call.callee)) {
@@ -1280,6 +1370,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* if: test, jump to the else part if it's 0, then part, jump to the end. The variables that either part sets are made first and start
+         * as 0, because only one of the two will run. */
         case EXPR_IF: {
             expr_visit_assigns(expr->as.if_expr.then_branch, start_at_zero, e);
             expr_visit_assigns(expr->as.if_expr.else_branch, start_at_zero, e);
@@ -1300,6 +1392,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* cond: like if, else if, else if ... Each test that fails jumps to the next one. What an arm defines is forgotten after it. */
         case EXPR_COND: {
             for (size_t i = 1; i < expr->as.cond_expr.count; i++) expr_visit_assigns(expr->as.cond_expr.clauses[i].test, start_at_zero, e);
             size_t *done_jmps = calloc(expr->as.cond_expr.count + 1, sizeof(size_t));
@@ -1326,6 +1419,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* case: the value is kept in a slot, and one pattern after the other is tried on it. If nothing fits, the result is 0. */
         case EXPR_CASE: {
             emit_expr(e, expr->as.case_expr.subject, false);
             if (e->failed) return;
@@ -1451,6 +1545,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             x64_mov_rax_imm(e, 0);
             break;
         }
+        /* while: test, jump out if it's 0, body, jump back to the test. "scope" collects the break and continue in it, whose jumps are filled
+         * in at the end. */
         case EXPR_WHILE: {
             expr_visit_assigns(expr->as.while_expr.body, start_at_zero, e);
             size_t loop_start = e->length;
@@ -1476,6 +1572,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* Several lines: each is worked out, and the last one's value is that of the block. Only the last can be a tail call. */
         case EXPR_BLOCK: {
             if (expr->as.block.stmts.count == 0) {
                 x64_mov_rax_imm(e, 0);
@@ -1489,6 +1586,8 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             break;
         }
 
+        /* alter f(x) do ... end: keeps the new function as a template (a tree, not code). When this runs, the bake(...) values are worked out
+         * into slots, and rt_builtin_alter_apply in runtime.c compiles the template with them. */
         case EXPR_ALTER:
         case EXPR_CLAUSE_PREPEND: {
             FnDef *tmpl = calloc(1, sizeof(FnDef));
@@ -1601,6 +1700,7 @@ static bool finalize_to_arena(
     return true;
 }
 
+/* Has the function one clause, without a guard, and with only names as parameters? Then nothing has to be compared, and shorter code does. */
 static bool is_simple_single_clause(const FnDef *fn) {
     if (fn->clause_count != 1) return false;
     if (fn->clauses[0].guard != NULL) return false;
@@ -1611,6 +1711,7 @@ static bool is_simple_single_clause(const FnDef *fn) {
     return true;
 }
 
+/* Then code behind it would never run. */
 static bool block_ends_with_return(const Expr *expr) {
     if (!expr) return false;
     if (expr->kind == EXPR_RETURN) return true;
@@ -1620,6 +1721,8 @@ static bool block_ends_with_return(const Expr *expr) {
     return false;
 }
 
+/* The small piece of code that a func value points to: it puts the address of its outside variables into a register, and jumps to the code. So a
+ * func can be called like any other address. */
 void codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
     uint8_t code[EDIT_FUNC_STUB_SIZE];
     memset(code, 0x90, sizeof(code));
@@ -1683,10 +1786,14 @@ static void emit_load_captures(Emitter *e, const FnDef *fn, int *slots) {
         x64_mov_rbp_from_reg(e, slots[i], REG_R11);
     }
 }
+
+/* Inside a func, the copied outside variables are ordinary ones. */
 static void bind_captures(Emitter *e, const FnDef *fn, const int *slots) {
     for (size_t i = 0; i < fn->captures.count; i++) bind_local_to_slot(e, fn->captures.items[i]->as.var.name, slots[i]);
 }
 
+/* Every call of a function goes through its trampoline: 16 bytes that only jump to the newest code. Changing where it jumps changes the function
+ * for every caller at once. That's how a program can rewrite itself while it runs. */
 void codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
     if (cell->traced && target != cell->undefined_stub) target = cell->trace_stub;
     uint8_t stub[EDIT_TRAMPOLINE_SIZE];
@@ -1748,6 +1855,7 @@ bool codegen_install_trace_stub(Runtime *rt, CodeCell *cell) {
     return true;
 }
 
+/* The start of a function: takes room on the stack. How much isn't known before the whole function is compiled, so the 0 is filled in later. */
 static void emit_prologue(Emitter *e, size_t *sub_index_out) {
     uint8_t push_rbp[1]  = { 0x55 };
     uint8_t mov_bp_sp[3] = { 0x48, 0x89, 0xe5 };
@@ -1757,6 +1865,7 @@ static void emit_prologue(Emitter *e, size_t *sub_index_out) {
     *sub_index_out = emit_insn_tagged(e, sub_sp, 7, true, false, "sub rsp, 0");
 }
 
+/* Frees what was only needed while compiling. */
 static void free_emitter(Emitter *e) {
     free(e->buffer);
     free(e->insns);
@@ -1796,6 +1905,8 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
         emit_expr(&e, clause->body, true);
         if (!e.failed && !block_ends_with_return(clause->body)) x64_epilogue(&e);
     } else {
+        /* Several clauses, or patterns: the arguments go into slots first. Then for each clause: compare, and if something doesn't fit jump to
+         * the next clause. After the last one comes the error "no clause matched". */
         int param_slots[EDIT_MAX_PARAMS];
         for (int i = 0; i < fn->param_count; i++) {
             param_slots[i] = alloc_slot(&e);
@@ -1842,6 +1953,7 @@ bool codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out
     free_emitter(&e);
     if (!ok) return false;
 
+    /* There was a version before: its code stays in memory, and "previous_out" tells the caller about it, for the history. */
     if (cell->code) {
         /* the old code's @attribute sites will never be read again: stop patching them */
         rt_forget_attr_sites(rt, arena_writable(&rt->code, cell->code), cell->code_length);

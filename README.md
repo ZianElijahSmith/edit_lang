@@ -94,17 +94,23 @@ make install                 # build, run both test suites, and install if every
 ./edit_lang tool.edit a b    # run a file with arguments: argument(0) is "a"
 ./edit_lang                  # interactive JIT prompt (:help shows how it works)
 ./edit_lang -e 'print(6 * 7)'
+./edit_lang --build tool.edit    # make the program ./tool, which runs without edit_lang
 ```
+
+## Make a program that runs by itself
+
+```sh
+edit_lang --build hello.edit          # makes ./hello (-o NAME gives it another name)
+./hello
+```
+
+`hello` is an ordinary Linux executable (ELF) of about 2 MB. Give it to someone with the same kind of computer, and it runs there without `edit_lang` and without the `.edit` files. Files that the program loads with `load_file("lib/lists.edit")` are put in too, and `--build` compiles everything once, so a mistake shows up before anyone runs it.
+
+Inside is Edit_lang itself with your code behind it. The code becomes machine code when the program starts, in about a millisecond. That's on purpose: a program that uses `alter`, `rewrite` or `revert` needs the compiler while it runs. It also means that your code can be read in the file, so don't keep a password in it. [LANGUAGE.txt](LANGUAGE.txt), section 1, has the details.
 
 `make install` puts `edit_lang`, `edit_sandbox` and `melbox` in `~/.local/bin`, and says so if that folder isn't on your `PATH` yet. If a test fails, nothing is installed. `make install PREFIX=/usr/local SUDO=sudo` installs for every user (only the copying is done with `sudo`), and `make uninstall`, with the same `PREFIX` and `SUDO`, removes the three programs.
 
-To check Edit's own C code with AddressSanitizer, leave the signals to Edit and turn off the leak report: a program's texts are given back when it ends, so they would all count as leaks.
-
-```sh
-clang -std=c11 -O1 -g -D_GNU_SOURCE -fsanitize=address,undefined -o edit_asan $(ls src/*.c | grep -v arm64.c) -ldl -lm   # on ARM64: grep -v codegen.c
-export ASAN_OPTIONS=detect_leaks=0:handle_segv=0:handle_abort=0:handle_sigfpe=0:handle_sigill=0:handle_sigbus=0:allow_user_segv_handler=1:use_sigaltstack=0
-EDIT_BIN=$PWD/edit_asan bash tests/run_tests.sh
-```
+`make test-memory` builds an `edit_lang` in which `clang` checks every use of memory (AddressSanitizer), and runs the tests with it. Do that after a change in the C code: it finds a write past the end of something, which the ordinary tests can miss. The Makefile says why some of its checks are off.
 
 ## Running on ARM64 (Raspberry Pi, Android)
 
@@ -221,14 +227,14 @@ list_reduce([1, 2, 3], 0, func sum, n -> sum + n end)   # 6
 
 | Category | Functions |
 |---|---|
-| Program | `argument(index)`, `argument_count()`, `exit(code)`, `load_file(path)`, `raise(text)`, `assert(condition)` |
+| Program | `argument(index)`, `argument_count()`, `exit(code)`, `import name`, `load_file(path)`, `raise(text)`, `assert(condition)` |
 | Memory | `allocate(bytes)`, `free(address)`, `bytes_at(address, length)`, `load_word(address)`, `store_word(address, value)`, `load_byte`, `store_byte`, `load_16`, `store_16`, `load_32`, `store_32` |
 | Bits and byte order | `byte_swap(value)`, `byte_swap_32`, `byte_swap_16`, `bits(value, start, count)`, `signed_8`, `signed_16`, `>>>` (shifts in zeros; `>>` keeps the sign) |
 | Files and devices | `open(path, mode)` (`:read`, `:write`, `:append`, `:read_write`), `read(fd, address, length)`, `write(fd, address, length)`, `seek(fd, offset, :start / :current / :end)`, `close(fd)`, `ioctl(fd, request, argument)`, `file_size(path)`, `read_file(path)`, `write_file(path, text)` or `(path, address, length)`, `append_file`, `file_exists`, `rename_file(path, new_path)`, `delete_file`, `make_folder`, `map_file(path, offset, length)`, `unmap(address, length)`, `error_text(code)`, `system_call(number, a, b, c, d, e)` |
 | C libraries | `library_open(path)`, `library_function(library, name)` (or the whole line from C, for `double`), `library_close(library)`, `signed_32(value)` |
 | Lists | `range(max)`, `range(min, max)`, `range(min, max, step)`, `list_map(list, function)`, `list_filter(list, function)`, `list_reduce(list, start, function)`, `list_sort(list, function)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_insert(list, n, x)`, `list_remove(list, n)`, `list_slice(list, start, length)`, `list_concat(a, b)`, `list_reverse`, `list_equal(a, b)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
 | Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys`, `map_values`, `map_equal(a, b)` |
-| Time and chance | `time()`, `time_milliseconds()`, `format_time(seconds, "%H:%M")`, `sleep(milliseconds)`, `random(limit)` |
+| Time and chance | `time()`, `time_milliseconds()`, `format_time(seconds, "%H:%M")`, `format_time_utc(seconds)`, `time_from(value, system)`, `sleep(milliseconds)`, `random(limit)` |
 | Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)`, `process_list()`, `process_list(text)`, `process_info(pid)`, `hardware_info()` |
 | Input and output | `read_line()`, `print_value(x)` (texts, lists and maps too), `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline), `hex_dump(address, length)` |
 | Decimals | `print_float(x)`, `float_to_string(x)`, `float_to_string(x, digits)`, `string_to_float(text)`, `integer_to_float(x)`, `float_to_integer(x)`, `float_round(x)`, `float_round(x, digits)`, `float_sqrt(x)`, `float_absolute`, `float_minimum`, `float_maximum` |
@@ -239,6 +245,7 @@ list_reduce([1, 2, 3], 0, func sum, n -> sum + n end)   # 6
 | Networking | `tcp_listen`, `tcp_accept`, `tcp_connect`, `tcp_send`, `tcp_recv`, `tcp_close`, `http_get(url)`, `http_request(method, url, headers, body)`, `tls_connect(host, port)`, `tls_accept(fd, certificate, key)` |
 | JSON | `json_to_value(text)`, `value_to_json(x)`, `json_true()`, `json_false()`, `json_null()` |
 | Code of other machines | `disassemble(binary, processor, address)`, `instructions(binary, processor, address)`, `find_texts(binary, shortest)`, `code_blocks(binary, processor, address)` |
+| Forensics | `hash(data, method)`, `hash_file(path, method)`, `file_info(path)`, `file_type(file)`, `find_files(file)`, `disk_partitions(file)`, `find_pattern(file, "7f 45 ?? 46")`, `find_wide_texts(binary)`, `compare_bytes(a, b)`, `entropy(data)`, `bytes_to_hex`, `hex_to_bytes`, `bytes_to_base64`, `base64_to_bytes`, `xor_bytes(data, key)`, `memory_regions(pid)`, `read_memory(pid, address, length)`, `network_connections()` |
 | Programs and libraries | `elf_info(path)`, `elf_symbols(path)`, `elf_function(path, name)`, `live_function(pid, path, name)` |
 
 `:f` names a function. If you have both `f/1` and `f/2`, say which one you mean: `revert(:f/2)`, `patch_hex(:f/2, ...)`, or `:revert f/2` at the prompt. A plain `:f` is then an error, so the wrong one never gets changed.
@@ -271,6 +278,37 @@ end
 - Your own functions can't have a builtin's name.
 
 [07_hex_tool.edit](07_hex_tool.edit) is a small command-line tool made this way. With `#!/usr/bin/env edit_lang` as its first line (and `edit_lang` on your `PATH`), a file runs as a command.
+
+## Packages
+
+A package is Edit code that somebody wrote for others to use: a file `money.edit`, or a folder `money` with a `money.edit` in it. `import` runs it once, and then its functions are there:
+
+```elixir
+import evidence                           # packages/evidence/evidence.edit comes with Edit_lang
+
+print_string(Evidence.manifest("photos"))   # the sha256 of every file in a folder
+```
+
+Edit looks in the folder of the file with the `import`, in `packages/` next to the program, in the folders of `EDIT_PATH` (with `:` between them), and in `~/.local/share/edit_lang/packages/`. So installing a package is putting its folder in one of those places, for example with `git clone ADDRESS packages/money`. If there's no such package, the error lists all the places.
+
+- Read a package before you run it: it can do whatever your own program can. `sandbox/melbox check packages/money/money.edit` lists every line that reaches outside. `melbox run` needs `--read packages`.
+- `--build` puts imported packages into the program, so whoever gets it doesn't need them.
+- `import` runs a file once, however often it's imported. `load_file("money.edit")` takes a path and runs the file every time.
+- [web_documentation/packages.html](web_documentation/packages.html) is a guide to using, checking, writing and sharing packages.
+
+## Forensics
+
+Edit can look for traces: what a file really is, when it was changed, what was deleted, and what a running program has in memory. Nothing here writes to what it reads.
+
+```elixir
+for found in find_files("disk.img") do      # also deleted files: their bytes are often still there
+  print_string("#{map_get(found, "type")} at #{map_get(found, "offset")}")
+end
+print_value(find_pattern("program", "48 8b ?? e8"))   # where these bytes are; ? is any digit
+print_string(hash_file("disk.img", "sha256"))         # the same as before: nothing was changed
+```
+
+Use it on your own computers, or where you have permission. [web_documentation/forensics.html](web_documentation/forensics.html) solves a small case step by step, and `:help forensics` lists the functions.
 
 ## Working with binary data, files and devices
 
@@ -495,12 +533,23 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `11_other_machines.edit` | Reads machine code of a Raspberry Pi 2 (32-bit), DOS (16-bit) and a Commodore 64 (8-bit), and finds the functions, texts and hardware in it; or a file of yours |
 | `12_elf_tools.edit` | Looks inside a program or library: its largest functions, and where one can go. Then writes a copy of Edit with one function changed |
 | `13_live_patch.edit` | Reads and rewrites a function in a program that is already running, through `/proc/PID/mem` (`./edit_lang 13_live_patch.edit PID [NAME [HEXBYTES]]`) |
+| `14_evidence.edit` | Forensics with the package `evidence`: fingerprints, a timeline, files that aren't what they say, and a deleted picture (`./edit_lang 14_evidence.edit FOLDER`) |
+
+## Working on Edit_lang itself
+
+**Start at [src/edit.h](src/edit.h).** Its first comment is a map: what happens to a line of code, what each file is for, the words that are used everywhere, and where to make common changes. Then read the structs `Expr`, `FnDef`, `CodeCell` and `Runtime` in the same file. After that, every other file makes sense on its own, and each one starts with a comment about its part.
+
+- To follow one path from start to end, take `print(1 + 2)`: `elixir_tokenize` and `eparse_binary` in `src/syntax_elixir.c`, then `emit_expr_inner` in `src/codegen.c` (`EXPR_CALL`, `EXPR_BINARY`), then `rt_builtin_print` in `src/runtime.c`.
+- The easiest first change is a new builtin. [EXTENDING.txt](EXTENDING.txt), section 6, shows every step.
+- `NOTES.md` says why things are the way they are. Read the part about what you want to change.
+- `make test` runs everything. If you changed C code, run `make test-memory` too.
+- Comments are for people who see the code for the first time, and for AI that works on it. When you change what a function does, change its comment in the same moment.
 
 ## Project layout
 
 | Path | Purpose |
 |---|---|
-| `src/edit.h` | Core AST, arena, and runtime declarations |
+| `src/edit.h` | **Start here.** A map of the source, and what its parts share: the tree, functions, memory, the runtime |
 | `src/syntax_elixir.c` | Lexer, parser, and pretty-printer for Edit's Elixir-like syntax |
 | `src/ast.c` | AST helpers (cloning, freeing, `bake`, `rename`) |
 | `src/codegen.c` | Direct x86-64 emitter, inline memory ops, raw hex/bit patching |
@@ -516,6 +565,11 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/processes.c` | The programs that run, from `/proc`: `process_list`, `process_info`, `:processes` |
 | `src/functions.c` | `func` values, and C libraries |
 | `src/decimals.c` | The functions for decimals: showing, rounding, converting |
+| `src/packages.c`, `src/packages.h` | Finds the file that `import money` means |
+| `src/build.c`, `src/build.h` | `--build`: a program that runs by itself |
+| `src/forensics.c` | The builtins that look for traces |
+| `src/hashes.c`, `src/hashes.h` | md5, sha1, sha256, sha512, crc32 |
+| `src/file_types.c`, `src/file_types.h` | What kind of file some bytes are, and where it ends |
 | `src/json.c` | JSON to values, and back |
 | `src/web.c`, `src/web.h` | https: OpenSSL, opened when a program asks for it, and HTTP |
 | `src/disassemble.c`, `src/disassemble.h` | Reading code of other processors: `disassemble`, `instructions`, `find_texts`, `code_blocks` |
@@ -530,6 +584,8 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/help.c` | The short lines behind `:help`, and the hints in error messages |
 | `src/help_details.c` | The longer text and the example of `:help NAME` (the tests run every example) |
 | `tests/run_tests.sh`, `tests/prompt.py` | Test suite (`make test` runs it and the sandbox's); `prompt.py` types at a real terminal |
+| `packages/evidence/` | A package that comes with Edit_lang, and an example for writing one |
+| `web_documentation/` | The tutorial, as web pages: open `index.html` |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |
 | `LANGUAGE.txt` | A short language reference |
 | `EXTENDING.txt` | How to call C libraries, write your own, and add a builtin |

@@ -37,6 +37,7 @@ typedef struct {
 
 /* Room for one more in a list, filled with 0 */
 #define ONE_MORE(list, count) (list = one_more(list, count, sizeof(*(list))), &(list)[(count)++])
+/* Makes room for one more item in a list, 16 at a time. */
 static void *one_more(void *list, size_t count, size_t size) {
     if (count % 16 == 0) list = realloc(list, (count + 16) * size);
     if (!list) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -46,6 +47,7 @@ static void *one_more(void *list, size_t count, size_t size) {
 
 /* What's in a small file, without the spaces around it. False, and "", if it can't be read. */
 __attribute__((format(printf, 3, 4)))
+/* Reads a file with one short line, as most in /sys have. "" if it isn't there: no computer has all of them. */
 static bool read_small(char *buffer, size_t size, const char *format, ...) {
     char path[600];
     va_list values;
@@ -72,6 +74,7 @@ static bool read_small(char *buffer, size_t size, const char *format, ...) {
 /* The names in a folder, in the order a person expects: 2-7 before 2-10. But 0000:00:14.0, on PCI, is hex: there
  * the letters come after the digits. The caller frees. */
 static bool g_hex_names;
+/* Compares names so that disk2 comes before disk10. */
 static int compare_places(const char *a, const char *b) {
     while (*a && *b) {
         if (isdigit((unsigned char)*a) && isdigit((unsigned char)*b)) {
@@ -85,21 +88,30 @@ static int compare_places(const char *a, const char *b) {
     }
     return (unsigned char)*a - (unsigned char)*b;
 }
+
+/* For scandir: sorts the names in a folder. */
 static int by_place(const struct dirent **a, const struct dirent **b) {
     return g_hex_names ? strcmp((*a)->d_name, (*b)->d_name) : compare_places((*a)->d_name, (*b)->d_name);
 }
+
+/* Leaves out names that start with a point. */
 static int not_hidden(const struct dirent *entry) { return entry->d_name[0] != '.'; }
+
+/* The names in a folder, sorted. */
 static size_t names_in(const char *folder, struct dirent ***names) {
     int count = scandir(folder, names, not_hidden, by_place);
     if (count >= 0) return (size_t)count;
     *names = NULL;
     return 0;
 }
+
+/* Frees what names_in gave. */
 static void free_names(struct dirent **names, size_t count) {
     for (size_t i = 0; i < count; i++) free(names[i]);
     free(names);
 }
 
+/* A whole file as a text. Files in /proc say that their size is 0, so it's read until nothing more comes. */
 static char *read_whole(const char *path) {
     FILE *file = fopen(path, "re");
     char *text = NULL;
@@ -138,6 +150,7 @@ static void find_names(const char *ids, const char *first, const char *second, c
     }
 }
 
+/* Who made it, its model, and the system on it. A PC tells it in one place, a Raspberry Pi in another. */
 static void read_computer(Hardware *all) {
     char maker[80], model[100];
     READ(maker, "/sys/class/dmi/id/sys_vendor");
@@ -182,6 +195,7 @@ static bool cpu_line(const char *info, const char *name, char *buffer, size_t si
     return false;
 }
 
+/* Name, cores, speed and caches. ARM processors only give numbers, which are looked up in a table. */
 static void read_processor(Hardware *all) {
     char *info = read_whole("/proc/cpuinfo"), text[100];
     if (!cpu_line(info, "model name", all->processor, sizeof(all->processor))) {
@@ -239,6 +253,7 @@ static void read_processor(Hardware *all) {
     }
 }
 
+/* How much memory there is, and how much of it is free. */
 static void read_memory(Hardware *all) {
     char *info = read_whole("/proc/meminfo"), text[60];
     if (cpu_line(info, "MemTotal", text, sizeof(text))) all->memory = atoll(text) * 1024;
@@ -253,6 +268,7 @@ static long long whole_degrees(const char *text) {
     return size >= 1000 ? (value + (value < 0 ? -500 : 500)) / 1000 : size > 150 ? value / 10 : value;
 }
 
+/* From the sensors that Linux knows. The files count in thousandths of a degree. */
 static void read_temperatures(Hardware *all) {
     struct dirent **names;
     char text[60], chip[40], label[40];
@@ -280,6 +296,7 @@ static void read_temperatures(Hardware *all) {
     free_names(names, count);
 }
 
+/* Every disk with its size. The files count in pieces of 512 bytes, whatever the disk itself does. */
 static void read_disks(Hardware *all) {
     struct dirent **names;
     char text[60], path[300];
@@ -298,11 +315,13 @@ static void read_disks(Hardware *all) {
     free_names(names, count);
 }
 
+/* "Maker Model", without a space too many. */
 static void join_names(char *buffer, size_t size, const char *maker, const char *name) {
     snprintf(buffer, size, "%s%s%s", maker, *maker && *name ? " " : "", name);
     clean_text(buffer);
 }
 
+/* What's plugged in: PCI (inside) and USB. */
 static void read_devices(Hardware *all) {
     struct dirent **names;
     char text[60], maker[120], name[130], vendor[8], number[8];
@@ -353,6 +372,7 @@ static void read_devices(Hardware *all) {
     free_names(names, count);
 }
 
+/* Reads everything. */
 static void read_hardware(Hardware *all) {
     *all = (Hardware){ 0 };
     read_computer(all);
@@ -363,6 +383,7 @@ static void read_hardware(Hardware *all) {
     read_devices(all);
 }
 
+/* Frees everything. */
 static void free_hardware(Hardware *all) {
     free(all->temperatures);
     free(all->disks);
@@ -372,6 +393,7 @@ static void free_hardware(Hardware *all) {
 
 /* ---------- For programs ---------- */
 
+/* The devices as a list of maps, for a program. */
 static int64_t list_of_devices(Runtime *rt, const Device *devices, size_t count, bool with_kind) {
     int64_t list = rt_list_new();
     for (size_t i = 0; i < count; i++) {
@@ -386,6 +408,7 @@ static int64_t list_of_devices(Runtime *rt, const Device *devices, size_t count,
     return list;
 }
 
+/* hardware_info(): everything as one map. */
 int64_t rt_builtin_hardware_info(Runtime *rt) {
     Hardware all;
     read_hardware(&all);
@@ -431,6 +454,7 @@ int64_t rt_builtin_hardware_info(Runtime *rt) {
 
 /* ---------- For the prompt ---------- */
 
+/* 500107862016 becomes "465.8 GB". */
 static const char *size_text(long long bytes, char *buffer, size_t size) {
     static const char *const UNITS[] = { "bytes", "KB", "MB", "GB", "TB", "PB" };
     double value = (double)bytes;
@@ -440,6 +464,7 @@ static const char *size_text(long long bytes, char *buffer, size_t size) {
     return buffer;
 }
 
+/* The devices as a table, for :hardware. */
 static void show_devices(const char *title, const Device *devices, size_t count) {
     static const char *const HEADS[] = { "Place", "Number", "What it is" };
     if (!count) return;

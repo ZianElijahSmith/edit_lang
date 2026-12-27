@@ -1,3 +1,4 @@
+/* Tables at the prompt: add cell after cell, then print. See table.c. */
 #ifndef EDIT_TABLE_H
 #define EDIT_TABLE_H
 

@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html" aria-current="page">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
@@ -35,9 +37,9 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">8.</span> Input, output and files</h1>
+<h1><span class="number">9.</span> Input, output and files</h1>
 
-<h2 id="ways-to-print"><span class="number">8.1</span> Ways to print</h2>
+<h2 id="ways-to-print"><span class="number">9.1</span> Ways to print</h2>
 
 <p>Nothing in a word says whether it's a number or a text, so there's a function for each:</p>
 
@@ -58,7 +60,7 @@ Ada
 
 <p class="like"><strong>Python, Elixir, C</strong>Python's <code>print</code> and Elixir's <code>IO.puts</code> look at the value and decide. C has the same question as edit, and answers it with <code>%d</code> and <code>%s</code>. <code>print_value</code> is the closest to Python's <code>repr</code> and Elixir's <code>IO.inspect</code>: it knows lists, maps, texts and binaries that edit made.</p>
 
-<h2 id="making-it-look-nice"><span class="number">8.2</span> Making it look nice</h2>
+<h2 id="making-it-look-nice"><span class="number">9.2</span> Making it look nice</h2>
 
 <p>Text in columns comes from <code>string_pad</code>, which adds spaces behind a text, and <code>string_pad_left</code>, which adds them in front:</p>
 
@@ -78,7 +80,7 @@ wine        108
 
 <p class="like"><strong>Python, Elixir</strong><code>string_pad</code> is Python's <code>ljust</code> and Elixir's <code>String.pad_trailing</code>. <code>string_pad_left</code> is <code>rjust</code> and <code>String.pad_leading</code>.</p>
 
-<h2 id="reading-what-someone-types"><span class="number">8.3</span> Reading what someone types</h2>
+<h2 id="reading-what-someone-types"><span class="number">9.3</span> Reading what someone types</h2>
 
 <p><code>read_line()</code> waits for a line, and gives it as a text. At the end of the input (Ctrl+D) it gives 0:</p>
 
@@ -104,7 +106,7 @@ print(sum)</code></pre>
 
 <p class="like"><strong>C, Python</strong><code>while line = read_line() do</code> uses the value of <code>=</code>, as C does. Python spells that <code>:=</code>. It's safe with empty lines: an empty text is an address, so it's true.</p>
 
-<h2 id="files"><span class="number">8.4</span> Files</h2>
+<h2 id="files"><span class="number">9.4</span> Files</h2>
 
 <p>For most files, these are enough:</p>
 
@@ -133,7 +135,7 @@ cheese
 
 <p class="like"><strong>Elixir, Python</strong><code>File.read!</code> and <code>File.write!</code> in Elixir work like this: the whole file at once. There's nothing to close, so nothing like Python's <code>with open(...)</code> is needed.</p>
 
-<h2 id="files-step-by-step"><span class="number">8.5</span> Files, step by step</h2>
+<h2 id="files-step-by-step"><span class="number">9.5</span> Files, step by step</h2>
 
 <p>To read a part of a file, open it, and move bytes between the file and memory yourself:</p>
 
@@ -163,7 +165,7 @@ No such file or directory</samp></pre>
 
 <p class="note careful"><strong>Careful</strong> <code>read_file</code> is different: it stops with an error when it can't read the file. <code>write_file</code>, <code>open</code> and most others give a negative number, so look at what they give when it matters.</p>
 
-<h2 id="json"><span class="number">8.6</span> JSON</h2>
+<h2 id="json"><span class="number">9.6</span> JSON</h2>
 
 <pre><code class="edit">person = json_to_value("""
   {"name": "Ada", "born": 1815, "friends": ["Mary", "Charles"], "alive": false}
@@ -183,7 +185,7 @@ print_string(value_to_json(person))</code></pre>
 
 <p class="like"><strong>Python</strong><code>json_to_value</code> is Python's <code>json.loads</code>, and <code>value_to_json</code> is <code>json.dumps</code>.</p>
 
-<h2 id="the-web"><span class="number">8.7</span> The web</h2>
+<h2 id="the-web"><span class="number">9.7</span> The web</h2>
 
 <pre><code class="edit">page = http_get("https://example.com/")
 print(map_get(page, "status"))
@@ -194,7 +196,7 @@ print_string(map_get(page, "body"))</code></pre>
 <p class="like"><strong>Python, C</strong>Like <code>requests.get</code> in Python, but built in. It has no time limit: if a server never answers, Ctrl+C stops the program.</p>
 
     <nav class="turn" aria-label="Previous and next chapter">
-      <a rel="prev" href="modules.html"><span>Previous</span> Modules and more than one file</a>
+      <a rel="prev" href="packages.html"><span>Previous</span> Packages: using other people's code</a>
       <a rel="next" href="errors.html"><span>Next</span> Errors</a>
     </nav>
   </main>

@@ -442,13 +442,15 @@ print(g.(3) + (g).(4))
 print(pick(0).(1, 2, 3, 4, 7, 4))
 @g = g
 print(@g.(4))')"
+# so many calls that even the smallest frame (16 bytes) would fill the stack of 8 MB; an emulator takes minutes for 3 million
+DEEP=$([ -n "${EDIT_RUNNER:-}" ] && echo 600000 || echo 3000000)
 assert_eq "an address stays with its version; a call to it at the end takes no stack" $'2\n3\n0' "$(code 'def f(x) do: x * 2
 old = code_address(:f)
 alter f(x) do x * 3 end
 print(old.(1))
 print(code_address(:f).(1))
 def down(n) do: if n == 0 do: 0 else: code_address(:down).(n - 1)
-print(down(3000000))')"
+print(down('"$DEEP"'))')"
 assert_eq "a call to an address without code" "edit: segmentation fault (0x10 was called, but there is no code there) in f/1, line 2
 edit: segmentation fault (0x0 was called, but there is no code there) in top level, line 1
 edit: line 1: :f is a name, not an address: use f(...) or code_address(:f).(...)
@@ -669,6 +671,57 @@ assert_eq "example 08 (memory scan: usage and exit code)" $'use: edit_lang 08_me
 assert_eq "example 07 (a tool with arguments)" $'00000000: 6263                                     bc\nusage: edit_lang 07_hex_tool.edit FILE [OFFSET [COUNT]]\n/none: No such file or directory\n9 is outside the file (4 bytes)\n0 2 1 1' \
   "$(printf abcd > "$TMP/abcd"; codes=; for words in "$TMP/abcd 1 2" "" "/none" "$TMP/abcd 9"; do "$BIN" 07_hex_tool.edit $words 2>&1; codes="$codes $?"; done; echo ${codes# })"
 
+# ---------- --build: a program that runs by itself ----------
+# EDIT_RUNNER: what starts a program of the machine edit_lang is for (run-arm64 under qemu); usually nothing
+mkdir -p "$TMP/build/from/lib/deep" "$TMP/build/to"
+cat > "$TMP/build/from/tool.edit" << 'EOF'
+load_file("lib/lists.edit")
+def answer() do
+  n = 41
+  alter answer() do bake(n + 1) end
+  n
+end
+answer()
+print_string("#{answer()} #{double(4)} #{__loaded__} #{argument_count()}")
+print_string(string_replace(source(:answer), "\n", ""))
+if argument_count() > 0 do: print_string(argument(0))
+if argument_count() > 1 do: crash(16)
+exit(3)
+EOF
+printf 'load_file("deep/../deep/more.edit")\ndef double(x) do: twice(x)\ndef crash(x) do\n  load_word(x)\nend\n' > "$TMP/build/from/lib/lists.edit"
+printf 'def twice(x) do: x * 2\n' > "$TMP/build/from/lib/deep/more.edit"
+assert_eq "--build says what it made" "made $TMP/build/to/tool from tool.edit, lib/lists.edit and lib/deep/more.edit (run it with $TMP/build/to/tool)" \
+  "$("$BIN" --build "$TMP/build/from/tool.edit" -o "$TMP/build/to/tool" 2>&1)"
+mv "$TMP/build/from" "$TMP/build/away"
+built() { ${EDIT_RUNNER:-} "$@" 2>&1; }
+assert_eq "a built program needs no .edit files, and can still rewrite itself" $'42 8 1 1\ndef answer() do  42end\n--version\nexit 3' \
+  "$(built "$TMP/build/to/tool" --version; echo "exit $?")"
+assert_eq "an error in a built program names the file and the line" "edit: tool.edit: $SEGFAULT in crash/1 (lists.edit), line 4" \
+  "$(built "$TMP/build/to/tool" a b | tail -1 | sed 's/ (hint.*//')"
+assert_eq "a built program doesn't tell where it was made" "0" "$(grep -c "$TMP/build/from" "$TMP/build/to/tool")"
+printf 'print_string(__file__)\nname = "plugin"\nload_file("#{name}.edit")\nload_file("later.edit")\n' > "$TMP/build/open.edit"
+assert_eq "--build says which files it can't put in" "edit: open.edit: line 3: this load_file gets its path while the program runs, so that file can't be put in: the program will look for it next to itself
+edit: open.edit: line 4: load_file(\"later.edit\"): No such file or directory, so it isn't put in: the program will look for it next to itself" \
+  "$("$BIN" --build "$TMP/build/open.edit" -o "$TMP/build/to/open" 2>&1 > /dev/null)"
+printf 'print(7)\n' | tee "$TMP/build/to/plugin.edit" > "$TMP/build/to/later.edit"
+ln -s to/open "$TMP/build/link"
+assert_eq "it finds them next to itself, also when a link starts it" "$(realpath "$TMP/build/to")/open.edit"$'\n7\n7' "$(cd / && built "$TMP/build/link")"
+printf 'print(1)\nload_file("wrong.edit")\n' > "$TMP/build/first.edit"
+printf 'x = 1\nprint(nosuch)\n' > "$TMP/build/wrong.edit"
+printf 'print(5)\n' > "$TMP/build/plain"
+assert_eq "--build stops at a mistake, and writes nothing over its own files" "edit: wrong.edit: line 2: undefined variable 'nosuch'
+1
+edit: --build: this would write over open.edit itself: choose another name with -o NAME
+edit: --build: to is a folder: choose another name with -o NAME
+edit: --build: plain doesn't end in .edit, so say what to call the program: --build plain -o NAME
+usage: edit_lang --build FILE.edit [-o NAME]
+first.edit link open.edit plain to wrong.edit" \
+  "$(self=$(realpath "$BIN"); cd "$TMP/build" && rm -r away && { "$self" --build first.edit; echo $?; "$self" --build open.edit -o open.edit; "$self" --build open.edit -o to
+     "$self" --build plain; "$self" --build plain extra; } 2>&1 | grep -v 'next to itself'; ls | paste -sd' ')"
+if command -v strip > /dev/null && [ -z "${EDIT_RUNNER:-}" ] && strip -o "$TMP/build/bare" "$TMP/build/to/tool" 2> /dev/null; then
+  assert_eq "a stripped program says what's wrong" "edit: $TMP/build/bare: the program that was in this file isn't there any more (strip takes it away): build it again" "$(built "$TMP/build/bare")"
+fi
+
 # ---------- __file__, __loaded__ and __pwd__ ----------
 mkdir -p "$TMP/special/lib"
 SPECIAL=$(cd "$TMP/special" && pwd)
@@ -766,7 +819,7 @@ sed 's/^/:help /' <<< "$names" | "$BIN" 2>&1 > "$TMP/help.txt"
 while read -r name count; do
   got=$(grep -E "^ *$name\(" "$TMP/help.txt" | sed -E "s/^ *$name\(([^)]*)\).*/\1/" | awk -F, '{ print ($0 == "" ? 0 : NF) }' | sort -u | paste -sd'|')
   [[ "|$got|" == *"|$count|"* ]] || missing="$missing $name:$got"
-done <<< "$(grep -v "^peek " <<< "$builtins")"   # peek(...) is read_byte
+done <<< "$(grep -v "^peek \|^import " <<< "$builtins")"   # peek(...) is read_byte, and import money has no parentheses
 for name in $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u) def alter once while case cond if bake; do
   prompt ":help $name" | grep -q "^error" && missing="$missing $name"
 done
@@ -796,7 +849,7 @@ assert_eq "every example in :help is right" "100 or more:" "$([ "$(ls "$TMP/exam
 
 own=$(prompt :functions | grep '^  ' | grep -oE '[a-z_0-9]+\(' | sort -u)
 missing=
-for name in $(cut -d' ' -f1 <<< "$builtins") $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u); do
+for name in $(cut -d' ' -f1 <<< "$builtins" | grep -vx import) $(grep -oE '"(load|store|byte_swap|patch|poke)[a-z_0-9]*"' src/builtins.c | tr -d '"' | sort -u); do
   grep -qx "$name(" <<< "$own" || missing="$missing $name"
 done
 assert_eq ":functions lists every builtin, and nothing of yours" "0" "$(prompt "$ADD" functions | grep -c ' add(')$missing"
@@ -1842,6 +1895,113 @@ EOF
 else
   echo "SKIP example 13 (live patch needs a native x86-64 compiler)"
 fi
+
+# ---------- import: packages ----------
+mkdir -p "$TMP/import/app/packages/shop/parts" "$TMP/import/home/edit_lang/packages/far" "$TMP/import/listed" "$TMP/import/away"
+printf 'print_string("money runs")\ndefmodule Money do def add(a, b) do: a + b end\n' > "$TMP/import/app/money.edit"
+printf 'load_file("parts/tax.edit")\nimport helper\nimport round_b\ndefmodule Shop do def total(x) do: x + tax(x) + help() end\n' > "$TMP/import/app/packages/shop/shop.edit"
+printf 'def tax(x) do: x / 10\n' > "$TMP/import/app/packages/shop/parts/tax.edit"
+printf 'def help() do: 1000\n' > "$TMP/import/app/packages/shop/helper.edit"
+printf 'import round_a\ndef b() do: 1\n' > "$TMP/import/app/packages/round_b.edit"
+printf 'import round_b\ndef a() do: b() + 1\n' > "$TMP/import/app/packages/round_a.edit"
+printf 'def away() do: "far away"\n' > "$TMP/import/home/edit_lang/packages/far/far.edit"
+printf 'def tool() do: 77\n' > "$TMP/import/listed/my-tools.edit"
+printf 'raise("not this one")\n' > "$TMP/import/listed/money.edit"
+cat > "$TMP/import/app/app.edit" <<'EOF'
+import money
+import shop
+import far
+import round_a
+import "my-tools"
+def later() do
+  import money
+  import "my-tools"
+end
+later()
+print_string("#{Money.add(1, 2)} #{Shop.total(100)} #{away()} #{a()} #{tool()}")
+write_string(source(:later))
+EOF
+importing() { XDG_DATA_HOME="$TMP/import/home" EDIT_PATH="/nosuch:$TMP/import/listed" "$@" 2>&1; }
+WANT=$'money runs\n3 1110 far away 2 77\ndef later() do\n  import money\n  import "my-tools"\nend'
+assert_eq "import finds a package in every place, and runs it once" "$WANT" "$(importing "$BIN" "$TMP/import/app/app.edit"; echo)"
+importing "$BIN" --build "$TMP/import/app/app.edit" -o "$TMP/import/away/app" > "$TMP/import/built.txt"
+assert_eq "--build puts packages in, wherever they were" "$WANT"$'\n\n0' "$(cd / && built "$TMP/import/away/app"; echo; grep -c "$TMP" "$TMP/import/away/app")"
+assert_eq "import that finds nothing says where it looked" \
+  "edit: import Money: there's no Money.edit and no Money/Money.edit in $TMP/import/listed, $TMP/import/listed/packages, EDIT_PATH (/nosuch:$TMP/import/listed) or $TMP/import/home/edit_lang/packages (it goes by the name of its file, not of its module: import money?), called from top level, line 1" \
+  "$(full=$(realpath "$BIN"); cd "$TMP/import/listed" && importing "$full" -e 'import Money')"
+assert_eq "import: what's written in the wrong way gets a hint" "11" "$(for line in 'import' 'import a, b' 'import a as b' 'import my-tools' 'import shop.money' 'import shop/money' 'import("money")' 'import "a#{1}"' \
+  'import "../x"' 'import "money.edit"' 'import money 5'; do code "$line"; done | grep -cE 'after import comes|own line|no "as"|in quotes|is import "shop/money"|no parentheses|written out|letters, digits|without the .edit|newline after import')"
+printf 'def f() do: 1\nraise("stop")\n' > "$TMP/import/away/broken.edit"
+assert_eq "a package that stopped with an error can be imported again" $'5\n5\n2' "$(full=$(realpath "$BIN"); cd "$TMP/import/away" && importing "$full" -e $'print(try do: import broken rescue: 5)\nprint(try do: import broken rescue: 5)\nwrite_file("broken.edit", "def f() do: 2")\nimport broken\nprint(f())')"
+assert_eq "melbox check shows what's imported" "2" "$(sandbox/melbox check "$TMP/import/app/app.edit" | grep -c 'import my-tools .*code of a package')"
+
+# ---------- forensics ----------
+head -c 1300 "$BIN" > "$TMP/some.bin"
+wrong=
+for method in md5 sha1 sha256 sha512; do   # with data that ends at every place in a block
+  for length in 0 1 55 56 63 64 65 111 112 119 120 127 128 129 1300; do
+    [ "$(head -c $length "$TMP/some.bin" > "$TMP/part.bin"; code "print_string(hash_file(\"$TMP/part.bin\", \"$method\"))")" = "$(${method}sum < "$TMP/part.bin" | cut -d' ' -f1)" ] || wrong="$wrong $method:$length"
+  done
+done
+assert_eq "hash_file gives what md5sum, sha1sum, sha256sum and sha512sum give" "" "$wrong"
+assert_eq "hash of a text and of a binary" $'900150983cd24fb0d6963f7d28e17f72\n352441c2\n1' \
+  "$(code $'print_string(hash("abc", :md5))\nprint_string(hash("abc", "crc32"))\nprint(string_equal(hash(<<1, 0, 2>>, "sha256"), hash(<<1, 0>> <> <<2>>, "sha256")))')"
+assert_eq "hex, base64 and xor, there and back" $'00ff10\n<<127, 69, 76>>\naGVsbG8hIQ==\nhello!!\n<<251, 255>>\nsecret' \
+  "$(code $'print_string(bytes_to_hex(<<0, 255, 16>>))\nprint_value(hex_to_bytes("7f:45 4C"))\nprint_string(bytes_to_base64("hello!!"))\nprint_string(base64_to_bytes("aGVs\\nbG8hIQ"))\nprint_value(base64_to_bytes("-_8="))\nprint_string(xor_bytes(xor_bytes("secret", "key"), "key"))')"
+assert_eq "find_pattern, compare_bytes, find_wide_texts and entropy" $'[0, 2, 4]\n[1, 2]\n[]\n[%{"offset" => 1, "length" => 1}, %{"offset" => 3, "length" => 2}]\n%{1 => "hiya"}\n2.0\n0.0' \
+  "$(code $'print_value(find_pattern(<<1, 2, 1, 2, 1, 2, 1>>, "01 02 01"))\nprint_value(find_pattern(<<1, 0x42, 0x4f>>, "4?"))\nprint_value(find_pattern(<<1>>, "01 ??"))\nprint_value(compare_bytes("abc", "aBcde"))\nprint_value(find_wide_texts(<<1, "h", 0, "i", 0, "y", 0, "a", 0>>))\nprint_float(entropy("abcd"))\nprint_float(entropy(""))')"
+assert_eq "file_info says what stat says" "$(ln -sf some.bin "$TMP/some.link"; stat -c '%s %A %U %G %i %h %Y %X %Z' "$TMP/some.bin") file link some.bin" \
+  "$(code "i = file_info(\"$TMP/some.bin\")
+for name in [\"size\", \"rights\", \"owner\", \"group\", \"inode\", \"links\", \"modified\", \"accessed\", \"changed\", \"kind\"] do: write_string(\"#{map_get(i, name)} \")
+l = file_info(\"$TMP/some.link\")
+print_string(\"#{map_get(l, \"kind\")} #{map_get(l, \"target\")}\")")"
+assert_eq "reading evidence doesn't change when it was last read" "0" \
+  "$(touch -a -d '2020-01-01' "$TMP/some.bin"; code "hash_file(\"$TMP/some.bin\", \"md5\")
+file_type(\"$TMP/some.bin\")
+find_files(\"$TMP/some.bin\")
+print(map_get(file_info(\"$TMP/some.bin\"), \"accessed\") - $(date -d '2020-01-01' +%s))")"
+cat > "$TMP/carve.edit" <<'EOF'
+def zeros(count) do: bytes_at(allocate(count), count)
+gif = <<"GIF89a", 1::16-little, 1::16-little, 0, 0, 0, 0x2c, 0::64, 0, 2, 2, 0x4c, 1, 0, 0x3b>>
+png = <<0x89, "PNG", 13, 10, 26, 10, 13::32, "IHDR", 0::64, 0::40, 0::32, 0::32, "IEND", 0::32>>
+bmp = <<"BM", 70::32-little, 0::32, 54::32-little, 40::32-little>> <> zeros(52)
+pdf = "%PDF-1.4\n1 0 obj\n%%EOF\nmore\n%%EOF\n"
+database = <<"SQLite format 3", 0, 512::16, 0::64, 0::16, 2::32>> <> zeros(992)
+broken = <<0x89, "PNG", 13, 10, 26, 10, 0xffffffff::32, "IHDR">>
+disk = zeros(77) <> gif <> "BM MZ PK" <> png <> bmp <> zeros(5) <> pdf <> database <> "GIF89a" <> broken
+for f in find_files(disk) do: print_string("#{map_get(f, "type")} #{map_get(f, "offset")} #{map_get(f, "length")}")
+print_string("#{77 + string_length(gif) + 8} #{string_length(png)} #{string_length(bmp)} #{string_length(pdf)} #{string_length(database)}")
+for one in [gif, png, bmp, database, <<"RIFF", 0::32, "WAVE", 0>>, <<0, 0, 0, 20, "ftypmp42", 0>>, <<0xff, 0xfe, 0xfd, 0>>, <<>>] do: write_string("#{file_type(one)} ")
+EOF
+assert_eq "find_files finds files between other bytes, with their length; file_type names them" \
+  $'gif 77 29\npng 114 45\nbmp 159 70\npdf 234 34\nsqlite 268 1024\npng 1298 0\n114 45 70 34 1024\ngif png bmp sqlite wav mp4 unknown empty ' "$(run "$TMP/carve.edit"; echo)"
+if command -v sfdisk > /dev/null; then
+  truncate -s 64M "$TMP/new.img" "$TMP/old.img"
+  printf 'label: gpt\nsize=8M,type=U,name=boot\nsize=10M,type=S\nname="my home",type=L\n' | sfdisk -q "$TMP/new.img"
+  printf 'label: dos\nsize=8M,type=c\nsize=8M,type=83\ntype=5\nsize=4M,type=82\nsize=5M,type=83\n' | sfdisk -q "$TMP/old.img"
+  parts="for p in disk_partitions(argument(0)) do: print_string(\"#{map_get(p, \"start\") / 512} #{map_get(p, \"length\") / 512}\")"
+  echo "$parts" > "$TMP/parts.edit"
+  assert_eq "disk_partitions says what sfdisk says, for both kinds of tables" \
+    "$(for i in new old; do sfdisk -d "$TMP/$i.img" | sed -nE 's/.*start= *([0-9]+), size= *([0-9]+),.*/\1 \2/p'; done)" "$(for i in new old; do "$BIN" "$TMP/parts.edit" "$TMP/$i.img"; done)"
+  assert_eq "disk_partitions: types and names" "efi boot, linux swap , linux my home, fat, linux, extended, linux swap, linux" \
+    "$(code "for p in disk_partitions(\"$TMP/new.img\") do: write_string(\"#{map_get(p, \"type\")} #{map_get(p, \"name\")}, \")
+print_string(list_join(list_map(disk_partitions(\"$TMP/old.img\"), func p -> map_get(p, \"type\") end), \", \"))")"
+else
+  echo "SKIP disk_partitions against sfdisk (it isn't here)"
+fi
+assert_eq "time_from and format_time_utc" $'2020-01-01 00:00:00\n1577836800\n978307200\n2020-01-01 12:00:00\n-1\n23:59' \
+  "$(code $'print_string(format_time_utc(time_from(132223104000000000, "windows")))\nprint(time_from(13222310400000000, :chrome))\nprint(time_from(0, :apple))\nprint_string(format_time_utc(time_from(0x5021 << 16 | 0x6000, "dos")))\nprint(time_from(-1, "milliseconds"))\nprint_string(format_time_utc(86399, "%H:%M"))')"
+assert_eq "the memory of a running program: its regions, and what's in them" $'elf\nfind me here\n1' \
+  "$(code $'me = map_get(process_info(), "pid")\nstart = func r -> map_get(r, "offset") == 0 and file_exists(map_get(r, "path")) end\nfirst = list_get(list_filter(memory_regions(), start), 0)\nprint_string(file_type(read_memory(me, map_get(first, "address"), 64)))\ntext = "find me here"\nprint_string(read_memory(me, text, 12))\nprint(list_length(memory_regions(me)) > 5)')"
+if [ -r /proc/net/tcp ] && [ -z "${EDIT_RUNNER:-}" ]; then
+  assert_eq "network_connections shows an open port, and whose it is" "tcp 127.0.0.1 listening 1" \
+    "$(code $'server = tcp_listen("127.0.0.1", 48217)\nfor c in network_connections() do\n  if map_get(c, "port") == 48217 do: print_string("#{map_get(c, "protocol")} #{map_get(c, "address")} #{map_get(c, "state")} #{map_get(c, "pid") == map_get(process_info(), "pid")}")\nend')"
+fi
+assert_eq "forensics: wrong values are errors with a hint, not crashes" "20" "$(for line in 'hash(5, "md5")' 'hash("a", "md4")' 'hash("a", 5)' 'hash_file("/nosuch", "md5")' 'hash_file("/", "md5")' 'file_type("/nosuch")' 'file_type(7)' \
+  'find_pattern(<<1>>, "zz")' 'find_pattern(<<1>>, "?? ??")' 'hex_to_bytes("7")' 'hex_to_bytes("7g")' 'base64_to_bytes("a")' 'base64_to_bytes("a=bc")' 'xor_bytes("a", "")' 'xor_bytes("a", 300)' 'file_info("/nosuch")' \
+  'memory_regions(99999999)' 'read_memory(99999999, 0, 5)' 'time_from(5, "x")' 'compare_bytes("a", 5)'; do code "$line"; done | grep -c '^edit: [a-z_0-9]*.* called from top level, line 1$')"
+assert_eq "example 14 (forensics, with a package)" $'3 files\nelf\n0\nfound a gif of 29 bytes at 512\nthe same as cat.gif: 1\nhidden in the program: http://bad.example/' \
+  "$(run 14_evidence.edit | sed -nE 's/^(3 files) in .*/\1/p; s/.*dog.jpg is really: //p; s/^changed while we looked: //p; /^found|^the same|^hidden/p')"
 
 # every word of the language has a color and can be finished with Tab
 missing=

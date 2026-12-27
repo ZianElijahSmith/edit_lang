@@ -1,10 +1,14 @@
+/* The command line: edit_lang FILE, -e CODE, -i FILE, --build FILE, --version, or nothing for the prompt.
+ * It's short, and a good place to see how the parts are used: rt_init, then a file or the prompt, then rt_destroy. */
 #include "edit.h"
 #include "prompt.h"
 #include "builtins.h"
+#include "build.h"
 
 #include <stdlib.h>
 #include <string.h>
 
+/* Runs code that isn't in a file: edit_lang -e 'print(5)'. */
 static bool run_text(Runtime *rt, const char *source, char *error, size_t error_size) {
     Program program;
     if (!rt->syntax->parse(source, &program, error, error_size)) return false;
@@ -23,9 +27,38 @@ static int run_file(Runtime *rt, const char *path, bool loaded) {
     return ok ? 0 : 1;
 }
 
+/* This edit_lang was made by --build: it's the program, and every argument is for the program. */
+static int run_built(Runtime *rt, int argc, char **argv) {
+    char error[512];
+    rt->arguments = argv + 1;
+    rt->argument_count = argc > 1 ? argc - 1 : 0;
+    rt->loaded = true;
+    const char *path = built_open(rt, error, sizeof(error));
+    if (!path) { fprintf(stderr, "edit: %s: %s\n", argc > 0 ? argv[0] : "?", error); return 1; }
+    if (rt_run_file(rt, path, true, NULL, error, sizeof(error))) return 0;
+    fprintf(stderr, "edit: %s: %s\n", strrchr(path, '/') + 1, error);
+    return 1;
+}
+
+/* edit_lang --build FILE.edit [-o NAME], with -o in either place */
+static int build(Runtime *rt, int argc, char **argv) {
+    const char *path = NULL, *output = NULL;
+    bool ok = true;
+    for (int i = 2; i < argc; i++) {
+        if (strcmp(argv[i], "-o") == 0 && i + 1 < argc && !output && *argv[i + 1]) output = argv[++i];
+        else if (argv[i][0] != '-' && !path) path = argv[i];
+        else ok = false;
+    }
+    if (ok && path) return build_program(rt, path, output);
+    fprintf(stderr, "usage: edit_lang --build FILE.edit [-o NAME]\n");
+    return 2;
+}
+
+/* Where everything starts: looks at the words on the command line, and then runs a file, a text or the prompt. The first check is for programs
+ * made with --build: they are this same program with their files behind it, and all words belong to them. */
 int main(int argc, char **argv) {
     rt_plain_addresses();
-    if (argc >= 2 && strcmp(argv[1], "--version") == 0) {
+    if (!built_is_program() && argc >= 2 && strcmp(argv[1], "--version") == 0) {
         printf("edit_lang " EDIT_VERSION " (" EDIT_MACHINE_NAME ")\n");
         return 0;
     }
@@ -35,6 +68,12 @@ int main(int argc, char **argv) {
     if (!rt_init(&rt, error, sizeof(error))) {
         fprintf(stderr, "edit: %s\n", error);
         return 1;
+    }
+
+    if (built_is_program()) {
+        int status = run_built(&rt, argc, argv);
+        rt_destroy(&rt);
+        return status;
     }
 
     /* argument(0) is what follows the file: edit_lang FILE HERE..., edit_lang -e CODE HERE... */
@@ -53,7 +92,8 @@ int main(int argc, char **argv) {
                "  %s FILE.edit [ARGUMENT...]  run a file (argument(0) is the first ARGUMENT)\n"
                "  %s -i FILE.edit             run a file, then the prompt\n"
                "  %s -e 'CODE'                run code\n"
-               "  %s --version                which edit_lang this is\n", argv[0], argv[0], argv[0], argv[0], argv[0]);
+               "  %s --build FILE.edit        make a program of it that runs by itself (-o NAME names it)\n"
+               "  %s --version                which edit_lang this is\n", argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         putchar('\n');
         help_show_all();
     } else if (strcmp(argv[1], "-e") == 0 && argc >= 3) {
@@ -65,6 +105,8 @@ int main(int argc, char **argv) {
         rt.at_prompt = true;
         run_file(&rt, argv[2], false);
         status = run_prompt(&rt);
+    } else if (strcmp(argv[1], "--build") == 0) {
+        status = build(&rt, argc, argv);
     } else if (strcmp(argv[1], "run") == 0 && argc >= 3) {
         status = run_file(&rt, argv[2], true);
     } else if (argv[1][0] != '-') {

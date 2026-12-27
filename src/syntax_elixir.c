@@ -1,3 +1,18 @@
+/* Reading and printing the language: its Elixir-like syntax.
+ *
+ *   1. The tokenizer (elixir_tokenize) cuts the text into pieces: names, numbers, texts, signs.
+ *   2. The parser (functions that start with "eparse") makes a tree of them. There's one function for each rule of the language,
+ *      and it calls the others: an "if" has an expression in it, which can have an "if" in it, and so on.
+ *   3. The printer (functions that start with "eprint") goes the other way, from a tree to text, for source(:f) and :history.
+ *
+ * The names here start with e for Elixir. The rest of edit only uses SYNTAX_ELIXIR, at the end of the file, and a few functions
+ * that edit.h lists.
+ *
+ * A mistake in a program ends up in efail: it notes the message and its place, and sets "failed". Every loop looks at that and
+ * stops. A good message says what to write instead, so there are many small hints in here. They're worth the lines.
+ *
+ * To add a word or sign: the enum ExTokenKind, etoken_name, ex_keyword, a function eparse_..., and the printer. The tests check
+ * that what's printed can be read again and gives the same. */
 #include "edit.h"
 
 #include <ctype.h>
@@ -44,6 +59,7 @@ typedef enum {
     ETOKEN_RETURN,
     ETOKEN_ALTER,
     ETOKEN_BAKE,
+    ETOKEN_IMPORT,
     ETOKEN_AND,
     ETOKEN_OR,
     ETOKEN_NOT,
@@ -113,6 +129,7 @@ typedef struct {
     bool open_text;      /* it failed because a """ has no end yet */
 } ExTokenList;
 
+/* Adds a token to the list. A token is the smallest piece of a program that means something: a name, a number, a sign. */
 static void etoken_push(ExTokenList *list, ExToken token) {
     if (list->count == list->capacity) {
         size_t next = list->capacity ? list->capacity * 2 : 64;
@@ -122,15 +139,19 @@ static void etoken_push(ExTokenList *list, ExToken token) {
     list->items[list->count++] = token;
 }
 
+/* Frees the list and the texts in it. */
 static void etoken_free(ExTokenList *list) {
     for (size_t i = 0; i < list->count; i++) free(list->items[i].text);
     free(list->items);
     memset(list, 0, sizeof(*list));
 }
 
+/* What a name can start with, and what can follow. */
 static bool ex_id_start(char ch) { return isalpha((unsigned char)ch) || ch == '_'; }
 static bool ex_id_cont(char ch)  { return isalnum((unsigned char)ch) || ch == '_'; }
 
+/* Is this word one of the language, or a name? For a new keyword: add it here, to ExTokenKind and etoken_name above, to colors.c, and to help.c.
+ * The tests complain about whatever is missing. */
 static ExTokenKind ex_keyword(const char *word, size_t length) {
     if (length == 3 && memcmp(word, "def", 3) == 0)       return ETOKEN_DEF;
     if (length == 9 && memcmp(word, "defmodule", 9) == 0) return ETOKEN_DEFMODULE;
@@ -155,6 +176,7 @@ static ExTokenKind ex_keyword(const char *word, size_t length) {
     if (length == 6 && memcmp(word, "return", 6) == 0)    return ETOKEN_RETURN;
     if (length == 5 && memcmp(word, "alter", 5) == 0)     return ETOKEN_ALTER;
     if (length == 4 && memcmp(word, "bake", 4) == 0)      return ETOKEN_BAKE;
+    if (length == 6 && memcmp(word, "import", 6) == 0)    return ETOKEN_IMPORT;
     if (length == 3 && memcmp(word, "and", 3) == 0)       return ETOKEN_AND;
     if (length == 2 && memcmp(word, "or", 2) == 0)        return ETOKEN_OR;
     if (length == 3 && memcmp(word, "not", 3) == 0)       return ETOKEN_NOT;
@@ -199,7 +221,7 @@ static bool read_escape(const char *source, size_t *index, char *out, const char
 }
 
 /* "unexpected character '['", with a hint for the ones people try. A letter outside ASCII is shown whole. */
-static void unexpected_character(const char *source, size_t index, int line, int column, char *error, size_t error_size) {
+static void unexpected_character(const ExTokenList *before, const char *source, size_t index, int line, int column, char *error, size_t error_size) {
     unsigned char first = (unsigned char)source[index];
     char shown[8] = { source[index], '\0' };
     const char *hint = "";
@@ -212,6 +234,7 @@ static void unexpected_character(const char *source, size_t index, int line, int
     }
     else if (first == '{') hint = " (a list is [1, 2] and a map is %{\"a\" => 1}; 03_tuples_by_hand.edit makes tuples from memory)";
     else if (first == '\'') hint = " (a text goes in double quotes)";
+    else if (first == '.' && before->count >= 2 && before->items[before->count - 2].kind == ETOKEN_IMPORT) hint = " (a package in a folder is import \"shop/money\")";
     else if (first == '.') {
         bool before = index > 0 && isdigit((unsigned char)source[index - 1]), after = isdigit((unsigned char)source[index + 1]);
         if (before && after) hint = " (a number has only one point)";
@@ -273,6 +296,7 @@ static bool skip_interpolation(const char *source, size_t *index, int depth) {
     return false;
 }
 
+/* The line number after a piece of source. */
 static int line_after(const char *source, size_t length, int line) {
     for (size_t i = 0; i < length; i++) if (source[i] == '\n') line++;
     return line;
@@ -300,6 +324,7 @@ static size_t float_length(const char *source) {
     return length;
 }
 
+/* Reads a decimal. The _ in 1_000.5 are only for people, so they go first. */
 static bool read_float(const char *source, size_t length, int64_t *bits) {
     char *digits = copy_string_part(source, length);
     size_t kept = 0;
@@ -359,6 +384,8 @@ static size_t full_name_length(const char *source) {
  * its lines have in front (the one with the last """ too) aren't part of it. */
 typedef struct { size_t length; char *raw; bool new_line, has_interpolation; } LongText;
 
+/* A text between three quotes, over several lines. The spaces that all its lines start with are left out, so it can be indented like the code
+ * around it. */
 static bool read_long_text(const char *source, LongText *text) {
     size_t start = 3 + strspn(source + 3, " \t\r");
     text->new_line = source[start] == '\n';
@@ -401,6 +428,8 @@ static bool read_long_text(const char *source, LongText *text) {
     return true;
 }
 
+/* Step 1 of reading a program: from letters to tokens. It goes through the source once, from start to end. The parser below then never has to
+ * think about spaces or comments. */
 static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out, char *error, size_t error_size) {
     memset(out, 0, sizeof(*out));
     int line = first_line;
@@ -409,17 +438,20 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
 
     while (source[index] != '\0') {
         char ch = source[index];
+        /* Spaces only separate things. How far a line is indented means nothing. */
         if (ch == ' ' || ch == '\t' || ch == '\r') { index++; column++; continue; }
         if (ch == '#') {
             while (source[index] != '\0' && source[index] != '\n') { index++; column++; }
             continue;
         }
+        /* The end of a line ends a statement, and so does a semicolon. */
         if (ch == '\n' || ch == ';') {
             etoken_push(out, (ExToken){ .kind = ETOKEN_NEWLINE, .int_value = ch == ';', .line = line, .column = column });
             index++;
             if (ch == '\n') { line++; column = 1; } else { column++; }
             continue;
         }
+        /* A number: 42, 1_000, 0x2a, 0b101010 or 3.5 */
         if (isdigit((unsigned char)ch)) {
             int start_column = column;
             size_t digits = strspn(source + index, "0123456789_");
@@ -467,6 +499,7 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
             index += 2; column += 2;
             continue;
         }
+        /* An atom: :name */
         if (ch == ':') {
             int start_column = column;
             index++; column++;
@@ -516,6 +549,7 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
             index += text.length;
             continue;
         }
+        /* A text in quotes. With #{...} in it, it's an ETOKEN_INTERP, and the parser takes it apart later. */
         if (ch == '"') {
             int start_column = column;
             int start_line = line;
@@ -572,6 +606,7 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
             }
             continue;
         }
+        /* A word: one of the language, or a name. */
         if (ex_id_start(ch)) {
             int start_column = column;
             size_t start = index, name = full_name_length(source + index);
@@ -618,6 +653,7 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
             index += operator_length; column += (int)operator_length;
             continue;
         }
+        /* Signs. The longer ones come first, or >>> would be read as > > >. */
         if (ch == '.' && next == '(') { etoken_push(out, (ExToken){ .kind = ETOKEN_DOT,    .line = line, .column = start_column }); index += 1; column += 1; continue; }
         if (ch == '=' && next == '>') { etoken_push(out, (ExToken){ .kind = ETOKEN_PAIR,   .line = line, .column = start_column }); index += 2; column += 2; continue; }
         if (ch == '%' && next == '{') { etoken_push(out, (ExToken){ .kind = ETOKEN_MAP_OPEN, .line = line, .column = start_column }); index += 2; column += 2; continue; }
@@ -658,7 +694,7 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
             case '>': single = ETOKEN_GT;      break;
             case '!': single = ETOKEN_BANG;    break;
             default:
-                unexpected_character(source, index, line, start_column, error, error_size);
+                unexpected_character(out, source, index, line, start_column, error, error_size);
                 etoken_free(out); return false;
         }
         etoken_push(out, (ExToken){ .kind = single, .line = line, .column = start_column });
@@ -685,17 +721,22 @@ typedef struct {
     int              height;   /* levels in the tree parsed so far, for the innermost expression */
 } ExParser;
 
+/* Looks at the next token without taking it. */
 static const ExToken *epeek(ExParser *p) { return &p->tokens->items[p->pos]; }
 static const ExToken *epeek_at(ExParser *p, size_t ahead) {
     size_t index = p->pos + ahead;
     if (index >= p->tokens->count) index = p->tokens->count - 1;
     return &p->tokens->items[index];
 }
+
+/* Takes the next token. The last one (EOF) stays, so nothing can run past the end. */
 static const ExToken *eadvance(ExParser *p) {
     const ExToken *t = epeek(p);
     if (t->kind != ETOKEN_EOF) p->pos++;
     return t;
 }
+
+/* Skips empty lines. */
 static void eskip_nl(ExParser *p) { while (epeek(p)->kind == ETOKEN_NEWLINE) eadvance(p); }
 /* After an operator the line goes on on the next one. A ; does end it. */
 static void eskip_line_end(ExParser *p) {
@@ -704,11 +745,14 @@ static void eskip_line_end(ExParser *p) {
     if (epeek(p)->kind == ETOKEN_EOF) p->pos = start;   /* nothing comes: that's an error on the operator's own line */
 }
 static bool ejoins_lines(ExTokenKind before);
+/* Notes an error with its place. Only the first counts: those after it mostly come from the first. */
 static void efail_at(ExParser *p, const ExToken *t, const char *msg) {
     if (p->failed) return;
     snprintf(p->error, p->error_size, "line %d:%d: %s", t->line, t->column, msg);
     p->failed = true;
 }
+
+/* The same at the token that's next. */
 static void efail(ExParser *p, const char *msg) { efail_at(p, epeek(p), msg); }
 /* __file__ and the others get their value from edit. Fails, at the name, if this would give it another meaning. */
 static bool ename_is_free(ExParser *p) {
@@ -783,6 +827,8 @@ static void efail_newline(ExParser *p, const char *expected) {
     else snprintf(message, sizeof(message), "%s", expected);
     efail(p, message);
 }
+
+/* The next token has to be of this kind, or it's an error with this message. */
 static bool eexpect(ExParser *p, ExTokenKind kind, const char *msg) {
     if (epeek(p)->kind != kind) { efail(p, msg); return false; }
     eadvance(p); return true;
@@ -796,6 +842,8 @@ static void efail_nesting(ExParser *p) {
     snprintf(message, sizeof(message), "this is nested too deeply (at most %d levels of parentheses, blocks and operators in a row)", EDIT_MAX_NESTING);
     efail(p, message);
 }
+
+/* Each level of nesting is a C function calling itself, and that takes stack. So it's counted, and too deep is an error and not a crash. */
 static bool eenter(ExParser *p) {
     p->depth++;
     if (p->depth > EDIT_MAX_NESTING + 16) efail_nesting(p);
@@ -806,6 +854,8 @@ static int etaller(int a, int b) { return a > b ? a : b; }
 
 static Expr *eparse_expr(ExParser *p);
 
+/* Inside "case" a line can be more code, or the next clause: x -> ... Only a -> later in the line shows which. This looks ahead without taking
+ * anything. */
 static bool eclause_arrow_ahead(ExParser *p) {
     int paren = 0, funcs = 0, arrows = 0;   /* the funcs in this line, and the arrows that are still theirs */
     for (size_t k = p->pos; k < p->tokens->count; k++) {
@@ -822,6 +872,7 @@ static bool eclause_arrow_ahead(ExParser *p) {
     return false;
 }
 
+/* Reads lines of code up to a word that ends them, like "end" or "else". */
 static Expr *eparse_block_until(ExParser *p, ExTokenKind stop1, ExTokenKind stop2, bool stop_on_arrow) {
     Expr *block = expr_new(EXPR_BLOCK, epeek(p)->line);
     eskip_nl(p);
@@ -847,6 +898,7 @@ static bool ecomma_before(ExParser *p, ExTokenKind kind) {
     return true;
 }
 
+/* What comes after a condition or a def: "do ... end" over several lines, or "do: x" in one. */
 static Expr *eparse_do_body(ExParser *p) {
     if (ecomma_before(p, ETOKEN_DO_KW)) return NULL;
     if (epeek(p)->kind == ETOKEN_DO_KW) {
@@ -866,7 +918,9 @@ static Expr *eparse_do_body(ExParser *p) {
 static Expr *eparse_bytes_pattern(ExParser *p);
 static Expr *eparse_list_pattern(ExParser *p);
 
+/* Reads a pattern: what stands in def f(HERE), in case, and to the left of = for lists and binaries. */
 static Expr *eparse_pattern(ExParser *p) {
+    /* One part per round. A minus belongs to the number behind it. */
     const ExToken *t = epeek(p);
     if (t->kind == ETOKEN_BYTES_OPEN) return eparse_bytes_pattern(p);
     if (t->kind == ETOKEN_LIST_OPEN) return eparse_list_pattern(p);
@@ -920,6 +974,7 @@ static Expr *eparse_pattern(ExParser *p) {
     return NULL;
 }
 
+/* Looks for a name in a pattern. */
 static void find_rest_name(void *context, const char *name, bool is_rest) {
     (void)is_rest;
     const char **wanted = context;
@@ -966,6 +1021,7 @@ static Expr *eparse_list_pattern(ExParser *p) {
     return list;
 }
 
+/* Takes "a #{x} b" apart. The text parts stay texts, and the code between the braces is read by a new round of this same parser. */
 static Expr *eparse_interp_string(ExParser *p, const char *raw, int line) {
     Expr *join = expr_new(EXPR_JOIN, line);
     size_t index = 0, length = strlen(raw), buffer_length = 0;
@@ -1112,6 +1168,7 @@ static Expr *eparse_bytes_pattern(ExParser *p) {
         }
         Expr *item = eparse_pattern(p), *size = NULL;
         if (p->failed) break;
+        /* Its size: "::" and what follows, or else 8 bits, or all of a text. */
         uint16_t format = kind == ETOKEN_STRING ? BYTES_BINARY : 8;
         if (epeek(p)->kind == ETOKEN_FORMAT) {
             if (kind == ETOKEN_STRING) efail(p, "a text that has to be there takes no size");
@@ -1119,6 +1176,7 @@ static Expr *eparse_bytes_pattern(ExParser *p) {
         }
         expr_bytes_push(bytes, item, format, size);
         if (p->failed) break;
+        /* A number that has to be there must fit in its bits, or the pattern could never match. */
         if (kind == ETOKEN_INT) {
             int width = format & BYTES_BITS;
             if (format & BYTES_BINARY) { efail(p, "a number that has to be there takes a size in bits, like 5::16"); break; }
@@ -1134,6 +1192,7 @@ static Expr *eparse_bytes_pattern(ExParser *p) {
             efail(p, message);
             break;
         }
+        /* How many bits of the current byte are used. A binary can only start at a whole byte. */
         bits = (bits + (format & BYTES_BITS)) % 8;
         eskip_nl(p);
         if (epeek(p)->kind == ETOKEN_COMMA) {
@@ -1344,6 +1403,36 @@ static void echeck_operator(ExParser *p, const ExToken *at, const Expr *e) {
     efail_at(p, at, message);
 }
 
+/* import money, import "shop/money". In the tree it's a call: import("money"). So the compiler, --build and melbox need to know only
+ * about calls, and only the printer below turns it into "import money" again. */
+static Expr *eparse_import(ExParser *p) {
+    const ExToken *word = eadvance(p), *name = epeek(p);
+    if (name->kind != ETOKEN_IDENT && name->kind != ETOKEN_STRING) {
+        efail(p, name->kind == ETOKEN_LPAREN ? "import takes no parentheses: import money" :
+                 name->kind == ETOKEN_INTERP ? "import takes a name that's written out, so that --build and melbox can find the file (load_file takes any path)" :
+                                               "after import comes the name of a package: import money, or import \"shop/money\"");
+        return NULL;
+    }
+    eadvance(p);
+    switch (epeek(p)->kind) {   /* it stands on a line of its own */
+        case ETOKEN_NEWLINE: case ETOKEN_EOF: case ETOKEN_END: case ETOKEN_ELSE: case ETOKEN_ELSE_KW: case ETOKEN_RESCUE: case ETOKEN_RESCUE_KW: case ETOKEN_RPAREN: break;
+        case ETOKEN_COMMA: efail(p, "one import for each package, each on its own line"); return NULL;
+        case ETOKEN_MINUS: case ETOKEN_SLASH: efail(p, "a package's name with a - or / in it goes in quotes: import \"my-tools\", import \"shop/money\""); return NULL;
+        case ETOKEN_IDENT:
+            efail(p, strcmp(epeek(p)->text, "as") == 0 ? "there's no \"as\": a module keeps the name its package gave it" : "expected newline after import");
+            return NULL;
+        default: efail(p, "expected newline after import"); return NULL;
+    }
+    Expr *call = expr_new(EXPR_CALL, word->line);
+    call->as.call.callee = copy_string("import");
+    Expr *text = expr_new(EXPR_STRING, name->line);
+    text->as.string_value = copy_string(name->text);
+    expr_list_push(&call->as.call.args, text);
+    return call;
+}
+
+/* Reads the smallest whole thing: a number, a text, a name, a call, a list, or something in parentheses, and also if, while, case and so on,
+ * which have a value too in edit. */
 static Expr *eparse_primary_inner(ExParser *p) {
     const ExToken *t = epeek(p);
     if (t->kind == ETOKEN_FLOAT) {
@@ -1358,6 +1447,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         e->as.int_value = t->int_value;
         return e;
     }
+    /* true, false and nil are the numbers 1, 0 and 0. */
     if (t->kind == ETOKEN_TRUE || t->kind == ETOKEN_FALSE || t->kind == ETOKEN_NIL) {
         eadvance(p);
         Expr *e = expr_new(EXPR_INT, t->line);
@@ -1383,6 +1473,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
     if (t->kind == ETOKEN_BYTES_OPEN) return eparse_bytes(p);
     if (t->kind == ETOKEN_LIST_OPEN || t->kind == ETOKEN_MAP_OPEN) return eparse_collection(p);
     if (t->kind == ETOKEN_TRY) return eparse_try(p);
+    /* @name */
     if (t->kind == ETOKEN_AT) {
         eadvance(p);
         if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected attribute name after '@'"); return NULL; }
@@ -1402,6 +1493,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         e->as.bake_expr.inner = inner;
         return e;
     }
+    /* if, and unless, which is an if with "not" around the condition. */
     if (t->kind == ETOKEN_IF || t->kind == ETOKEN_UNLESS) {
         bool is_unless = (t->kind == ETOKEN_UNLESS);
         eadvance(p);
@@ -1451,6 +1543,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         e->as.if_expr.else_branch = else_b;
         return e;
     }
+    /* cond do test -> body ... end */
     if (t->kind == ETOKEN_COND) {
         eadvance(p);
         if (!eexpect(p, ETOKEN_DO, "expected 'do' after 'cond'")) return NULL;
@@ -1469,6 +1562,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         if (!eexpect(p, ETOKEN_END, "expected 'end'")) { expr_free(e); return NULL; }
         return e;
     }
+    /* case value do pattern -> body ... end */
     if (t->kind == ETOKEN_CASE) {
         eadvance(p);
         Expr *subj = eparse_expr(p);
@@ -1496,6 +1590,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         if (!eexpect(p, ETOKEN_END, "expected 'end'")) { expr_free(e); return NULL; }
         return e;
     }
+    /* for x in list do ... end, or for key, value in map */
     if (t->kind == ETOKEN_FOR) {
         eadvance(p);
         if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "after for comes a name for the item: for x in list do"); return NULL; }
@@ -1521,6 +1616,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         e->as.for_expr.body = body;
         return e;
     }
+    /* while condition do ... end */
     if (t->kind == ETOKEN_WHILE) {
         eadvance(p);
         Expr *cond = eparse_expr(p);
@@ -1549,6 +1645,8 @@ static Expr *eparse_primary_inner(ExParser *p) {
         return expr_new(EXPR_CONTINUE, t->line);
     }
     if (t->kind == ETOKEN_FUNC) return eparse_func(p, t->text);
+    if (t->kind == ETOKEN_IMPORT) return eparse_import(p);
+    /* return, with or without a value behind it in the same line */
     if (t->kind == ETOKEN_RETURN) {
         eadvance(p);
         ExTokenKind next = epeek(p)->kind;
@@ -1561,6 +1659,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         e->as.return_expr.value = value;
         return e;
     }
+    /* alter name(patterns) do ... end */
     if (t->kind == ETOKEN_ALTER) {
         eadvance(p);
         if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected function name after 'alter'"); return NULL; }
@@ -1588,6 +1687,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         if (p->failed) { expr_free(e); return NULL; }
         return e;
     }
+    /* ( ... ): only says what belongs together, so nothing of it stays in the tree. */
     if (t->kind == ETOKEN_LPAREN) {
         eadvance(p);
         eskip_nl(p);
@@ -1597,6 +1697,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
         if (!eexpect(p, ETOKEN_RPAREN, "expected ')'")) { expr_free(inner); return NULL; }
         return inner;
     }
+    /* A name: with ( behind it a call, else a variable. x = 5 is seen later, in eparse_expr_inner. */
     if (t->kind == ETOKEN_IDENT) {
         if (is_special_name(t->text) && epeek_at(p, 1)->kind == ETOKEN_LPAREN) {
             efail(p, "this is a value, not a function: leave out the ( )");
@@ -1620,6 +1721,7 @@ static Expr *eparse_primary_inner(ExParser *p) {
     return NULL;
 }
 
+/* The same, and counts how deep the tree gets. */
 static Expr *eparse_primary(ExParser *p) {
     bool in_parentheses = epeek(p)->kind == ETOKEN_LPAREN;   /* they leave nothing in the tree */
     int outer = p->height;
@@ -1639,6 +1741,7 @@ static Expr *eparse_primary(ExParser *p) {
     return e;
 }
 
+/* Which operator a sign stands for. */
 static OpKind etoken_to_op(ExTokenKind kind) {
     switch (kind) {
         case ETOKEN_PLUS: return OP_PLUS; case ETOKEN_MINUS: return OP_MINUS; case ETOKEN_CONCAT: return OP_CONCAT;
@@ -1658,6 +1761,7 @@ static OpKind etoken_to_op(ExTokenKind kind) {
     }
 }
 
+/* Reads -x, not x and the like. They can be repeated, so it calls itself. */
 static Expr *eparse_unary(ExParser *p) {
     if (epeek(p)->kind == ETOKEN_MINUS || epeek(p)->kind == ETOKEN_FLOAT_MINUS || epeek(p)->kind == ETOKEN_NOT || epeek(p)->kind == ETOKEN_BANG) {
         const ExToken *t = eadvance(p);
@@ -1729,6 +1833,7 @@ static Expr *eparse_binary(ExParser *p, int lowest) {
     return l;
 }
 
+/* x |> f(y) becomes f(x, y) here, in the tree. Nothing after the parser knows that there are pipes. */
 static Expr *eparse_pipe(ExParser *p) {
     Expr *l = eparse_binary(p, 1);
     while (!p->failed && epeek(p)->kind == ETOKEN_PIPE) {
@@ -1752,6 +1857,7 @@ static Expr *eparse_pipe(ExParser *p) {
     return l;
 }
 
+/* Reads any expression, starting with what binds the least: assignments, then pipes, then operators. */
 static Expr *eparse_expr_inner(ExParser *p) {
     if ((epeek(p)->kind == ETOKEN_BYTES_OPEN && ebytes_match_ahead(p)) || (epeek(p)->kind == ETOKEN_LIST_OPEN && elist_match_ahead(p))) {
         Expr *e = expr_new(EXPR_MATCH, epeek(p)->line);
@@ -1817,6 +1923,7 @@ static Expr *eparse_expr_inner(ExParser *p) {
     return eparse_pipe(p);
 }
 
+/* The same, with the depth checked. */
 static Expr *eparse_expr(ExParser *p) {
     int outer = p->height;
     p->height = 0;
@@ -1837,6 +1944,8 @@ static bool ein_module(ExParser *p, const char *name) {
     return false;
 }
 
+/* Reads def name(patterns) when guard do ... end. Each def is one clause; those with the same name and count of parameters are put together in
+ * program_add_clause. */
 static bool eparse_def(ExParser *p, Program *out) {
     eadvance(p); /* consume def */
     if (epeek(p)->kind != ETOKEN_IDENT) { efail(p, "expected function name after 'def'"); return false; }
@@ -1879,6 +1988,7 @@ static bool eparse_def(ExParser *p, Program *out) {
     return ok;
 }
 
+/* Reads one thing outside any function: a def, a defmodule, or a line to run. */
 static bool eparse_toplevel(ExParser *p, Program *out) {
     if (epeek(p)->kind == ETOKEN_DEF) return eparse_def(p, out);
     if (epeek(p)->kind == ETOKEN_DEFMODULE) {
@@ -1979,6 +2089,7 @@ static void eresolve_modules(ExParser *p, Program *out) {
     free(attributes.items);
 }
 
+/* Step 2 of reading a program: from tokens to a tree. The rest of edit only sees this function, through SYNTAX_ELIXIR below. */
 static bool elixir_parse(const char *source, Program *out, char *error, size_t error_size) {
     memset(out, 0, sizeof(*out));
     ExTokenList tokens;
@@ -1999,6 +2110,7 @@ static bool elixir_parse(const char *source, Program *out, char *error, size_t e
 
 /* ---------- Elixir Plugin Pretty-Printer ---------- */
 
+/* Two spaces for each level. */
 static void eprint_indent(FILE *out, int depth) {
     for (int i = 0; i < depth; i++) fputs("  ", out);
 }
@@ -2013,6 +2125,7 @@ static void eprint_operand(FILE *out, const Expr *e, int indent) {
     if (open_ended) fputc(')', out);
 }
 
+/* Prints (a, b, c). */
 static void eprint_arguments(FILE *out, const ExprList *arguments, int indent) {
     fputc('(', out);
     for (size_t i = 0; i < arguments->count; i++) {
@@ -2036,6 +2149,15 @@ static void eprint_text(FILE *out, const char *text) {
         else if (*s == '#' && (s[1] == '{' || s[1] == '\0')) fputs("\\#", out);   /* text, not #{...} */
         else fputc(*s, out);
     }
+}
+
+/* import money, or with quotes where the name isn't an ordinary word: import "shop/money" */
+static void eprint_import(FILE *out, const char *name) {
+    bool word = ex_id_start(name[0]) && ex_keyword(name, strlen(name)) == ETOKEN_IDENT;
+    for (const char *c = name; *c; c++) word = word && ex_id_cont(*c);
+    fputs(word ? "import " : "import \"", out);
+    eprint_text(out, name);
+    if (!word) fputc('"', out);
 }
 
 /* func x -> x * 2 end, on one line when there's one line in it */
@@ -2066,6 +2188,8 @@ static void eprint_func(FILE *out, const char *word, Expr *const *patterns, int 
     free(line);
 }
 
+/* Prints a tree as code again, for source(:f) and :history. What it prints has to give the same tree when it's read, and the tests check that.
+ * So a new kind of node needs a case here too. */
 static void eprint_expr(FILE *out, const Expr *e, int indent) {
     if (!e) return;
     switch (e->kind) {
@@ -2087,6 +2211,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
         case EXPR_ATTR_SET: fprintf(out, "@%s = ", e->as.attr_set.name); eprint_expr(out, e->as.attr_set.value, indent); break;
         case EXPR_BREAK:    fputs("break", out); break;
         case EXPR_CONTINUE: fputs("continue", out); break;
+        /* "a #{x} b": the texts as they are, everything else in #{...} */
         case EXPR_JOIN:
             fputc('"', out);
             for (size_t i = 0; i < e->as.collection.items.count; i++) {
@@ -2105,16 +2230,23 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             if (e->as.return_expr.value) { fputc(' ', out); eprint_expr(out, e->as.return_expr.value, indent); }
             break;
         case EXPR_UNARY:    fputs(e->as.unary.op == OP_NOT ? "not " : e->as.unary.op == OP_FLOAT_MINUS ? "-." : "-", out); eprint_operand(out, e->as.unary.operand, indent); break;
+        /* Always with parentheses, so nobody has to know which operator goes first. "| rest" at the end of a list is an operator inside, too. */
         case EXPR_BINARY:
             if (e->as.binary.op == OP_REST) { eprint_expr(out, e->as.binary.left, indent); fprintf(out, " | %s", e->as.binary.right->as.var.name); break; }
             fputc('(', out); eprint_operand(out, e->as.binary.left, indent);
             fprintf(out, " %s ", op_symbol(e->as.binary.op));
             eprint_operand(out, e->as.binary.right, indent); fputc(')', out);
             break;
+        /* import is a call inside, but a line of its own in the language. */
         case EXPR_CALL:
+            if (strcmp(e->as.call.callee, "import") == 0 && e->as.call.args.count == 1 && e->as.call.args.items[0]->kind == EXPR_STRING) {
+                eprint_import(out, e->as.call.args.items[0]->as.string_value);
+                break;
+            }
             fputs(e->as.call.callee, out);
             eprint_arguments(out, &e->as.call.args, indent);
             break;
+        /* f.(x). What's in front of the dot needs parentheses, except for the kinds in "plain". */
         case EXPR_CALL_ADDRESS: {
             const Expr *target = e->as.call_address.target;
             bool plain = target->kind == EXPR_VAR || target->kind == EXPR_CALL || target->kind == EXPR_CALL_ADDRESS ||
@@ -2126,6 +2258,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             eprint_arguments(out, &e->as.call_address.args, indent);
             break;
         }
+        /* <<a, b::16-little>>. 8 bits is what a number has without a format, so that isn't written. */
         case EXPR_BYTES:
             fputs("<<", out);
             for (size_t i = 0; i < e->as.bytes.items.count; i++) {
@@ -2144,6 +2277,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             fputs(">>", out);
             break;
         case EXPR_ASSIGN: fprintf(out, "%s = ", e->as.assign.name); eprint_expr(out, e->as.assign.value, indent); break;
+        /* From here on the ones with lines in them. "indent" says how deep they are, 2 spaces for each step. */
         case EXPR_IF:
             fputs("if ", out); eprint_expr(out, e->as.if_expr.cond, indent); fputs(" do\n", out);
             eprint_expr(out, e->as.if_expr.then_branch, indent + 1);
@@ -2177,6 +2311,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
             eprint_expr(out, e->as.while_expr.body, indent + 1);
             eprint_indent(out, indent); fputs("end", out);
             break;
+        /* A map keeps its keys and values in one row: key, value, key, value. */
         case EXPR_LIST:
         case EXPR_MAP: {
             bool map = e->kind == EXPR_MAP;
@@ -2221,6 +2356,7 @@ static void eprint_expr(FILE *out, const Expr *e, int indent) {
     }
 }
 
+/* One expression as a text, for messages. The caller frees it. */
 char *expr_to_text(const Expr *expr) {
     char *text = NULL;
     size_t length = 0;
@@ -2235,6 +2371,7 @@ char *expr_to_text(const Expr *expr) {
     return text;
 }
 
+/* Prints a function with all its clauses. */
 static void elixir_print_fndef(FILE *out, const FnDef *fn) {
     for (size_t c = 0; c < fn->clause_count; c++) {
         const FnClause *clause = &fn->clauses[c];
@@ -2256,6 +2393,7 @@ static void elixir_print_fndef(FILE *out, const FnDef *fn) {
     }
 }
 
+/* For the prompt: is something still open in this text, so that it should wait for more lines? More than 0 means yes. */
 static int elixir_incomplete_depth(const char *source) {
     ExTokenList tokens;
     char dummy[64];

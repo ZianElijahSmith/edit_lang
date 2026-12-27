@@ -13,6 +13,7 @@
 /* What a word can't say: 1 is 1, and not true. These three texts have an address of their own, that value_to_json knows. */
 static char TRUE_WORD[] = "true", FALSE_WORD[] = "false", NULL_WORD[] = "null";
 
+/* true, false and null in JSON are three fixed words. They're handed out as if written in the program, so nothing ever frees them. */
 static int64_t json_word(char *word) {
     int64_t address = (int64_t)(uintptr_t)word;
     return rt_kind_of(address) == HANDED_LITERAL ? address : rt_hand_out(word, HANDED_LITERAL, 0);
@@ -26,6 +27,7 @@ int64_t rt_builtin_json_null(void)  { return json_word(NULL_WORD); }
 typedef struct { Runtime *rt; const char *start, *at; char why[160]; } Reader;
 
 static bool wrong(Reader *in, const char *format, ...) __attribute__((format(printf, 2, 3)));
+/* Notes the first thing that's wrong, and gives false, so that "return wrong(...)" ends the reading. */
 static bool wrong(Reader *in, const char *format, ...) {
     if (in->why[0]) return false;
     va_list arguments;
@@ -35,14 +37,17 @@ static bool wrong(Reader *in, const char *format, ...) {
     return false;
 }
 
+/* The same for "something else should be here", with the letter that is. A letter can have up to 4 bytes in UTF-8. */
 static bool expected(Reader *in, const char *what) {
     char here[8] = { 0 };
     for (size_t i = 0; i < 4 && in->at[i] && (i == 0 || ((unsigned char)in->at[i] & 0xc0) == 0x80); i++) here[i] = in->at[i];
     return *in->at ? wrong(in, "expected %s, but here is '%s'", what, *in->at == '\n' ? "\\n" : here) : wrong(in, "expected %s, but the text ends here", what);
 }
 
+/* Skips spaces and new lines, which may be between any two things in JSON. */
 static void skip_blank(Reader *in) { in->at += strspn(in->at, " \t\r\n"); }
 
+/* Writes a letter's number (its Unicode code point) as UTF-8: 1 to 4 bytes. */
 static size_t put_letter(char *out, uint32_t code) {
     if (code < 0x80) { out[0] = (char)code; return 1; }
     if (code < 0x800) { out[0] = (char)(0xc0 | code >> 6); out[1] = (char)(0x80 | (code & 0x3f)); return 2; }
@@ -51,6 +56,7 @@ static size_t put_letter(char *out, uint32_t code) {
     return 4;
 }
 
+/* Reads the four hex digits of \u00e9. */
 static bool four_digits(const char *at, uint32_t *code) {
     *code = 0;
     for (int i = 0; i < 4; i++) {
@@ -60,6 +66,7 @@ static bool four_digits(const char *at, uint32_t *code) {
     return true;
 }
 
+/* Reads "...". First it finds the end, to know how much memory it needs at most, then it copies and turns \n and the like into what they mean. */
 static bool read_text(Reader *in, int64_t *out) {
     const char *end = ++in->at;   /* the text is never longer than what it's written with */
     while (*end && *end != '"') end += *end == '\\' && end[1] ? 2 : 1;
@@ -88,6 +95,7 @@ static bool read_text(Reader *in, int64_t *out) {
     return true;
 }
 
+/* Reads a number. With a point or an e it becomes a decimal, else a whole number. */
 static bool read_number(Reader *in, int64_t *out) {
     const char *c = in->at + (*in->at == '-');
     size_t digits = strspn(c, "0123456789");
@@ -123,6 +131,7 @@ static bool read_number(Reader *in, int64_t *out) {
     return true;
 }
 
+/* Reads any value. A list or map has values in it, so this calls itself. "depth" stops a text with a million [ from using up the stack. */
 static bool read_value(Reader *in, int64_t *out, int depth) {
     skip_blank(in);
     char c = *in->at;
@@ -176,6 +185,7 @@ static bool read_value(Reader *in, int64_t *out, int depth) {
     return expected(in, "a value");
 }
 
+/* json_to_value(text). After the value nothing but spaces may follow. If something's wrong, what was made so far is freed before the error. */
 int64_t rt_builtin_json_to_value(Runtime *rt, const char *text) {
     if (!rt_is_text((int64_t)(uintptr_t)text)) { rt_error(rt, CALLER, "json_to_value takes a text"); return 0; }
     Reader in = { .rt = rt, .start = text, .at = text };
@@ -201,6 +211,7 @@ typedef struct { FILE *out; char why[160]; int depth; bool map, first; } Writer;
 
 static void write_value(Writer *to, int64_t value);
 
+/* Writes a text with quotes, and with \n and so on for what can't be in one. Bytes that aren't UTF-8 are an error: JSON can't hold them. */
 static void write_text(Writer *to, const char *text, size_t length) {
     fputc('"', to->out);
     for (size_t i = 0; i < length; i++) {
@@ -223,6 +234,7 @@ static void write_text(Writer *to, const char *text, size_t length) {
     fputc('"', to->out);
 }
 
+/* Writes one item of a list, or one key and its value, with the comma in front. */
 static void write_part(void *context, int64_t key, int64_t value) {
     Writer *to = context;
     if (to->why[0]) return;
@@ -236,6 +248,7 @@ static void write_part(void *context, int64_t key, int64_t value) {
     to->first = false;
 }
 
+/* Writes any value, and calls itself for what's in a list or map. */
 static void write_value(Writer *to, int64_t value) {
     HandedKind kind = rt_kind_of(value);
     if (value == (int64_t)(uintptr_t)TRUE_WORD || value == (int64_t)(uintptr_t)FALSE_WORD || value == (int64_t)(uintptr_t)NULL_WORD) {
@@ -262,6 +275,7 @@ static void write_value(Writer *to, int64_t value) {
     } else fprintf(to->out, "%lld", (long long)value);
 }
 
+/* value_to_json(x). It prints into memory (open_memstream), so there's no limit on the length. */
 int64_t rt_builtin_value_to_json(Runtime *rt, int64_t value) {
     char *text = NULL;
     size_t length = 0;

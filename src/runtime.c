@@ -1,4 +1,24 @@
+/* The engine: what's there while a program runs. It's the biggest file. Its parts, from top to bottom:
+ *
+ *   Errors and crashes       a crash in the program becomes a message with a line number, and Ctrl+C stops it
+ *   Memory for the program   edit remembers every address it gives out, so it knows a text from a number, and free is safe
+ *   Memory for machine code  "arenas": pieces of memory that can run, and are written through a second address
+ *   Names                    functions ("cells"), top-level variables, @attributes, texts, and old versions
+ *   Running                  rt_define_and_compile, rt_eval_expr, rt_run_program, rt_run_file
+ *   Builtins                 rt_builtin_...: the functions of the language that need the engine. Others are in library.c,
+ *                            decimals.c, forensics.c and so on
+ *
+ * How a function can be changed while it runs: a call never goes to a function's code. It goes to its "trampoline", 16 bytes that
+ * only jump to the newest code. A new version is new code somewhere else, and one changed jump.
+ *
+ * Two rules for C code that a program calls:
+ *   - rt_error doesn't come back (it jumps out, with longjmp). Free memory and close files first.
+ *   - Memory that the program gets goes through rt_hand_out, or edit doesn't know what it is.
+ *
+ * edit never frees anything behind the program's back. That's on purpose: a program decides about its own memory. */
 #include "own_code.h"
+#include "build.h"
+#include "packages.h"
 #include "edit.h"
 #include "web.h"
 #include "colors.h"
@@ -93,6 +113,7 @@ typedef struct TryFrame {
 static TryFrame *g_try = NULL;
 static char     *g_raised = NULL;   /* the text given to raise, while that error is on its way */
 
+/* Forgets every try that's still open, for when an error left all of them behind. */
 static void forget_tries(void) {
     while (g_try) {
         TryFrame *frame = g_try;
@@ -127,6 +148,7 @@ static volatile sig_atomic_t   g_at_prompt = 0;
 static volatile sig_atomic_t   g_prompt_interrupted = 0;
 static void                  (*g_prompt_dying)(int signal_number) = NULL;
 
+/* Is this address in the machine code that edit made? If the processor stopped there, the error is in the edit program and not in edit itself. */
 static bool in_code_memory(uintptr_t address) {
     for (int i = 0; i < g_code_range_count; i++) {
         if (address >= g_code_ranges[i].start && address - g_code_ranges[i].start < g_code_ranges[i].size) return true;
@@ -134,6 +156,8 @@ static bool in_code_memory(uintptr_t address) {
     return false;
 }
 
+/* Switches running on or off for all the machine code that edit made. Ctrl+C uses it: the next instruction of a program that's in a loop then
+ * fails, and that failure stops it wherever it is. */
 static void set_code_runs(bool runs) {
     for (int i = 0; i < g_code_range_count; i++) {
         mprotect((void *)g_code_ranges[i].start, g_code_ranges[i].size, runs ? PROT_READ | PROT_EXEC : PROT_READ);
@@ -165,6 +189,7 @@ void rt_open_prompt(void (*dying)(int signal_number)) {
     signal(SIGABRT, dying);   /* the C library stops the program when its memory lists were overwritten */
 }
 
+/* Was Ctrl+C pressed while nothing ran? Asking forgets it. */
 bool rt_take_interrupt(void) {
     bool interrupted = g_prompt_interrupted != 0;
     g_prompt_interrupted = 0;
@@ -173,6 +198,7 @@ bool rt_take_interrupt(void) {
 
 /* "edit: ..." on stderr, for what goes wrong without stopping the program */
 __attribute__((format(printf, 1, 2)))
+/* Prints a problem that doesn't stop the program. */
 static void complain(const char *format, ...) {
     char message[2048];
     va_list values;
@@ -183,6 +209,7 @@ static void complain(const char *format, ...) {
     if (g_runtime && strncmp(message, "warning", 7) != 0) rt_set_debug(g_runtime, message);
 }
 
+/* What a signal means, in words. Linux sends one when the processor can't go on, for example SIGSEGV for an address that isn't there. */
 static const char *signal_reason(int signal_number) {
     switch (signal_number) {
         case SIGINT:  return "interrupted (Ctrl+C)";
@@ -199,6 +226,9 @@ static const char *signal_reason(int signal_number) {
     }
 }
 
+/* Linux calls this in the middle of whatever was running. If edit code was, the crash becomes an ordinary error with a line number: it finds out
+ * where it was, then jumps back to call_native_guarded or to a try. If it wasn't, the crash is one in edit itself, and the program ends as
+ * usual. Little is allowed in here, because anything could have been going on (see man 7 signal-safety). */
 static void edit_signal_handler(int signal_number, siginfo_t *info, void *context) {
     if (!g_in_native) {
         if (g_at_prompt && signal_number == SIGINT) { g_prompt_interrupted = 1; return; }
@@ -258,6 +288,7 @@ static void edit_signal_handler(int signal_number, siginfo_t *info, void *contex
     siglongjmp(g_edit_jump, 1);
 }
 
+/* Asks Linux to call edit_signal_handler. It gets a stack of its own, because one reason for a crash is that the usual stack is full. */
 static void install_signal_handlers(void) {
     if (g_signals_installed) return;
     stack_t alternate;
@@ -289,6 +320,7 @@ static void raise_runtime_error(void) {
 
 static const InsnInfo *g_last_place = NULL;   /* the instruction line_in_insns found last */
 
+/* Which line of the program made the instruction at this offset? */
 static bool line_in_insns(const InsnInfo *insns, size_t count, size_t offset, int *line_out) {
     for (size_t i = 0; i < count; i++) {
         if (offset >= insns[i].offset && offset < insns[i].offset + insns[i].length) {
@@ -300,6 +332,7 @@ static bool line_in_insns(const InsnInfo *insns, size_t count, size_t offset, in
     return false;
 }
 
+/* "who, line 5", or only "who" if the line isn't known. */
 static void format_place(char *buffer, size_t size, const char *who, bool has_line, int line, const char *extra) {
     if (has_line && line > 0) snprintf(buffer, size, "%s, line %d%s", who, line, extra);
     else                      snprintf(buffer, size, "%s%s", who, extra);
@@ -312,6 +345,7 @@ static CodeCell *any_cell(Runtime *rt, size_t i) {   /* the named ones, then the
     return i < rt->func_count ? rt->funcs[i] : NULL;
 }
 
+/* Turns an address in machine code into words for an error message: which function, which line, which file. false if no function is there. */
 static bool describe_code_address(Runtime *rt, uintptr_t address, char *buffer, size_t size) {
     char who[EDIT_MAX_NAME + 80];
     int line = 0;
@@ -355,6 +389,7 @@ static bool describe_code_address(Runtime *rt, uintptr_t address, char *buffer, 
     return false;
 }
 
+/* The same, but it always gives something: the address itself if nothing is known about it. */
 void rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size_t size) {
     if (!describe_code_address(rt, address, buffer, size)) {
         snprintf(buffer, size, "0x%llx", (unsigned long long)address);
@@ -429,6 +464,7 @@ static int count_defined(Runtime *rt, const char *name);
 
 static void builtin_error(Runtime *rt, void *return_address, const char *format, ...) __attribute__((format(printf, 3, 4)));
 
+/* Which function does this address belong to? Either its trampoline (what &f gives) or its code. */
 CodeCell *rt_cell_at(Runtime *rt, uintptr_t address) {
     CodeCell *cell;
     for (size_t i = 0; (cell = any_cell(rt, i)); i++) {
@@ -443,6 +479,7 @@ CodeCell *rt_cell_at(Runtime *rt, uintptr_t address) {
     return NULL;
 }
 
+/* Notes which top-level code (outside any def) runs now, so errors in it get a line. pop_top_code goes back. */
 static void push_top_code(Runtime *rt, TopCode code) {
     TopCode *top = malloc(sizeof(TopCode));
     if (!top) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -528,6 +565,9 @@ static void describe_error(Runtime *rt, int jumped, char *error, size_t error_si
 
 #define JUMPED_EXIT 3   /* 1 is a signal, 2 an error of a builtin */
 
+/* The one door from C into edit code: everything a program runs is called from here. setjmp remembers this place; an error, a crash or exit()
+ * jumps back to it with longjmp, across all calls in between. That's why C code must free what it holds before rt_error: nothing after that call
+ * runs. */
 static bool call_native_guarded(Runtime *rt, int64_t (*function)(void), int64_t *result_out, char *error, size_t error_size) {
     g_runtime_error[0] = '\0';
     g_crash_signal = 0;
@@ -580,12 +620,15 @@ static size_t     g_handed_out_count = 0;
 static size_t     g_collection_count = 0;      /* and how many a list, a map or a function */
 static size_t     g_bytes_count = 0;           /* how many of them are a <<...>>: with none, texts need no look-up */
 
+/* Finds the entry of an address in the table of what the program was given, or the empty place where it would go. It's a hash table: the address
+ * decides where to look, and if that's taken, the next one. */
 static size_t handed_out_place(uintptr_t address) {
     size_t place = (size_t)(((uint64_t)address * 0x9e3779b97f4a7c15u) >> 20) & (g_handed_out_capacity - 1);
     while (g_handed_out[place].address != 0 && g_handed_out[place].address != address) place = (place + 1) & (g_handed_out_capacity - 1);
     return place;
 }
 
+/* What edit knows about this word, or NULL. A plain number isn't in the table. */
 static const HandedOut *find_handed_out(int64_t word) {
     if (word == 0 || g_handed_out_count == 0) return NULL;
     const HandedOut *entry = &g_handed_out[handed_out_place((uintptr_t)word)];
@@ -615,12 +658,14 @@ int64_t rt_hand_out(void *memory, HandedKind kind, size_t length) {
     return (int64_t)(uintptr_t)memory;
 }
 
+/* For the key of a map: "owned" makes free(x) refuse it, because the map still needs it. */
 int64_t rt_hand_out_key(char *text, HandedKind kind, size_t length) {
     int64_t address = rt_hand_out(text, kind, length);
     g_handed_out[handed_out_place((uintptr_t)text)].owned = true;
     return address;
 }
 
+/* Shorter names for the most common kinds. */
 static int64_t hand_out(void *memory) { return rt_hand_out(memory, HANDED_MEMORY, 0); }
 static int64_t hand_out_text(char *text) { return rt_hand_out(text, HANDED_TEXT, 0); }
 static int64_t hand_out_bytes(char *bytes, size_t length) { return rt_hand_out(bytes, HANDED_BYTES, length); }   /* may have a 0 inside */
@@ -631,21 +676,26 @@ static int64_t hand_out_read(char *bytes, size_t length) {
 }
 int64_t rt_hand_out_read(char *bytes, size_t length) { return hand_out_read(bytes, length); }
 
+/* What is this word? edit's values have no types: 5, a decimal and an address are all 64 bits. But edit remembers every address it gave the
+ * program, and what it put there. Anything else is HANDED_NONE. */
 HandedKind rt_kind_of(int64_t word) {
     const HandedOut *entry = find_handed_out(word);
     return entry ? (HandedKind)entry->kind : HANDED_NONE;
 }
 
+/* The function behind a word, or NULL if it isn't a func. */
 FuncValue *rt_func_value(int64_t word) {
     const HandedOut *entry = find_handed_out(word);
     return entry && entry->kind == HANDED_FUNCTION ? (FuncValue *)(uintptr_t)entry->length : NULL;
 }
 
+/* A text that a program made, one that's written in it, or a binary? */
 bool rt_is_text(int64_t word) {
     HandedKind kind = rt_kind_of(word);
     return kind == HANDED_TEXT || kind == HANDED_LITERAL || kind == HANDED_BYTES;
 }
 
+/* Is it a binary, and how long? Without any binaries in the program (the count is 0) the answer costs nothing. */
 bool rt_known_bytes(int64_t word, size_t *length) {
     if (g_bytes_count == 0) return false;
     const HandedOut *entry = find_handed_out(word);
@@ -662,6 +712,7 @@ static size_t text_or_bytes_length(const char *text) {
 
 /* Most programs have no <<...>>, and then a text costs no more than strlen. */
 __attribute__((always_inline))
+/* A text ends at its first 0 byte, so its length has to be counted. A binary can have zeros inside, so its length is in the table. */
 static inline size_t text_length(const char *text) { return g_bytes_count == 0 ? strlen(text) : text_or_bytes_length(text); }
 size_t rt_text_length(const char *text) { return text_length(text); }
 
@@ -696,6 +747,7 @@ bool rt_take_back(int64_t address) {
     return true;
 }
 
+/* An error that a try can catch, if edit code runs. Else the end. */
 static void out_of_memory(size_t size) {
     snprintf(g_runtime_error, sizeof(g_runtime_error), "out of memory (asked for %zu bytes)", size);
     raise_runtime_error();
@@ -703,6 +755,7 @@ static void out_of_memory(size_t size) {
     exit(1);
 }
 
+/* malloc that never gives NULL. */
 static char *take_memory(size_t size) {
     char *memory = malloc(size);
     if (!memory) out_of_memory(size);
@@ -711,11 +764,15 @@ static char *take_memory(size_t size) {
 
 /* ---------- Executable memory: growable, dual-mapped chunks ---------- */
 
+/* Memory comes in pages (4096 bytes, on some ARM computers more). This rounds a size up to whole ones. */
 static size_t page_round(size_t size) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     return (size + page - 1) & ~(page - 1);
 }
 
+/* Gets a piece of memory for machine code. For safety, memory shouldn't be writable and runnable at the same time. So the same memory appears at
+ * two addresses: one to write to, one to run from. Where the system doesn't allow that, there's one address, and mprotect switches it back and
+ * forth. */
 static bool map_chunk(Runtime *rt, const char *name, size_t size, ArenaChunk *out) {
     memset(out, 0, sizeof(*out));
     out->fd = -1;
@@ -741,12 +798,15 @@ static bool map_chunk(Runtime *rt, const char *name, size_t size, ArenaChunk *ou
     return true;
 }
 
+/* Gives a piece back to Linux. */
 static void unmap_chunk(Runtime *rt, ArenaChunk *chunk) {
     if (chunk->executable) munmap(chunk->executable, chunk->capacity);
     if (rt->dual_mapped && chunk->writable) munmap(chunk->writable, chunk->capacity);
     if (chunk->fd >= 0) close(chunk->fd);
 }
 
+/* Room for a new piece of machine code. An arena only grows: old code stays where it is, because a call may still be running in it, or the
+ * program may have its address. Starting at a multiple of 16 is faster for the processor. */
 bool arena_take(Runtime *rt, Arena *arena, size_t size, uint8_t **executable_out, uint8_t **writable_out) {
     ArenaChunk *chunk = arena->chunk_count ? &arena->chunks[arena->chunk_count - 1] : NULL;
     size_t start = chunk ? ((chunk->used + 15u) & ~(size_t)15u) : 0;
@@ -768,6 +828,7 @@ bool arena_take(Runtime *rt, Arena *arena, size_t size, uint8_t **executable_out
     return true;
 }
 
+/* The address for writing to the machine code that runs at "executable". */
 uint8_t *arena_writable(Arena *arena, const uint8_t *executable) {
     for (size_t i = 0; i < arena->chunk_count; i++) {
         ArenaChunk *chunk = &arena->chunks[i];
@@ -778,6 +839,7 @@ uint8_t *arena_writable(Arena *arena, const uint8_t *executable) {
     return NULL;
 }
 
+/* Changes what's allowed with some memory. That only works for whole pages, so it takes the pages around it. */
 static void protect_range(const uint8_t *executable, size_t size, int protection) {
     size_t page = (size_t)sysconf(_SC_PAGESIZE);
     uintptr_t start = (uintptr_t)executable & ~(uintptr_t)(page - 1);
@@ -788,21 +850,25 @@ static void protect_range(const uint8_t *executable, size_t size, int protection
     }
 }
 
+/* Call this before writing to machine code, and arena_write_end after it. With two addresses there's nothing to do. */
 void arena_write_begin(Runtime *rt, Arena *arena, const uint8_t *executable, size_t size) {
     (void)arena;
     if (!rt->dual_mapped) protect_range(executable, size, PROT_READ | PROT_WRITE);
 }
 
+/* Clearing the cache matters on ARM: there the processor may still have the old instructions in it. On x86-64 it costs nothing. */
 void arena_write_end(Runtime *rt, Arena *arena, const uint8_t *executable, size_t size) {
     (void)arena;
     __builtin___clear_cache((char *)executable, (char *)executable + size);
     if (!rt->dual_mapped) protect_range(executable, size, g_stop_wanted ? PROT_READ : PROT_READ | PROT_EXEC);
 }
 
+/* One byte as eight zeros and ones, the highest first. */
 static void print_byte_bits(FILE *out, uint8_t byte) {
     for (int bit = 7; bit >= 0; bit--) fputc(((byte >> bit) & 1) ? '1' : '0', out);
 }
 
+/* Gets everything ready before the first line runs. false, with a reason, if the system doesn't allow machine code that's made while running. */
 bool rt_init(Runtime *rt, char *error, size_t error_size) {
     memset(rt, 0, sizeof(*rt));
     rt->syntax = &SYNTAX_ELIXIR;
@@ -835,6 +901,7 @@ bool rt_init(Runtime *rt, char *error, size_t error_size) {
 
 /* ---------- Top-level variables ---------- */
 
+/* The top-level variable with this name, or NULL. */
 TopVariable *rt_find_variable(Runtime *rt, const char *name) {
     for (size_t i = 0; i < rt->variable_count; i++) {
         if (strcmp(rt->variables[i]->name, name) == 0) return rt->variables[i];
@@ -842,6 +909,8 @@ TopVariable *rt_find_variable(Runtime *rt, const char *name) {
     return NULL;
 }
 
+/* The same, but makes it if it isn't there. Machine code has the address of its value in it, so each one has memory of its own that never moves;
+ * only the list of pointers grows. */
 TopVariable *rt_get_or_create_variable(Runtime *rt, const char *name) {
     TopVariable *variable = rt_find_variable(rt, name);
     if (variable) return variable;
@@ -859,11 +928,14 @@ TopVariable *rt_get_or_create_variable(Runtime *rt, const char *name) {
     return variable;
 }
 
+/* Takes away the variables that code made that then failed to compile. */
 void rt_drop_variables_after(Runtime *rt, size_t count) {
     while (rt->variable_count > count) free(rt->variables[--rt->variable_count]);
 }
 
+/* Frees everything at the end. This isn't automatic cleaning while a program runs: edit never does that, a program decides itself what it frees. */
 void rt_destroy(Runtime *rt) {
+    free(rt->loaded_files);
     for (size_t i = 0; i < g_handed_out_capacity; i++) {
         if (g_handed_out[i].address && g_handed_out[i].kind == HANDED_FUNCTION) rt_func_forget((FuncValue *)(uintptr_t)g_handed_out[i].length);
     }
@@ -911,6 +983,7 @@ void rt_destroy(Runtime *rt) {
 
 /* ---------- Functions: keyed by name and arity ---------- */
 
+/* The function with this name and this number of parameters, or NULL. f/1 and f/2 are two different functions. */
 CodeCell *rt_find_cell(Runtime *rt, const char *name, int arity) {
     for (int i = 0; i < rt->cell_count; i++) {
         if (rt->cells[i]->arity == arity && strcmp(rt->cells[i]->name, name) == 0) return rt->cells[i];
@@ -929,6 +1002,7 @@ CodeCell *rt_find_cell_by_name(Runtime *rt, const char *name) {
     return fallback;
 }
 
+/* How many functions have this name, with any number of parameters? */
 static int count_defined(Runtime *rt, const char *name) {
     int count = 0;
     for (int i = 0; i < rt->cell_count; i++) {
@@ -985,6 +1059,8 @@ CodeCell *rt_resolve_cell(Runtime *rt, const char *name, bool *ambiguous_out, ch
     return NULL;
 }
 
+/* Finds a function, or makes a cell for one that doesn't exist yet. So f can call g before g is written: the call goes to g's trampoline, which
+ * leads to an error message until g is there. */
 CodeCell *rt_get_or_create_cell(Runtime *rt, const char *name, int arity) {
     CodeCell *existing = rt_find_cell(rt, name, arity);
     if (existing) return existing;
@@ -1012,6 +1088,7 @@ CodeCell *rt_get_or_create_cell(Runtime *rt, const char *name, int arity) {
 
 /* ---------- @attributes ---------- */
 
+/* An @name. Its value isn't kept in a variable but inside the machine code, at every place that uses it; "table" lists those places. */
 AttrEntry *rt_get_or_create_attr(Runtime *rt, const char *name) {
     for (int i = 0; i < rt->attr_count; i++) {
         if (strcmp(rt->attrs[i]->name, name) == 0) return rt->attrs[i];
@@ -1035,6 +1112,7 @@ AttrEntry *rt_get_or_create_attr(Runtime *rt, const char *name) {
     return entry;
 }
 
+/* Adds one such place to the table. */
 void rt_register_attr_site(Runtime *rt, AttrEntry *entry, uint8_t *writable_imm64) {
     (void)rt;
     size_t count = (size_t)entry->table[0];
@@ -1067,6 +1145,8 @@ void rt_forget_attr_sites(Runtime *rt, const uint8_t *writable_start, size_t len
 
 /* ---------- Literals, templates, history ---------- */
 
+/* One copy of each text that's in a program, for as long as edit runs. The same text always has the same address, so comparing two addresses is
+ * enough, and :name is a text like any other. */
 int64_t rt_intern_string(Runtime *rt, const char *source) {
     for (size_t i = 0; i < rt->literal_count; i++) {
         if (strcmp(rt->literals[i], source) == 0) return (int64_t)(uintptr_t)rt->literals[i];
@@ -1082,6 +1162,7 @@ int64_t rt_intern_string(Runtime *rt, const char *source) {
     return rt_hand_out(copy, HANDED_LITERAL, 0);
 }
 
+/* Keeps the new body of an "alter" for when it runs. The machine code only knows its number. */
 int64_t rt_register_template(Runtime *rt, FnDef *tmpl) {
     if (rt->template_count == rt->template_capacity) {
         size_t next = rt->template_capacity ? rt->template_capacity * 2 : 16;
@@ -1094,6 +1175,7 @@ int64_t rt_register_template(Runtime *rt, FnDef *tmpl) {
     return id;
 }
 
+/* Keeps an old version of a function, for revert. After 256 of them the oldest one's source goes; its machine code stays. */
 void rt_push_history(CodeCell *cell, CodeVersion version) {
     if (cell->history_count == EDIT_MAX_HISTORY) {
         fndef_free(cell->history[0].ast);
@@ -1122,6 +1204,8 @@ static bool live_name_exists(void *context, const char *full_name, const char *n
     return false;
 }
 
+/* Makes "fn" the newest version of a function: compiles it, keeps the old version, and points the trampoline at the new code. From that moment
+ * every call goes there. A call that's already running finishes in the old code. */
 bool rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t error_size) {
     fndef_resolve_names(fn, live_name_exists, rt);
     if (is_builtin_name(fn->name)) {   /* calls would go to the builtin, never here */
@@ -1174,12 +1258,14 @@ bool rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_siz
     return true;
 }
 
+/* Prints a function as edit code, in color. */
 static void show_source(Runtime *rt, const FnDef *fn) {
     char *source = syntax_fndef_to_string(rt->syntax, fn);
     show_code(stdout, source);
     free(source);
 }
 
+/* For :history NAME at the prompt: every version, with its source. */
 void rt_print_history(Runtime *rt, const char *name) {
     char why[320];
     CodeCell *cell = rt_resolve_cell(rt, name, NULL, why, sizeof(why));
@@ -1198,6 +1284,7 @@ void rt_print_history(Runtime *rt, const char *name) {
     fflush(stdout);
 }
 
+/* Compiles one piece of code outside any function (a "thunk"), runs it once, and gives its value. */
 bool rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, size_t error_size) {
     uint8_t *code = NULL;
     size_t length = 0;
@@ -1230,22 +1317,54 @@ bool rt_define_functions(Runtime *rt, Program *program, char *error, size_t erro
     return true;
 }
 
-bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size) {
-    /* main() can be in a module too */
-    char module_main[EDIT_MAX_NAME] = "";
+/* main() can be in a module too. module_main (EDIT_MAX_NAME long) gets it, or stays empty. */
+static bool find_module_main(const Program *program, char *module_main, char *error, size_t error_size) {
+    module_main[0] = '\0';
     for (size_t i = 0; i < program->def_count && program->top_stmts.count == 0; i++) {
         const char *name = program->defs[i]->name, *point = strrchr(name, '.');
         if (program->defs[i]->param_count != 0 || !point || strcmp(point, ".main") != 0) continue;
         if (*module_main) { snprintf(error, error_size, "%s and %s are both a main(): add a line that calls the one to start with", module_main, name); return false; }
-        snprintf(module_main, sizeof(module_main), "%s", name);
+        snprintf(module_main, EDIT_MAX_NAME, "%s", name);
     }
+    return true;
+}
+
+/* Makes one block of a program's top-level lines. It borrows them, so the program still has to free them. */
+static void as_block(Expr *block, const Program *program) {
+    memset(block, 0, sizeof(*block));
+    block->kind = EXPR_BLOCK;
+    block->as.block.stmts = program->top_stmts;
+}
+
+/* Compiles a program and doesn't run it, for --build. is_program: the one that starts, not one it loads. */
+bool rt_check_program(Runtime *rt, Program *program, bool is_program, const char *path, char *error, size_t error_size) {
+    char module_main[EDIT_MAX_NAME];
+    if (is_program && !find_module_main(program, module_main, error, error_size)) return false;
+    SourceFile source = { .path = path, .full = rt_full_path(rt, path), .outer = rt->source };
+    rt->source = &source;
+    bool ok = rt_define_functions(rt, program, error, error_size);
+    if (ok && program->top_stmts.count > 0) {
+        Expr block;
+        as_block(&block, program);
+        uint8_t *code = NULL;
+        size_t length = 0, insn_count = 0;
+        InsnInfo *insns = NULL;
+        ok = codegen_compile_thunk(rt, &block, &code, &length, &insns, &insn_count, error, error_size);
+        free(insns);
+    }
+    rt->source = source.outer;
+    return ok;
+}
+
+/* Runs a parsed program: first all its functions are compiled, so their order doesn't matter, then its top-level lines run. */
+bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size) {
+    char module_main[EDIT_MAX_NAME];
+    if (!find_module_main(program, module_main, error, error_size)) return false;
     if (!rt_define_functions(rt, program, error, error_size)) return false;
     int64_t result = 0;
     if (program->top_stmts.count > 0) {
         Expr block;
-        memset(&block, 0, sizeof(block));
-        block.kind = EXPR_BLOCK;
-        block.as.block.stmts = program->top_stmts;
+        as_block(&block, program);
         if (!rt_eval_expr(rt, &block, &result, error, error_size)) return false;
     } else {
         CodeCell *main_cell = rt_find_cell(rt, "main", 0);
@@ -1262,6 +1381,7 @@ bool rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *er
 
 /* ---------- Source files ---------- */
 
+/* How many lines a text has. */
 static size_t count_lines(const char *text) {
     size_t lines = 0;
     for (; *text; text++) if (*text == '\n') lines++;
@@ -1269,7 +1389,7 @@ static size_t count_lines(const char *text) {
 }
 
 /* The path from the root folder, without "." and ".." parts. Links stay as they are. */
-static const char *full_path(Runtime *rt, const char *path) {
+const char *rt_full_path(Runtime *rt, const char *path) {
     char folder[4096] = "";
     if (path[0] != '/' && !getcwd(folder, sizeof(folder))) return (const char *)(uintptr_t)rt_intern_string(rt, path);
     char *full = malloc(strlen(folder) + strlen(path) + 3);
@@ -1293,6 +1413,7 @@ static const char *full_path(Runtime *rt, const char *path) {
     return kept;
 }
 
+/* The value of __line__, __file__ and the like. Most are known when the code is compiled, and become plain numbers or texts in it. */
 int64_t rt_special_value(Runtime *rt, const char *name, const char *path, const char *function, int line) {
     if (strcmp(name, "__line__") == 0) return line;
     if (strcmp(name, "__function__") == 0) return function ? rt_intern_string(rt, function) : 0;
@@ -1310,12 +1431,14 @@ int64_t rt_current_folder(Runtime *rt) {
     return getcwd(folder, sizeof(folder)) ? rt_intern_string(rt, folder) : 0;
 }
 
+/* __debug__: the last error, or 0. */
 int64_t rt_debug_text(Runtime *rt) {
     return rt->debug_text ? (int64_t)(uintptr_t)rt->debug_text : 0;
 }
 
 #define MOST_DEBUG_LINES 1000
 
+/* __debug__length__ = n */
 int64_t rt_set_debug_length(Runtime *rt, int64_t lines) {
     char what[100] = "";
     if (rt_is_text(lines)) snprintf(what, sizeof(what), "a text");
@@ -1358,21 +1481,14 @@ void rt_set_debug(Runtime *rt, const char *text) {
     free(all);
 }
 
-/* Reads and parses a file, and fills in "source" (which file it is). The caller puts it on rt->source. */
-static bool read_source_file(Runtime *rt, const char *path, SourceFile *source, Program *program, char *error, size_t error_size) {
+/* The text of a file, as new memory */
+bool rt_read_text(const char *path, char **text_out, size_t *length_out, char *error, size_t error_size) {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     struct stat information;
     if (fd < 0 || fstat(fd, &information) < 0) {
         snprintf(error, error_size, "%s", strerror(errno));
         if (fd >= 0) close(fd);
         return false;
-    }
-    for (const SourceFile *running = rt->source; running; running = running->outer) {
-        if (running->device == (uint64_t)information.st_dev && running->inode == (uint64_t)information.st_ino) {
-            close(fd);
-            snprintf(error, error_size, "it's already running (it would load itself without end)");
-            return false;
-        }
     }
 
     size_t capacity = information.st_size > 0 ? (size_t)information.st_size + 1 : 4096;
@@ -1395,14 +1511,49 @@ static bool read_source_file(Runtime *rt, const char *path, SourceFile *source, 
         free(text);
         return false;
     }
+    *text_out = text;
+    *length_out = length;
+    return true;
+}
+
+#define IN_THIS_PROGRAM UINT64_MAX   /* the "device" of a file that --build put in the program */
+
+/* Which file is at this path? Its two numbers, the way Linux tells files apart. For one that --build put in this program there are
+ * no such numbers: it gets IN_THIS_PROGRAM and its place in the list, and "inside" gets its text. False: there's no file. */
+static bool which_file(Runtime *rt, const char *path, uint64_t *device, uint64_t *inode, const char **inside, const char **shown) {
+    const char *name;
+    size_t number = 0;
+    struct stat information;
+    const char *text = built_file(rt_full_path(rt, path), &name, &number);
+    if (inside) *inside = text;
+    if (text && shown) *shown = name;
+    if (!text && stat(path, &information) != 0) return false;
+    *device = text ? IN_THIS_PROGRAM : (uint64_t)information.st_dev;
+    *inode = text ? number : (uint64_t)information.st_ino;
+    return true;
+}
+
+/* Reads and parses a file, and fills in "source" (which file it is). The caller puts it on rt->source. */
+static bool read_source_file(Runtime *rt, const char *path, SourceFile *source, Program *program, char *error, size_t error_size) {
+    const char *full = rt_full_path(rt, path), *shown = path, *inside = NULL;
+    uint64_t device = 0, inode = 0;
+    size_t length = 0;
+    bool there = which_file(rt, path, &device, &inode, &inside, &shown);
+    for (const SourceFile *running = rt->source; there && running; running = running->outer) {
+        if (running->device != device || running->inode != inode) continue;
+        snprintf(error, error_size, "it's already running (it would load itself without end)");
+        return false;
+    }
+    char *text = NULL;
+    if (!inside && !rt_read_text(path, &text, &length, error, error_size)) return false;
 
     source->path = (const char *)(uintptr_t)rt_intern_string(rt, path);
-    source->shown = source->path;
-    source->full = full_path(rt, path);
-    source->device = (uint64_t)information.st_dev;
-    source->inode = (uint64_t)information.st_ino;
+    source->shown = (const char *)(uintptr_t)rt_intern_string(rt, shown);
+    source->full = full;
+    source->device = device;
+    source->inode = inode;
     source->outer = rt->source;
-    bool ok = rt->syntax->parse(text, program, error, error_size);
+    bool ok = rt->syntax->parse(inside ? inside : text, program, error, error_size);
     free(text);
     return ok;
 }
@@ -1430,8 +1581,10 @@ bool rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_v
 /* Whether what was shown last ended in the middle of a line, so the prompt has to start a new one. */
 static bool g_line_open = false;
 
+/* Did the last thing printed end in the middle of a line? The prompt then starts a new one. */
 bool rt_line_open(void) { return g_line_open; }
 
+/* print(x). As with every rt_builtin_ function here: machine code calls it directly, each argument is one 64-bit word, and so is the result. */
 int64_t rt_builtin_print(int64_t value) {
     g_line_open = false;
     printf("%lld\n", (long long)value);
@@ -1439,6 +1592,7 @@ int64_t rt_builtin_print(int64_t value) {
     return value;
 }
 
+/* print_hex(x): the same word, written as hex digits. */
 int64_t rt_builtin_print_hex(int64_t value) {
     g_line_open = false;
     printf("0x%llx\n", (unsigned long long)value);
@@ -1451,6 +1605,8 @@ static bool is_collection(const char *text) {
     HandedKind kind = rt_kind_of((int64_t)(uintptr_t)text);
     return kind == HANDED_LIST || kind == HANDED_MAP || kind == HANDED_FUNCTION;
 }
+
+/* A list or func where a text should be. Without this check its inside would be printed as if it were letters. */
 static int64_t not_a_text(Runtime *rt, void *return_address, const char *who, const char *text) {
     if (rt_func_value((int64_t)(uintptr_t)text)) {
         builtin_error(rt, return_address, "%s: this is a function, not a text (f.(...) calls it, print_value shows it)", who);
@@ -1462,6 +1618,7 @@ static int64_t not_a_text(Runtime *rt, void *return_address, const char *who, co
     return 0;
 }
 
+/* print_string(text). fwrite and not printf("%s"), because a binary can have zeros in it. */
 int64_t rt_builtin_print_string(Runtime *rt, const char *text) {
     if (!text) text = "";
     if (g_collection_count > 0 && is_collection(text)) return not_a_text(rt, __builtin_return_address(0), "print_string", text);
@@ -1473,6 +1630,7 @@ int64_t rt_builtin_print_string(Runtime *rt, const char *text) {
     return (int64_t)length;
 }
 
+/* write_string(text): the same, without a new line after it. */
 int64_t rt_builtin_write_string(Runtime *rt, const char *text) {
     if (!text) text = "";
     if (g_collection_count > 0 && is_collection(text)) return not_a_text(rt, __builtin_return_address(0), "write_string", text);
@@ -1483,6 +1641,7 @@ int64_t rt_builtin_write_string(Runtime *rt, const char *text) {
     return (int64_t)length;
 }
 
+/* string_length(text), in bytes. */
 int64_t rt_builtin_string_length(Runtime *rt, const char *source) {
     if (g_collection_count > 0 && is_collection(source)) return not_a_text(rt, __builtin_return_address(0), "string_length", source);
     return source ? (int64_t)text_length(source) : 0;
@@ -1507,6 +1666,7 @@ int64_t rt_builtin_string_concat(const char *left, const char *right) {
     return hand_out_like(left, right, buffer, left_length + right_length);
 }
 
+/* string_equal(a, b): do they say the same? (== compares addresses.) */
 int64_t rt_builtin_string_equal(const char *left, const char *right) {
     if (!left) left = "";
     if (!right) right = "";
@@ -1515,6 +1675,7 @@ int64_t rt_builtin_string_equal(const char *left, const char *right) {
     return length == text_length(right) && memcmp(left, right, length) == 0;
 }
 
+/* string_byte(text, n): the byte at place n as a number, or -1 past the end. */
 int64_t rt_builtin_string_byte(const char *source, int64_t index) {
     if (!source || index < 0) return -1;
     size_t length = text_length(source);
@@ -1522,6 +1683,7 @@ int64_t rt_builtin_string_byte(const char *source, int64_t index) {
     return (int64_t)(unsigned char)source[index];
 }
 
+/* string_slice(text, start, length): a new text. What's past the end is left out, so it's never an error. */
 int64_t rt_builtin_string_slice(const char *source, int64_t start, int64_t length) {
     if (!source) source = "";
     size_t total = text_length(source);
@@ -1537,18 +1699,21 @@ int64_t rt_builtin_string_slice(const char *source, int64_t start, int64_t lengt
     return hand_out_like(source, source, buffer, take);
 }
 
+/* string_contains(text, part): 1 or 0. */
 int64_t rt_builtin_string_contains(const char *haystack, const char *needle) {
     if (!haystack || !needle) return 0;
     if (g_bytes_count == 0) return strstr(haystack, needle) != NULL;
     return memmem(haystack, text_length(haystack), needle, text_length(needle)) != NULL;
 }
 
+/* integer_to_string(n). */
 int64_t rt_builtin_integer_to_string(int64_t number) {
     char text[32];
     snprintf(text, sizeof(text), "%lld", (long long)number);
     return hand_out_text(copy_string(text));
 }
 
+/* hex_to_string(n): "0xff". */
 int64_t rt_builtin_hex_to_string(int64_t number) {
     char text[32];
     snprintf(text, sizeof(text), "0x%llx", (unsigned long long)number);
@@ -1559,6 +1724,7 @@ int64_t rt_builtin_hex_to_string(int64_t number) {
 
 typedef struct { char *bytes; size_t capacity; size_t bits; } BytesBuilder;
 
+/* <<a, b>> becomes: make a builder, add each part, finish it. This makes the builder. */
 int64_t rt_bytes_start(void) {
     BytesBuilder *builder = calloc(1, sizeof(BytesBuilder));
     if (!builder) out_of_memory(sizeof(BytesBuilder));
@@ -1578,6 +1744,8 @@ static void bytes_reserve(BytesBuilder *builder, size_t more) {
     builder->capacity = capacity;
 }
 
+/* Adds one part. "format" says how many bits, and in which order the bytes go (BYTES_ in edit.h). Parts don't have to be whole bytes: <<1::4,
+ * 2::4>> is one. */
 void rt_bytes_add(Runtime *rt, int64_t address, int64_t value, int64_t format) {
     BytesBuilder *builder = (BytesBuilder *)(uintptr_t)address;
     if (format & BYTES_BINARY) {
@@ -1610,6 +1778,7 @@ void rt_bytes_add(Runtime *rt, int64_t address, int64_t value, int64_t format) {
     }
 }
 
+/* Finishes it, and hands the binary to the program. */
 int64_t rt_bytes_end(int64_t address) {
     BytesBuilder *builder = (BytesBuilder *)(uintptr_t)address;
     bytes_reserve(builder, 0);
@@ -1619,6 +1788,7 @@ int64_t rt_bytes_end(int64_t address) {
     return hand_out_bytes(bytes, length);
 }
 
+/* string_to_integer(text). The 0 for strtoll means that "0x1f" is read too. */
 int64_t rt_builtin_string_to_integer(const char *source) {
     return source ? (int64_t)strtoll(source, NULL, 0) : 0;
 }
@@ -1633,7 +1803,7 @@ int64_t rt_builtin_allocate(int64_t bytes) {
 
 /* Stops edit code with "message, called from ..., line N". return_address: from inside the builtin. */
 static void builtin_error(Runtime *rt, void *return_address, const char *format, ...) {
-    char message[400];
+    char message[800];   /* with room for a place behind it, in g_runtime_error */
     va_list arguments;
     va_start(arguments, format);
     vsnprintf(message, sizeof(message), format, arguments);
@@ -1644,6 +1814,9 @@ static void builtin_error(Runtime *rt, void *return_address, const char *format,
     raise_runtime_error();
 }
 
+/* Stops the edit program with an error message, written like printf. While edit code runs this doesn't come back: it jumps to the nearest try,
+ * or to the end of the program. So free and close things first. "return_address" is a place in the program's machine code, from which the
+ * message gets its line. */
 void rt_error(Runtime *rt, void *return_address, const char *format, ...) {
     char message[400];
     va_list arguments;
@@ -1652,6 +1825,8 @@ void rt_error(Runtime *rt, void *return_address, const char *format, ...) {
     va_end(arguments);
     builtin_error(rt, return_address, "%s", message);
 }
+
+/* For the other files: the static functions above, under a name they can use. */
 void *rt_take_memory(size_t size) { return take_memory(size); }
 int64_t rt_hand_out_like(const char *like, char *text, size_t length) { return hand_out_like(like, like, text, length); }
 bool rt_stop_wanted(void) { return g_stop_wanted != 0; }
@@ -1671,6 +1846,7 @@ int64_t rt_builtin_raise(Runtime *rt, int64_t reason) {
 
 /* ---------- try do ... rescue ... end ---------- */
 
+/* A try starts: remembers what to go back to if there's an error. The machine code calls setjmp on what this gives. */
 void *rt_try_begin(Runtime *rt) {
     TryFrame *frame = malloc(sizeof(TryFrame));
     if (!frame) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -1682,6 +1858,7 @@ void *rt_try_begin(Runtime *rt) {
     return frame->jump;
 }
 
+/* A try ended without an error. Its value goes through. */
 int64_t rt_try_end(int64_t value) {
     TryFrame *frame = g_try;
     g_try = frame->outer;
@@ -1739,6 +1916,7 @@ int64_t rt_builtin_argument(Runtime *rt, int64_t index) {
     return rt_hand_out(rt->arguments[index], HANDED_LITERAL, 0);   /* a text of the program's own, that free refuses */
 }
 
+/* argument_count(): how many words were behind the file name. */
 int64_t rt_builtin_argument_count(Runtime *rt) { return rt->argument_count; }
 
 /* exit(code): ends the program. At the prompt, that's edit_lang itself only when exit was typed there: when a
@@ -1757,24 +1935,33 @@ int64_t rt_builtin_exit(Runtime *rt, int64_t code) {
     exit((int)code);
 }
 
-/* load_file(path): runs another file here and now: defines its functions (over any with the same name and
- * arity, as rewrite does), then runs its top-level code. Gives that code's last value (0 if there's none).
- * A relative path starts from the folder of the file that is running, or from the current one at the prompt. */
-int64_t rt_builtin_load_file(Runtime *rt, const char *path) {
-    void *return_address = __builtin_return_address(0);
-    char full[4096], error[256];
-    const char *folder_end = rt->source ? strrchr(rt->source->path, '/') : NULL;
-    int folder_length = path && path[0] != '/' && folder_end ? (int)(folder_end - rt->source->path) + 1 : 0;
-    int length = snprintf(full, sizeof(full), "%.*s%s", folder_length, folder_length ? rt->source->path : "", path ? path : "");
-    if (length < 0 || (size_t)length >= sizeof(full)) {
-        builtin_error(rt, return_address, "load_file: the path is too long (%d characters)", length);
-        return 0;
-    }
+/* Is this a file that load_file or import has run already, or one that is running now? (Two paths can lead to one file. Its
+ * device and inode numbers are what Linux itself knows it by.) */
+static bool file_was_loaded(Runtime *rt, uint64_t device, uint64_t inode) {
+    for (const SourceFile *running = rt->source; running; running = running->outer) if (running->device == device && running->inode == inode) return true;
+    for (size_t i = 0; i < rt->loaded_file_count; i++) if (rt->loaded_files[i].device == device && rt->loaded_files[i].inode == inode) return true;
+    return false;
+}
 
+/* Notes that a file was run. Files are told apart by their number on the disk (device and inode), not by their path: one file can have many
+ * paths. */
+static void remember_loaded_file(Runtime *rt, uint64_t device, uint64_t inode) {
+    if (file_was_loaded(rt, device, inode)) return;
+    rt->loaded_files = realloc(rt->loaded_files, (rt->loaded_file_count + 1) * sizeof(*rt->loaded_files));
+    if (!rt->loaded_files) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    rt->loaded_files[rt->loaded_file_count].device = device;
+    rt->loaded_files[rt->loaded_file_count++].inode = inode;
+}
+
+/* Runs another file here and now: defines its functions (over any with the same name and arity, as rewrite does), then runs its
+ * top-level code. Gives that code's last value (0 if there's none). load_file and import both come here; "what" is how the program
+ * wrote it, for errors: load_file("lists.edit"). */
+static int64_t run_other_file(Runtime *rt, void *return_address, const char *what, const char *path) {
+    char error[256];
     SourceFile source;
     Program program;
-    if (!read_source_file(rt, full, &source, &program, error, sizeof(error))) {
-        builtin_error(rt, return_address, "load_file(\"%.120s\"): %s", full, error);
+    if (!read_source_file(rt, path, &source, &program, error, sizeof(error))) {
+        builtin_error(rt, return_address, "%s: %s", what, error);
         return 0;
     }
     rt->source = &source;   /* if an error jumps out of here, call_native_guarded puts the old one back */
@@ -1796,7 +1983,7 @@ int64_t rt_builtin_load_file(Runtime *rt, const char *path) {
     }
     program_free(&program);
     if (!ok) {
-        builtin_error(rt, return_address, "load_file(\"%.120s\"): %s", full, error);
+        builtin_error(rt, return_address, "%s: %s", what, error);
         return 0;
     }
 
@@ -1809,7 +1996,43 @@ int64_t rt_builtin_load_file(Runtime *rt, const char *path) {
         pop_top_code(rt, outer);
     }
     rt->source = source.outer;
+    remember_loaded_file(rt, source.device, source.inode);   /* only now: a file that stopped with an error can be imported again */
     return value;
+}
+
+/* load_file(path): runs it every time. A relative path starts from the folder of the file that is running, or from the current one
+ * at the prompt. */
+int64_t rt_builtin_load_file(Runtime *rt, const char *path) {
+    void *return_address = __builtin_return_address(0);
+    char full[4096], what[160];
+    const char *folder_end = rt->source ? strrchr(rt->source->path, '/') : NULL;
+    int folder_length = path && path[0] != '/' && folder_end ? (int)(folder_end - rt->source->path) + 1 : 0;
+    int length = snprintf(full, sizeof(full), "%.*s%s", folder_length, folder_length ? rt->source->path : "", path ? path : "");
+    if (length < 0 || (size_t)length >= sizeof(full)) {
+        builtin_error(rt, return_address, "load_file: the path is too long (%d characters)", length);
+        return 0;
+    }
+    snprintf(what, sizeof(what), "load_file(\"%.120s\")", full);
+    return run_other_file(rt, return_address, what, full);
+}
+
+/* import money: finds the package (packages.c), and runs its file, but only the first time. So ten files can all import the same
+ * package, and two packages can import each other. Gives nil: a package is there for its functions, not for a value. */
+int64_t rt_builtin_import(Runtime *rt, const char *name) {
+    void *return_address = __builtin_return_address(0);
+    char error[1000], what[160];
+    PackageFile found;
+    const SourceFile *program = rt->source;   /* the outermost file: the program that was started */
+    while (program && program->outer) program = program->outer;
+    snprintf(what, sizeof(what), "import %.120s", name);
+    if (!find_package(rt, name, rt->source ? rt->source->full : NULL, program ? program->full : NULL, &found, error, sizeof(error))) {
+        builtin_error(rt, return_address, "%s: %s", what, error);
+        return 0;
+    }
+    uint64_t device, inode;
+    if (which_file(rt, found.path, &device, &inode, NULL, NULL) && file_was_loaded(rt, device, inode)) return 0;
+    run_other_file(rt, return_address, what, found.path);
+    return 0;
 }
 
 /* ---------- Files, devices and system calls ----------
@@ -1846,10 +2069,12 @@ int64_t rt_builtin_system_call(int64_t number, int64_t a, int64_t b, int64_t c, 
 #endif
 }
 
+/* Is this the word :read, for example? Equal texts have one address (rt_intern_string), so comparing two numbers does it. */
 static bool word_is_atom(Runtime *rt, int64_t word, const char *name) {
     return word == rt_intern_string(rt, name);
 }
 
+/* What went wrong, as a negative number: -2 for ENOENT ("no such file"). Linux does it this way itself; error_text(n) turns it into words. */
 static int64_t failure(void) { return -(int64_t)errno; }
 
 /* open(path, mode): mode is :read, :write (create or empty it), :append, :read_write,
@@ -1866,12 +2091,14 @@ int64_t rt_builtin_open(Runtime *rt, const char *path, int64_t mode) {
     return fd < 0 ? failure() : fd;
 }
 
+/* read(fd, address, length): straight to Linux. It may give fewer bytes than wanted, and 0 at the end. */
 int64_t rt_builtin_read(int64_t fd, int64_t buffer, int64_t length) {
     if (length < 0) return -EINVAL;
     ssize_t count = read((int)fd, (void *)(uintptr_t)buffer, (size_t)length);
     return count < 0 ? failure() : count;
 }
 
+/* write(fd, address, length). */
 int64_t rt_builtin_write(int64_t fd, int64_t buffer, int64_t length) {
     if (length < 0) return -EINVAL;
     ssize_t count = write((int)fd, (const void *)(uintptr_t)buffer, (size_t)length);
@@ -1879,6 +2106,7 @@ int64_t rt_builtin_write(int64_t fd, int64_t buffer, int64_t length) {
     return count < 0 ? failure() : count;
 }
 
+/* close(fd). If the connection was an encrypted one, what belongs to that goes too. */
 int64_t rt_builtin_close(int64_t fd) {
     tls_end(fd, false);
     return close((int)fd) < 0 ? failure() : 0;
@@ -1895,11 +2123,13 @@ int64_t rt_builtin_seek(Runtime *rt, int64_t fd, int64_t offset, int64_t from) {
     return position < 0 ? failure() : (int64_t)position;
 }
 
+/* ioctl(fd, request, argument): the settings of a device. What they mean depends on the device. */
 int64_t rt_builtin_ioctl(int64_t fd, int64_t request, int64_t argument) {
     int result = ioctl((int)fd, (unsigned long)request, (void *)(uintptr_t)argument);
     return result < 0 ? failure() : result;
 }
 
+/* file_size(path), or a negative number. */
 int64_t rt_builtin_file_size(const char *path) {
     struct stat information;
     if (!path) return -EFAULT;
@@ -1907,6 +2137,7 @@ int64_t rt_builtin_file_size(const char *path) {
     return (int64_t)information.st_size;
 }
 
+/* An error that names the file and says what Linux said. */
 static void io_error(const char *what, const char *path) {
     snprintf(g_runtime_error, sizeof(g_runtime_error), "%s(\"%s\"): %s", what, path ? path : "", strerror(errno));
     raise_runtime_error();
@@ -1983,10 +2214,12 @@ int64_t rt_builtin_map_file(const char *path, int64_t offset, int64_t length) {
     return (int64_t)(uintptr_t)address;
 }
 
+/* unmap(address, length): gives back what map_file or map_memory gave. */
 int64_t rt_builtin_unmap(int64_t address, int64_t length) {
     return munmap((void *)(uintptr_t)address, (size_t)length) < 0 ? failure() : 0;
 }
 
+/* write_file(path, address, length) and append_file. O_TRUNC empties the file first, O_APPEND writes behind what's there. */
 int64_t rt_builtin_write_file(const char *path, int64_t buffer, int64_t length)  { return save_file(path, buffer, length, O_TRUNC); }
 int64_t rt_builtin_append_file(const char *path, int64_t buffer, int64_t length) { return save_file(path, buffer, length, O_APPEND); }
 
@@ -1996,13 +2229,20 @@ static int64_t save_text(Runtime *rt, void *caller, const char *who, const char 
     builtin_error(rt, caller, "%s(path, text) saves a text, and this isn't one (%s(path, address, length) saves what's in memory)", who, who);
     return 0;
 }
+
+/* The same with a text, whose length is known. */
 int64_t rt_builtin_write_file_text(Runtime *rt, const char *path, int64_t text)  { return save_text(rt, __builtin_return_address(0), "write_file", path, text, O_TRUNC); }
 int64_t rt_builtin_append_file_text(Runtime *rt, const char *path, int64_t text) { return save_text(rt, __builtin_return_address(0), "append_file", path, text, O_APPEND); }
 
+/* file_exists(path). */
 int64_t rt_builtin_file_exists(const char *path) { return path && access(path, F_OK) == 0; }
 /* A file, or a folder with nothing in it */
 int64_t rt_builtin_delete_file(const char *path) { return !path ? -EFAULT : remove(path) < 0 ? failure() : 0; }
+
+/* rename_file(old, new). If "new" is there already, it's replaced. */
 int64_t rt_builtin_rename_file(const char *path, const char *new_path) { return !path || !new_path ? -EFAULT : rename(path, new_path) < 0 ? failure() : 0; }
+
+/* make_folder(path). */
 int64_t rt_builtin_make_folder(const char *path) { return !path ? -EFAULT : mkdir(path, 0755) < 0 ? failure() : 0; }
 
 /* error_text(code): what a negative result means, as new text ("No such file or directory"). */
@@ -2021,6 +2261,8 @@ int64_t rt_builtin_bits(int64_t value, int64_t start, int64_t count) {
 /* hex_dump(address, length): like xxd: offset, 16 bytes in hex, and the printable ones as text.
  * With a third argument the offsets start there: the address the bytes have in their own machine. */
 int64_t rt_builtin_hex_dump(int64_t address, int64_t length) { return rt_builtin_hex_dump_from(address, length, 0); }
+
+/* hex_dump(address, length, shown): 16 bytes in a line, first as hex and then as letters. */
 int64_t rt_builtin_hex_dump_from(int64_t address, int64_t length, int64_t shown) {
     const uint8_t *bytes = (const uint8_t *)(uintptr_t)address;
     for (int64_t line = 0; line < length; line += 16) {
@@ -2041,6 +2283,7 @@ int64_t rt_builtin_hex_dump_from(int64_t address, int64_t length, int64_t shown)
     return length;
 }
 
+/* tcp_listen(host, port): opens a port, and gives its number for tcp_accept. SO_REUSEADDR lets a server start again right after it ended. */
 int64_t rt_builtin_tcp_listen(const char *host, int64_t port) {
     if (port < 0 || port > 65535) return -1;
     int fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -2061,12 +2304,14 @@ int64_t rt_builtin_tcp_listen(const char *host, int64_t port) {
     return (int64_t)fd;
 }
 
+/* tcp_accept(server): waits until someone connects. */
 int64_t rt_builtin_tcp_accept(int64_t server_fd) {
     if (server_fd < 0) return -1;
     int client_fd = accept4((int)server_fd, NULL, NULL, SOCK_CLOEXEC);
     return client_fd < 0 ? -1 : (int64_t)client_fd;
 }
 
+/* tcp_connect(host, port). */
 int64_t rt_builtin_tcp_connect(const char *host, int64_t port) {
     if (!host || port < 1 || port > 65535) return -1;
     /* A numeric address connects straight away. Only a name needs looking up, which on Android goes
@@ -2102,6 +2347,7 @@ int64_t rt_builtin_tcp_connect(const char *host, int64_t port) {
     return (int64_t)fd;
 }
 
+/* tcp_send(connection, text). Linux may take only a part at a time, so it goes on until everything is sent. */
 int64_t rt_builtin_tcp_send(int64_t fd, const char *data) {
     if (fd < 0 || !data) return -1;
     size_t length = text_length(data), sent = 0;
@@ -2114,6 +2360,7 @@ int64_t rt_builtin_tcp_send(int64_t fd, const char *data) {
     return (int64_t)sent;
 }
 
+/* tcp_recv(connection, most): what has arrived, as a new text. An empty text means that the other side closed. */
 int64_t rt_builtin_tcp_recv(int64_t fd, int64_t max_bytes) {
     if (fd < 0 || max_bytes <= 0) return hand_out_text(copy_string(""));
     if (max_bytes > 65536) max_bytes = 65536;
@@ -2126,12 +2373,14 @@ int64_t rt_builtin_tcp_recv(int64_t fd, int64_t max_bytes) {
     return hand_out_read(buffer, (size_t)count);
 }
 
+/* tcp_close(connection). */
 int64_t rt_builtin_tcp_close(int64_t fd) {
     if (fd < 0) return -1;
     tls_end(fd, true);
     return close((int)fd) == 0 ? 0 : -1;
 }
 
+/* Finds the function for inspect_asm(:name) and the like. If it isn't there it says so and gives NULL. */
 static CodeCell *need_cell(Runtime *rt, const char *name, bool need_code) {
     char why[320];
     CodeCell *cell = rt_resolve_cell(rt, name, NULL, why, sizeof(why));
@@ -2181,6 +2430,7 @@ static void need_not_builtin(Runtime *rt, const char *name) {
     raise_runtime_error();
 }
 
+/* Machine code as hex digits, 16 bytes in a line. */
 static void show_hex(const uint8_t *code, size_t length) {
     for (size_t i = 0; i < length && !rt_stop_wanted(); i += 16) {
         printf("  %s+0x%03zx:%s", color(COLOR_INFO), i, color_end());
@@ -2190,6 +2440,7 @@ static void show_hex(const uint8_t *code, size_t length) {
     fflush(stdout);
 }
 
+/* Machine code as zeros and ones, 4 bytes in a line. */
 static void show_bits(const uint8_t *code, size_t length) {
     for (size_t i = 0; i < length && !rt_stop_wanted(); i += 4) {
         printf("  %s+0x%03zx:%s", color(COLOR_INFO), i, color_end());
@@ -2202,10 +2453,13 @@ static void show_bits(const uint8_t *code, size_t length) {
     fflush(stdout);
 }
 
+/* The line above the code of one of edit's own functions. */
 static void show_own_title(const char *what, const OwnCode *own) {
     printf("%s--- %s [%s/%zu, one of edit's own, in C, %zu bytes] ---%s\n", color(COLOR_INFO), what, own->builtin->name, own->builtin->arity, own->length, color_end());
 }
 
+/* inspect_ast(:f): the source of the function as it is now, after all changes. If someone changed its bytes directly, the source doesn't know
+ * that, and a note says so. */
 int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
     CodeCell *cell = need_cell(rt, name, false);
     if (!cell) return 0;
@@ -2223,6 +2477,7 @@ int64_t rt_builtin_inspect_ast(Runtime *rt, const char *name) {
     return 1;
 }
 
+/* inspect_asm(:f): its machine code in the notation of NASM, with the line that each instruction came from. */
 int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
     OwnCode own;
     bool stop;
@@ -2255,6 +2510,7 @@ int64_t rt_builtin_inspect_asm(Runtime *rt, const char *name) {
     return 1;
 }
 
+/* inspect_hex(:f) */
 int64_t rt_builtin_inspect_hex(Runtime *rt, const char *name) {
     OwnCode own;
     bool stop;
@@ -2267,6 +2523,7 @@ int64_t rt_builtin_inspect_hex(Runtime *rt, const char *name) {
     return 1;
 }
 
+/* inspect_binary(:f) */
 int64_t rt_builtin_inspect_binary(Runtime *rt, const char *name) {
     OwnCode own;
     bool stop;
@@ -2279,6 +2536,7 @@ int64_t rt_builtin_inspect_binary(Runtime *rt, const char *name) {
     return 1;
 }
 
+/* inspect_all(:f): all of these, one after the other. */
 int64_t rt_builtin_inspect_all(Runtime *rt, const char *name) {
     OwnCode own;
     bool stop, found = find_own_code(name, &own, &stop);
@@ -2290,6 +2548,7 @@ int64_t rt_builtin_inspect_all(Runtime *rt, const char *name) {
     return 1;
 }
 
+/* source(:f): the source as a text, that a program can change and give to rewrite. */
 int64_t rt_builtin_source(Runtime *rt, const char *name) {
     need_not_builtin(rt, name);
     CodeCell *cell = look_up_cell(rt, name);
@@ -2297,6 +2556,8 @@ int64_t rt_builtin_source(Runtime *rt, const char *name) {
     return hand_out_text(syntax_fndef_to_string(rt->syntax, cell->ast));
 }
 
+/* rewrite(text): takes new code for functions while the program runs. If the text can't be read, nothing changes. If one of several functions in
+ * it doesn't compile, those before it are already new. */
 int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
     if (!source) return 0;
     char error[256];
@@ -2331,6 +2592,8 @@ int64_t rt_builtin_rewrite(Runtime *rt, const char *source) {
     return last_version;
 }
 
+/* rename(:f, :old, :new): gives a variable or parameter another name everywhere in the function. It works on a copy, and compiles that as a new
+ * version. */
 int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var, const char *new_var) {
     if (!fn_name || !old_var || !new_var) return 0;
     if (strlen(new_var) >= EDIT_MAX_NAME) {
@@ -2360,6 +2623,7 @@ int64_t rt_builtin_rename(Runtime *rt, const char *fn_name, const char *old_var,
     return (int64_t)cell->version;
 }
 
+/* versions(:f): how many there have been. */
 int64_t rt_builtin_versions(Runtime *rt, const char *name) {
     need_not_builtin(rt, name);
     CodeCell *cell = look_up_cell(rt, name);
@@ -2367,6 +2631,7 @@ int64_t rt_builtin_versions(Runtime *rt, const char *name) {
     return (int64_t)(cell->history_count + (cell->code ? 1 : 0));
 }
 
+/* Switches trace on or off for a function, by pointing its trampoline at another place. */
 static int64_t set_traced(Runtime *rt, void *caller, const char *who, const char *name, bool traced) {
     char why[320];
     CodeCell *cell = rt_resolve_cell(rt, name, NULL, why, sizeof(why));
@@ -2381,6 +2646,8 @@ static int64_t set_traced(Runtime *rt, void *caller, const char *who, const char
 int64_t rt_builtin_trace(Runtime *rt, const char *name)   { return set_traced(rt, __builtin_return_address(0), "trace", name, true); }
 int64_t rt_builtin_untrace(Runtime *rt, const char *name) { return set_traced(rt, __builtin_return_address(0), "untrace", name, false); }
 
+/* revert(:f): goes back to the version before this one. The work is in rt_revert_cell: it takes the source of that version out of the history
+ * and compiles it again. */
 int64_t rt_builtin_revert(Runtime *rt, const char *name) {
     char error[320];
     if (!rt_revert_cell(rt, name, error, sizeof(error))) {
@@ -2391,6 +2658,7 @@ int64_t rt_builtin_revert(Runtime *rt, const char *name) {
     return cell ? (int64_t)cell->version : 0;
 }
 
+/* code_length(:f): bytes of machine code, or -1. */
 int64_t rt_builtin_code_length(Runtime *rt, const char *name) {
     OwnCode own;
     if (need_own_code(name, &own)) return (int64_t)own.length;
@@ -2398,6 +2666,7 @@ int64_t rt_builtin_code_length(Runtime *rt, const char *name) {
     return (cell && cell->code) ? (int64_t)cell->code_length : -1;
 }
 
+/* code_address(:f): where that code is. */
 int64_t rt_builtin_code_address(Runtime *rt, const char *name) {
     OwnCode own;
     if (need_own_code(name, &own)) return (int64_t)(uintptr_t)own.code;
@@ -2405,6 +2674,7 @@ int64_t rt_builtin_code_address(Runtime *rt, const char *name) {
     return (cell && cell->code) ? (int64_t)(uintptr_t)cell->code : 0;
 }
 
+/* read_byte(:f, n): byte n of the machine code, or -1 past its end. */
 int64_t rt_builtin_read_byte(Runtime *rt, const char *name, int64_t offset) {
     OwnCode own;
     if (need_own_code(name, &own)) return offset < 0 || (size_t)offset >= own.length ? -1 : (int64_t)own.code[offset];
@@ -2422,6 +2692,7 @@ static bool may_patch(const char *who, const char *name) {
     return false;
 }
 
+/* patch_byte(:f, n, value): changes one byte of the machine code. */
 int64_t rt_builtin_patch_byte(Runtime *rt, const char *name, int64_t offset, int64_t byte_value) {
     if (!may_patch("patch_hex", name)) return 0;
     CodeCell *cell = look_up_cell(rt, name);
@@ -2438,6 +2709,7 @@ int64_t rt_builtin_patch_byte(Runtime *rt, const char *name, int64_t offset, int
     return (int64_t)cell->version;
 }
 
+/* patch_bit(:f, n, bit, value): changes one bit of it. */
 int64_t rt_builtin_patch_bit(Runtime *rt, const char *name, int64_t byte_offset, int64_t bit_index, int64_t bit_value) {
     if (!may_patch("patch_bit", name)) return 0;
     CodeCell *cell = look_up_cell(rt, name);
@@ -2458,6 +2730,7 @@ int64_t rt_builtin_patch_bit(Runtime *rt, const char *name, int64_t byte_offset,
     return (int64_t)cell->version;
 }
 
+/* snapshot(path): writes the program as it is right now, with all the changes it made to itself, as an edit file. */
 int64_t rt_builtin_snapshot(Runtime *rt, const char *path) {
     if (!path) return 0;
     FILE *file = fopen(path, "w");
@@ -2497,6 +2770,7 @@ int64_t rt_builtin_snapshot(Runtime *rt, const char *path) {
     return 1;
 }
 
+/* "alter f(x) do ... end" ends up here when it runs. It takes the kept template, puts in the values of each bake(...), and makes that the new f. */
 int64_t rt_builtin_alter_apply(Runtime *rt, int64_t template_id, const int64_t *bake_values, int64_t bake_count, int64_t mode) {
     if (template_id < 0 || (size_t)template_id >= rt->template_count) {
         snprintf(g_runtime_error, sizeof(g_runtime_error), "alter: invalid template %lld", (long long)template_id);
@@ -2554,6 +2828,7 @@ int64_t rt_builtin_alter_apply(Runtime *rt, int64_t template_id, const int64_t *
     return cell ? (int64_t)cell->version : 0;
 }
 
+/* The machine code calls this when no clause of a function fits its arguments. */
 int64_t rt_builtin_no_match_error(Runtime *rt, const char *fn_name, int64_t line) {
     (void)rt;
     snprintf(g_runtime_error, sizeof(g_runtime_error),

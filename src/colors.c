@@ -26,6 +26,7 @@ static const Theme LIGHT = {
 
 static const Theme *g_theme = NULL;   /* NULL: no colors */
 
+/* Takes a theme by its name. false if there's no such theme. */
 bool colors_choose(const char *theme) {
     if (strcmp(theme, "dark") == 0)       g_theme = &DARK;
     else if (strcmp(theme, "light") == 0) g_theme = &LIGHT;
@@ -34,6 +35,7 @@ bool colors_choose(const char *theme) {
     return true;
 }
 
+/* Chooses the colors when edit starts. NO_COLOR is a setting that many programs follow (no-color.org); EDIT_COLORS is our own, and wins. */
 void colors_start(void) {
     const char *without = getenv("NO_COLOR"), *theme = getenv("EDIT_COLORS");
     colors_choose("dark");
@@ -41,9 +43,12 @@ void colors_start(void) {
     if (theme) colors_choose(theme);
 }
 
+/* The bytes that switch a color on in a terminal (they start with escape, \x1b), or nothing when colors are off. So the callers never have to
+ * ask. */
 const char *color(Color which) { return g_theme && (*g_theme)[which] ? (*g_theme)[which] : ""; }
 const char *color_end(void)    { return g_theme ? "\x1b[0m" : ""; }
 
+/* Red for errors, but only if they go to a terminal. In a file those bytes would be noise. */
 const char *error_color(void)     { return isatty(STDERR_FILENO) ? color(COLOR_ERROR) : ""; }
 const char *error_color_end(void) { return isatty(STDERR_FILENO) ? color_end() : ""; }
 
@@ -52,6 +57,7 @@ const char *error_color_end(void) { return isatty(STDERR_FILENO) ? color_end() :
 /* tests/run_tests.sh checks that every word syntax_elixir.c knows is here. */
 static const struct { const char *word; Color color; } WORDS[] = {
     { "def", COLOR_MACRO },     { "defmodule", COLOR_MACRO }, { "alter", COLOR_MACRO },
+    { "import", COLOR_MACRO },
     { "bake", COLOR_MACRO },    { "once", COLOR_MACRO },      { "if", COLOR_MACRO },     { "unless", COLOR_MACRO },
     { "cond", COLOR_MACRO },    { "case", COLOR_MACRO },      { "while", COLOR_MACRO },  { "break", COLOR_MACRO },
     { "continue", COLOR_MACRO }, { "func", COLOR_MACRO },     { "lambda", COLOR_MACRO },
@@ -66,15 +72,18 @@ static const struct { const char *word; Color color; } WORDS[] = {
 };
 #define WORD_COUNT (sizeof(WORDS) / sizeof(WORDS[0]))
 
+/* Every word that has a meaning of its own, one after the other: for finishing words with Tab. NULL after the last. */
 const char *language_word(size_t index) {
     if (index < WORD_COUNT) return WORDS[index].word;
     const Location *location = location_at(index - WORD_COUNT);
     return location ? location->name : NULL;
 }
 
+/* Can a name start with this character? The next one says which can follow. */
 static bool starts_name(char c) { return isalpha((unsigned char)c) || c == '_'; }
 static bool in_name(char c)     { return isalnum((unsigned char)c) || c == '_'; }
 
+/* Looks a word up in the table above. A word that isn't there is a name, without a color. */
 static Color word_color(const char *word, size_t length) {
     for (size_t i = 0; i < WORD_COUNT; i++) {
         if (strlen(WORDS[i].word) == length && memcmp(WORDS[i].word, word, length) == 0) return WORDS[i].color;
@@ -89,6 +98,7 @@ static Color word_color(const char *word, size_t length) {
 
 static size_t color_part(const char *code, size_t at, size_t end, unsigned char *colors, int depth);
 
+/* Do three quotes start here? */
 static bool is_long_quote(const char *code, size_t at, size_t end) { return at + 2 < end && code[at] == '"' && code[at + 1] == '"' && code[at + 2] == '"'; }
 
 /* Where the } of a #{ is, or "end": the same way as skip_interpolation in syntax_elixir.c, past braces and texts inside it */
@@ -138,6 +148,8 @@ static size_t color_text(const char *code, size_t at, size_t end, unsigned char 
     return at;
 }
 
+/* Gives every byte from "at" to "end" a color, and goes into itself for the code in #{...}. It gives the place where something unfinished
+ * starts, like a text without its last quote, so that the prompt can wait for more. */
 static size_t color_part(const char *code, size_t at, size_t end, unsigned char *colors, int depth) {
     while (at < end) {
         char c = code[at];
@@ -189,8 +201,10 @@ static size_t color_part(const char *code, size_t at, size_t end, unsigned char 
     return end;
 }
 
+/* The same for a whole piece of code. "colors" gets one byte for each byte of it. */
 size_t color_code(const char *code, size_t length, unsigned char *colors) { return color_part(code, 0, length, colors, 0); }
 
+/* Prints code in color. Neighbors of the same color are printed together, so there are fewer bytes that switch colors. */
 void show_code(FILE *out, const char *code) {
     size_t length = strlen(code);
     unsigned char *colors = g_theme ? malloc(length + 1) : NULL;
@@ -204,6 +218,7 @@ void show_code(FILE *out, const char *code) {
     free(colors);
 }
 
+/* How far to indent the next line at the prompt: it counts the do and fn ... that have no end yet. */
 size_t block_indent(const char *code, size_t length) {
     size_t indents[256], depth = 0, line = 0;
     unsigned char *colors = malloc(length + 1);

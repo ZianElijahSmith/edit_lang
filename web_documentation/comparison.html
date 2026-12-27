@@ -21,12 +21,14 @@
       <li><a href="functions.html">Functions</a></li>
       <li><a href="data_structures.html">Lists, maps and binaries</a></li>
       <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
       <li><a href="input_output.html">Input, output and files</a></li>
       <li><a href="errors.html">Errors</a></li>
       <li><a href="memory.html">Memory</a></li>
       <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
       <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
       <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html">Looking for traces: forensics</a></li>
       <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
       <li><a href="decimals.html">Decimals: what to expect</a></li>
       <li><a href="comparison.html" aria-current="page">Edit next to Python, Elixir and C</a></li>
@@ -35,11 +37,11 @@
     </details>
   </nav>
   <main id="main">
-<h1><span class="number">16.</span> Edit next to Python, Elixir and C</h1>
+<h1><span class="number">18.</span> Edit next to Python, Elixir and C</h1>
 
 <p>Use this page to look up "how do I say this in edit?".</p>
 
-<h2 id="everyday-code"><span class="number">16.1</span> Everyday code</h2>
+<h2 id="everyday-code"><span class="number">18.1</span> Everyday code</h2>
 
 <div class="wide"><table>
 <thead><tr><th>Python</th><th>Elixir</th><th>edit</th></tr></thead>
@@ -65,7 +67,7 @@
 <tr><td><code>int("42")</code></td><td><code>String.to_integer("42")</code></td><td><code>string_to_integer("42")</code></td></tr>
 </tbody></table></div>
 
-<h2 id="functions-and-blocks"><span class="number">16.2</span> Functions and blocks</h2>
+<h2 id="functions-and-blocks"><span class="number">18.2</span> Functions and blocks</h2>
 
 <div class="wide"><table>
 <thead><tr><th>Python</th><th>Elixir</th><th>edit</th></tr></thead>
@@ -81,11 +83,14 @@
 <tr><td><code>h(g(f(x)))</code></td><td><code>x |&gt; f() |&gt; g() |&gt; h()</code></td><td><code>x |&gt; f() |&gt; g() |&gt; h()</code></td></tr>
 <tr><td><code>try: ... except Exception as e: ...</code></td><td><code>try do ... rescue e -&gt; ... end</code></td><td><code>try do ... rescue e ... end</code></td></tr>
 <tr><td><code>raise ValueError("no")</code></td><td><code>raise "no"</code></td><td><code>raise("no")</code></td></tr>
-<tr><td><code>import shapes</code></td><td><code>Code.require_file("shapes.exs")</code></td><td><code>load_file("shapes.edit")</code></td></tr>
+<tr><td><code>import shapes</code></td><td><code>Code.require_file("shapes.exs")</code></td><td><code>import shapes</code></td></tr>
+<tr><td><code>runpy.run_path("shapes.py")</code></td><td><code>Code.eval_file("shapes.exs")</code></td><td><code>load_file("shapes.edit")</code></td></tr>
+<tr><td><code>sys.path</code>, <code>PYTHONPATH</code></td><td><code>-pa</code>, <code>ERL_LIBS</code></td><td><code>packages/</code>, <code>EDIT_PATH</code></td></tr>
+<tr><td><code>hashlib.sha256(data).hexdigest()</code></td><td><code>:crypto.hash(:sha256, data)</code></td><td><code>hash(data, "sha256")</code></td></tr>
 <tr><td><code>if __name__ == "__main__": main()</code></td><td>(run a <code>.exs</code> file)</td><td><code>if __loaded__ do: main()</code></td></tr>
 </tbody></table></div>
 
-<h2 id="close-to-the-machine"><span class="number">16.3</span> Close to the machine</h2>
+<h2 id="close-to-the-machine"><span class="number">18.3</span> Close to the machine</h2>
 
 <div class="wide"><table>
 <thead><tr><th>C</th><th>edit</th></tr></thead>
@@ -103,7 +108,7 @@
 <tr><td><code>printf("%d\n", x)</code></td><td><code>print(x)</code></td></tr>
 </tbody></table></div>
 
-<h2 id="traps-for-each"><span class="number">16.4</span> Traps for each</h2>
+<h2 id="traps-for-each"><span class="number">18.4</span> Traps for each</h2>
 
 <h3>If you come from Python</h3>
 

@@ -100,6 +100,7 @@ typedef struct {
     char   memory[80];
 } X86;
 
+/* Takes the next 1, 2 or 4 bytes as a number. At the end of the data it notes "too short". */
 static uint32_t take(X86 *x, int size) {
     uint32_t number = 0;
     if (x->at + (size_t)size > x->out->left) { x->too_short = true; return 0; }
@@ -107,6 +108,7 @@ static uint32_t take(X86 *x, int size) {
     return number;
 }
 
+/* The same with 8 bytes. */
 static int64_t take_quad(X86 *x) {
     uint64_t low = take(x, 4);
     return (int64_t)(low | (uint64_t)take(x, 4) << 32);
@@ -122,6 +124,7 @@ static const char *register_name(X86 *x, unsigned number, int size) {
     return names[which];
 }
 
+/* "+0x10" or "-0x10" */
 static size_t add_distance(char *text, size_t size, int32_t distance) {
     return (size_t)snprintf(text, size, "%s0x%x", distance < 0 ? "-" : "+", distance < 0 ? 0u - (uint32_t)distance : (uint32_t)distance);
 }
@@ -200,8 +203,10 @@ static const char *memory_of(X86 *x, int ahead) {
     return x->memory;
 }
 
+/* "byte", "word" and so on, for when no register shows how much is meant. */
 static const char *size_name(X86 *x, char size) { return size == 'b' ? "byte " : size == 'w' || size == 'k' ? "word " : size == 'x' ? "oword " : size == 'y' ? (x->rex & 8 ? "qword " : "dword ") : size == 'n' ? (x->wide ? "qword " : "word ") : size == 'v' ? (x->rex & 8 ? "qword " : x->wide ? "dword " : "word ") : size == 'q' ? "qword " : size == 't' ? "tword " : size == 'd' ? "dword " : ""; }
 
+/* Writes a register in the size that's meant: rax, eax, ax and al are parts of the same one. */
 static void say_register(X86 *x, unsigned number, char size) {
     Instruction *out = x->out;
     if (size == 'b') say("%s", register_name(x, number, 1));
@@ -283,6 +288,7 @@ static bool say_operand(X86 *x, const char *name, uint8_t opcode, bool sized) {
     }
 }
 
+/* Writes an instruction by a short form from the tables above, like "mov r/m". Most follow such a form, so each needs only a few letters. */
 static bool say_form(X86 *x, const char *form, uint8_t opcode) {
     Instruction *out = x->out;
     size_t name = strcspn(form, " ");
@@ -307,6 +313,7 @@ static bool say_form(X86 *x, const char *form, uint8_t opcode) {
     return true;
 }
 
+/* The old way of x86 to work with decimals (x87), on a stack of 8 registers. */
 static bool say_float(X86 *x, uint8_t opcode) {
     static const char *const SUMS[8] = { "fadd", "fmul", "fcom", "fcomp", "fsub", "fsubr", "fdiv", "fdivr" };
     static const char *const MEMORY[8][8] = {
@@ -324,11 +331,13 @@ static bool say_float(X86 *x, uint8_t opcode) {
     Instruction *out = x->out;
     read_mode(x);
     unsigned group = opcode - 0xd8u, what = x->mode >> 3 & 7, st = x->mode & 7;
+    /* With something in memory */
     if (x->mode >> 6 != 3) {
         memory_of(x, 0);
         if (group == 0 || group == 4) { say("%s %s%s", SUMS[what], group ? "qword " : "dword ", x->memory); return true; }
         return MEMORY[group][what] && say_form(x, MEMORY[group][what], opcode);
     }
+    /* With two registers of that stack */
     switch (group) {
         case 0: say("%s st%u", SUMS[what], st); return true;
         case 1:
@@ -423,6 +432,7 @@ static void read_mode_of_quad(X86 *x, uint8_t opcode) {
     if (sse || opcode == 0x01 || opcode == 0x0d || opcode == 0x18 || opcode == 0x1e || opcode == 0x1f || opcode == 0xae || (opcode >= 0x71 && opcode <= 0x73)) read_mode(x);
 }
 
+/* Instructions that start with 0f. That's where everything went that came after the first 8086. */
 static bool say_two_bytes(X86 *x) {
     Instruction *out = x->out;
     uint8_t opcode = (uint8_t)take(x, 1);
@@ -515,6 +525,8 @@ static const char *quad_form(const X86 *x, uint8_t opcode) {
     return NULL;
 }
 
+/* One instruction. It can have some prefix bytes, then one to three that say what it does, then what it works with, then numbers. "wide" and
+ * "quad" say which of the three kinds of code it is. */
 static size_t decode_x86(Instruction *out, bool wide, bool quad) {
     X86 x = { .out = out, .quad = quad, .wide = wide, .wide_address = wide, .wide_code = wide, .segment = -1 };
     static const char *const SUMS[8] = { "add", "or", "adc", "sbb", "and", "sub", "xor", "cmp" };

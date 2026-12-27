@@ -14,6 +14,7 @@ typedef struct {
     size_t      length;
 } Offer;
 
+/* Adds a name to the choices if it starts with what was typed. */
 static void offer(void *context, const char *name) {
     const Offer *to = context;
     Choices *choices = to->choices;
@@ -28,14 +29,17 @@ static void offer(void *context, const char *name) {
     choices->items[choices->count++] = copy_string(name);
 }
 
+/* Frees the list of choices and every name in it. */
 void choices_free(Choices *choices) {
     for (size_t i = 0; i < choices->count; i++) free(choices->items[i]);
     free(choices->items);
     *choices = (Choices){ 0 };
 }
 
+/* For qsort: alphabetical. */
 static int in_order(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
+/* Sorts the choices and takes out doubles. After sorting, two that are the same are neighbors. */
 static void sort(Choices *choices) {
     if (choices->count == 0) return;
     qsort(choices->items, choices->count, sizeof(char *), in_order);
@@ -47,6 +51,7 @@ static void sort(Choices *choices) {
     choices->count = kept;
 }
 
+/* Offers the functions of the program itself. A cell without a tree is only a name that was called before anyone wrote the function. */
 static void offer_own_functions(Runtime *rt, Offer *to) {
     for (int i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) offer(to, rt->cells[i]->name);
 }
@@ -137,6 +142,8 @@ static size_t find_argument(const char *text, size_t cursor, char *command, size
     return known && at <= cursor ? at : 0;
 }
 
+/* What could come at the cursor? It first finds the start of the word there, then looks at what's in front: a command like :help takes other
+ * words than code does. */
 void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices) {
     Offer to = { .choices = choices };
     size_t start = cursor;

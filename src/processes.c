@@ -87,6 +87,7 @@ static bool read_process(long long pid, Process *out) {
     return true;
 }
 
+/* For qsort: by number, or by memory with the biggest first. */
 static int by_pid(const void *a, const void *b) { long long x = ((const Process *)a)->pid, y = ((const Process *)b)->pid; return (x > y) - (x < y); }
 static int by_memory(const void *a, const void *b) { long long x = ((const Process *)a)->memory, y = ((const Process *)b)->memory; return x == y ? by_pid(a, b) : x < y ? 1 : -1; }
 
@@ -115,6 +116,7 @@ static Process *read_all(const char *search, size_t *count) {
     return all;
 }
 
+/* Linux gives the state as one letter. This is the word for it. */
 static const char *state_name(char state) {
     switch (state) {
         case 'R': return "running";
@@ -128,6 +130,7 @@ static const char *state_name(char state) {
     }
 }
 
+/* The name for a user's number, or the number itself if it has none. */
 static void user_name(long user, char *buffer, size_t size) {
     const struct passwd *about = user < 0 ? NULL : getpwuid((uid_t)user);
     if (about) snprintf(buffer, size, "%s", about->pw_name);
@@ -145,6 +148,7 @@ static void read_link(long long pid, const char *link, char *buffer, size_t size
 
 /* ---------- For programs ---------- */
 
+/* One process as a map, for a program. */
 static int64_t as_map(Runtime *rt, const Process *process) {
     char user[64];
     user_name(process->user, user, sizeof(user));
@@ -162,6 +166,7 @@ static int64_t as_map(Runtime *rt, const Process *process) {
     return map;
 }
 
+/* Behind process_list(): all of them, or those whose name or command has the text in it. */
 static int64_t process_list(Runtime *rt, void *caller, const char *search) {
     size_t count;
     Process *all = read_all(search, &count);
@@ -181,6 +186,7 @@ int64_t rt_builtin_process_list_with(Runtime *rt, int64_t text) {
     return process_list(rt, CALLER, (const char *)(uintptr_t)text);
 }
 
+/* Behind process_info(pid). */
 static int64_t process_info(Runtime *rt, void *caller, int64_t pid) {
     Process process;
     if (rt_is_text(pid)) { rt_error(rt, caller, "process_info takes the number of a process; process_list(\"%.60s\") searches for a name", (const char *)(uintptr_t)pid); return 0; }
@@ -212,11 +218,13 @@ static void show_plainly(const char *text, size_t room) {
     }
 }
 
+/* Bytes as MB or GB. */
 static void show_size(long long bytes, char *buffer, size_t size) {
     if (bytes >= 1 << 30) snprintf(buffer, size, "%.1f GB", (double)bytes / (1 << 30));
     else snprintf(buffer, size, "%.1f MB", (double)bytes / (1 << 20));
 }
 
+/* One process with everything about it, for :processes NUMBER. */
 static void show_one(const Process *process) {
     char user[64], memory[32], path[4096], started[64] = "";
     user_name(process->user, user, sizeof(user));

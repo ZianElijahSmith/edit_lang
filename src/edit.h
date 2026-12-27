@@ -1,3 +1,56 @@
+/* START HERE. This file declares nearly everything that the parts of edit_lang share, so it's the best map of the program.
+ * Read this comment, then the structs Expr, FnDef, CodeCell and Runtime below. After that, every other file makes sense.
+ *
+ * What happens to a line of code, for example  print(1 + 2)
+ *
+ *   text  --tokenizer-->  tokens  --parser-->  tree  --code generator-->  machine code  -->  the processor runs it
+ *         syntax_elixir.c         syntax_elixir.c    codegen.c or arm64.c                    runtime.c starts it
+ *
+ *   print is a "builtin", a C function (rt_builtin_print in runtime.c). The machine code calls it like C code would.
+ *
+ * The files:
+ *
+ *   main.c                    the command line
+ *   syntax_elixir.c           reads the language, and prints it again
+ *   ast.c                     the tree: copying, freeing, looking for names in it
+ *   codegen.c, arm64.c        machine code for x86-64 or for ARM64; the Makefile takes the one for this computer
+ *   runtime.c                 the engine: memory, errors, functions and their versions, and the builtins that need those
+ *   builtins.c                the table of all builtins: name, how many values, which C function
+ *   library.c, decimals.c     builtins for lists, maps, texts, time, numbers
+ *   functions.c               func values, and functions of C libraries
+ *   packages.c, build.c       import; and --build, which makes a program that runs by itself
+ *   json.c, web.c             JSON; https
+ *   forensics.c, hashes.c,    looking for traces: hashes, kinds of files, deleted files, memory of programs
+ *     file_types.c
+ *   elf.c, disassemble*.c     programs and machine code, also of other processors
+ *   trace.c, own_code.c       watching calls; the machine code of edit's own C functions
+ *   processes.c, hardware.c,  what runs on this computer, and what it's made of
+ *     locations.c
+ *   prompt.c, line_editor.c,  the prompt: commands, typing, Tab, earlier inputs, colors, tables
+ *     complete.c, history.c,
+ *     colors.c, table.c
+ *   help.c, help_details.c    :help, and the hints in error messages
+ *   ../sandbox/src            melbox, which checks and runs code that you don't trust
+ *
+ * Words you'll meet everywhere:
+ *
+ *   word         64 bits. Every value is one: a number, the bits of a decimal, or an address
+ *   cell         a function with everything that belongs to it, also its old versions (CodeCell)
+ *   trampoline   16 bytes that jump to a function's newest code. All calls go there, so changing the jump changes the function
+ *   arena        memory for machine code. It only grows
+ *   hand out     to give memory to the program, and remember what's in it (rt_hand_out)
+ *   intern       to keep one copy of a text, so that equal texts have equal addresses (rt_intern_string)
+ *   template     the new body of an "alter", waiting to be compiled when the program gets there
+ *
+ * Common changes:
+ *
+ *   A new builtin      EXTENDING.txt, section 6, step by step
+ *   A new word, or a   syntax_elixir.c (tokenizer, parser and printer), ExprKind below, the switches in ast.c, codegen.c AND
+ *     new kind of node   arm64.c, colors.c, help.c and help_details.c, LANGUAGE.txt. The tests name most of what's missing
+ *   Always             a test in tests/run_tests.sh, "make test", and "make test-memory" if C code changed
+ *
+ * The code keeps to a few habits: words of up to 6 letters are written out (length, not len), messages say what to do instead,
+ * and comments say why. */
 #ifndef EDIT_H
 #define EDIT_H
 
@@ -91,7 +144,10 @@ typedef enum {
     OP_REST                    /* only in a pattern: the | of [first | rest] */
 } OpKind;
 
-/* ---------- Syntax tree ---------- */
+/* ---------- Syntax tree ----------
+ *
+ * A program as a tree of nodes. "x + 1" is a node EXPR_BINARY with OP_PLUS, and its children are an EXPR_VAR and an EXPR_INT.
+ * Everything in edit is an expression with a value, also if and while: that's why there's only this one kind of tree. */
 
 typedef enum {
     EXPR_INT = 0,
@@ -139,12 +195,15 @@ typedef struct Expr Expr;
 #define BYTES_SIGNED 0x0400   /* x::16-signed: the highest bit makes it negative */
 #define BYTES_SIZED  0x0800   /* x::binary-size(n): the next n bytes */
 
+/* A list that grows. "count" is how many are in it, "capacity" how many fit before it has to be made bigger. Many structs here
+ * have such a pair. */
 typedef struct {
     Expr **items;
     size_t count;
     size_t capacity;
 } ExprList;
 
+/* One "test -> body" of a cond, and below one "pattern when guard -> body" of a case */
 typedef struct {
     Expr *test;
     Expr *body;
@@ -156,6 +215,8 @@ typedef struct {
     Expr *body;
 } CaseClause;
 
+/* One node. "kind" says which one it is, and that decides which part of the union "as" may be used: for EXPR_BINARY it's as.binary,
+ * and reading as.call there would give nonsense. A union keeps its parts in the same place in memory, so a node stays small. */
 struct Expr {
     ExprKind kind;
     int      line;
@@ -255,6 +316,7 @@ struct Expr {
     } as;
 };
 
+/* One "def f(patterns) when guard do body end". The guard can be NULL. */
 typedef struct {
     Expr  *patterns[EDIT_MAX_PARAMS];
     int    param_count;
@@ -262,6 +324,7 @@ typedef struct {
     Expr  *body;
 } FnClause;
 
+/* A function as it's written: all its clauses, in the order in which they're tried. Its machine code is in CodeCell. */
 typedef struct {
     char      *name;
     const char *file;      /* the file load_file read it from (an interned string); NULL for the program itself */
@@ -275,6 +338,7 @@ typedef struct {
     ExprList   captures;      /* EXPR_VAR: the variables outside it that it uses */
 } FnDef;
 
+/* What parsing a file gives: its functions, and the lines outside of them, which run from top to bottom */
 typedef struct {
     FnDef   **defs;
     size_t    def_count;
@@ -283,6 +347,8 @@ typedef struct {
 } Program;
 
 /* ---------- Syntax (edit has one: the Elixir-like syntax) ---------- */
+
+/* What the rest of edit needs from a syntax. Three pointers to functions, so another syntax could take its place. */
 
 typedef struct SyntaxFrontend {
     const char *name;
@@ -373,6 +439,8 @@ char   *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn);
 
 /* ---------- Machine code records ---------- */
 
+/* One instruction that the code generator made. The processor needs none of this. It's for people: error messages find the line
+ * with it, and inspect_asm the text ("nasm"). */
 typedef struct {
     size_t offset;
     size_t length;
@@ -382,6 +450,7 @@ typedef struct {
     char   nasm[96];
 } InsnInfo;
 
+/* One byte that patch_hex or patch_bit changed */
 typedef struct {
     size_t  offset;
     uint8_t old_byte;
@@ -389,6 +458,7 @@ typedef struct {
     char    note[64];
 } RawPatch;
 
+/* An older version of a function, kept for revert */
 typedef struct {
     uint64_t  version;
     FnDef    *ast;
@@ -398,6 +468,9 @@ typedef struct {
     size_t    insn_count;
 } CodeVersion;
 
+/* A function in the running program. It stays the same one for as long as edit runs, however often its code changes: every call goes
+ * to "trampoline", which jumps to "code". A cell can also be there before its function is: then "ast" is NULL, and the trampoline
+ * goes to an error message. */
 typedef struct {
     char      name[EDIT_MAX_NAME];
     int       arity;      /* functions are keyed by name and arity: f/1 and f/2 differ */
@@ -456,7 +529,9 @@ typedef struct {
     size_t      chunk_capacity;
 } Arena;
 
-/* ---------- Runtime ---------- */
+/* ---------- Runtime ----------
+ *
+ * Everything that a running edit_lang knows. There's one, made in main.c, and nearly every function gets it as "rt". */
 
 /* A variable set at the top level (outside any def). It lives here, not in a stack frame,
  * so it keeps its value from one prompt input to the next. Compiled code reads and writes
@@ -528,6 +603,9 @@ typedef struct {
     TopCode    *top;           /* the innermost top-level code running now, or NULL */
     SourceFile *source;        /* the innermost file running now, or NULL (the prompt, -e) */
 
+    struct { uint64_t device, inode; } *loaded_files;   /* every file that load_file or import has run: import runs none of them again */
+    size_t      loaded_file_count;
+
     char      **arguments;     /* what follows the file name on the command line */
     int         argument_count;
     bool        loaded;        /* __loaded__: started as "edit_lang FILE", not as an interpreter */
@@ -582,6 +660,9 @@ bool      rt_define_and_compile(Runtime *rt, FnDef *fn, char *error, size_t erro
 bool      rt_eval_expr(Runtime *rt, Expr *expr, int64_t *result_out, char *error, size_t error_size);
 bool      rt_define_functions(Runtime *rt, Program *program, char *error, size_t error_size);
 bool      rt_run_program(Runtime *rt, Program *program, int64_t *last_value, char *error, size_t error_size);
+bool      rt_check_program(Runtime *rt, Program *program, bool is_program, const char *path, char *error, size_t error_size);
+bool      rt_read_text(const char *path, char **text_out, size_t *length_out, char *error, size_t error_size);
+const char *rt_full_path(Runtime *rt, const char *path);   /* from the root folder on, interned */
 bool      rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *last_value, char *error, size_t error_size);
 bool      rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_size);
 void      rt_print_history(Runtime *rt, const char *name);
@@ -764,6 +845,32 @@ int64_t rt_builtin_find_texts_from(Runtime *rt, int64_t binary, int64_t shortest
 int64_t rt_builtin_signed_8(int64_t value);
 int64_t rt_builtin_signed_16(int64_t value);
 
+/* ---------- Forensics (forensics.c; the times are in library.c) ---------- */
+
+int64_t rt_builtin_hash(Runtime *rt, int64_t data, int64_t name);
+int64_t rt_builtin_hash_file(Runtime *rt, const char *path, int64_t name);
+int64_t rt_builtin_bytes_to_hex(Runtime *rt, int64_t data);
+int64_t rt_builtin_hex_to_bytes(Runtime *rt, const char *text);
+int64_t rt_builtin_bytes_to_base64(Runtime *rt, int64_t data);
+int64_t rt_builtin_base64_to_bytes(Runtime *rt, const char *text);
+int64_t rt_builtin_xor_bytes(Runtime *rt, int64_t data, int64_t key);
+int64_t rt_builtin_entropy(Runtime *rt, int64_t data);
+int64_t rt_builtin_compare_bytes(Runtime *rt, int64_t left, int64_t right);
+int64_t rt_builtin_find_wide_texts(Runtime *rt, int64_t data);
+int64_t rt_builtin_find_wide_texts_from(Runtime *rt, int64_t data, int64_t shortest);
+int64_t rt_builtin_find_pattern(Runtime *rt, int64_t file, const char *text);
+int64_t rt_builtin_file_type(Runtime *rt, int64_t file);
+int64_t rt_builtin_find_files(Runtime *rt, int64_t file);
+int64_t rt_builtin_file_info(Runtime *rt, const char *path);
+int64_t rt_builtin_disk_partitions(Runtime *rt, int64_t file);
+int64_t rt_builtin_memory_regions_own(Runtime *rt);
+int64_t rt_builtin_memory_regions(Runtime *rt, int64_t pid);
+int64_t rt_builtin_read_memory(Runtime *rt, int64_t pid, int64_t address, int64_t length);
+int64_t rt_builtin_network_connections(Runtime *rt);
+int64_t rt_builtin_time_from(Runtime *rt, int64_t value, int64_t system);
+int64_t rt_builtin_format_time_utc(Runtime *rt, int64_t seconds);
+int64_t rt_builtin_format_time_utc_as(Runtime *rt, int64_t seconds, const char *format);
+
 /* ---------- https (web.c) ---------- */
 
 int64_t rt_builtin_tls_connect(Runtime *rt, const char *host, int64_t port);
@@ -827,6 +934,7 @@ int64_t   rt_builtin_argument(Runtime *rt, int64_t index);
 int64_t   rt_builtin_argument_count(Runtime *rt);
 int64_t   rt_builtin_exit(Runtime *rt, int64_t code);
 int64_t   rt_builtin_load_file(Runtime *rt, const char *path);
+int64_t   rt_builtin_import(Runtime *rt, const char *name);   /* import money */
 int64_t   rt_builtin_allocate(int64_t bytes);
 int64_t   rt_builtin_free(Runtime *rt, int64_t address);
 int64_t   rt_builtin_system_call(int64_t number, int64_t a, int64_t b, int64_t c, int64_t d, int64_t e);

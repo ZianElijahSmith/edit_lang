@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Looking for traces: forensics - The edit_lang tutorial</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="highlight.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to the text</a>
+  <nav class="side" aria-label="Chapters">
+    <a class="home" href="index.html">edit_lang <span>tutorial</span></a>
+    <details open>
+      <summary>Chapters</summary>
+    <ol>
+      <li><a href="appetite.html">Whetting your appetite</a></li>
+      <li><a href="prompt.html">Using the prompt</a></li>
+      <li><a href="introduction.html">An informal introduction to edit</a></li>
+      <li><a href="control_flow.html">Choosing and looping</a></li>
+      <li><a href="functions.html">Functions</a></li>
+      <li><a href="data_structures.html">Lists, maps and binaries</a></li>
+      <li><a href="modules.html">Modules and more than one file</a></li>
+      <li><a href="packages.html">Packages: using other people's code</a></li>
+      <li><a href="input_output.html">Input, output and files</a></li>
+      <li><a href="errors.html">Errors</a></li>
+      <li><a href="memory.html">Memory</a></li>
+      <li><a href="self_rewriting.html">Code that rewrites itself</a></li>
+      <li><a href="machine_code.html">Looking at machine code, and changing it</a></li>
+      <li><a href="builtins.html">A brief tour of the builtins</a></li>
+      <li><a href="forensics.html" aria-current="page">Looking for traces: forensics</a></li>
+      <li><a href="other_code.html">Programs, other machines, and the sandbox</a></li>
+      <li><a href="decimals.html">Decimals: what to expect</a></li>
+      <li><a href="comparison.html">Edit next to Python, Elixir and C</a></li>
+      <li><a href="what_now.html">What now?</a></li>
+    </ol>
+    </details>
+  </nav>
+  <main id="main">
+<h1><span class="number">15.</span> Looking for traces: forensics</h1>
+
+<p>Digital forensics finds out what happened on a computer from what's left on it. Who changed this file? Is this picture really a picture? What was deleted? Edit has functions for that, and this chapter solves a small case with them.</p>
+
+<p class="note careful"><strong>Careful</strong> Only look into computers that are yours, or that you have permission to look at. And work on a copy: starting a computer, or even opening a folder, can already change traces.</p>
+
+<h2 id="a-fingerprint-first"><span class="number">15.1</span> A fingerprint first</h2>
+
+<p>Before you look at anything, write down its hash. That's a fingerprint: if one bit of the data changes, the hash is completely different.</p>
+
+<pre><code class="edit">write_file("notes.txt", "meet at nine")
+before = hash_file("notes.txt", "sha256")
+print_string(before)
+
+write_file("notes.txt", "meet at ten")
+after = hash_file("notes.txt", "sha256")
+print(string_equal(before, after))</code></pre>
+<pre class="output"><samp>866c491a9ee327023a9653fa355b9ec0e472b70db5ea8bf7f132e1f4bba888d0
+0</samp></pre>
+
+<p>If the hash is still the same at the end, you can show that you didn't change anything. <code>hash_file</code> can also read a whole disk. Use <code>"sha256"</code> or <code>"sha512"</code>. People have learned to make two files with the same <code>"md5"</code> or <code>"sha1"</code>, so those are only for comparing with old lists.</p>
+
+<p class="like"><strong>Python</strong>The same numbers as <code>sha256sum</code> in the shell, and <code>hashlib</code> in Python.</p>
+
+<h2 id="what-is-this-file"><span class="number">15.2</span> What is this file?</h2>
+
+<p>A name can say anything. The bytes at the start don't lie as easily:</p>
+
+<pre><code class="edit">write_file("holiday.jpg", read_file("/bin/true"))
+print_string(file_type("holiday.jpg"))
+print(entropy("aaaaaaaa") &lt;. entropy("a7#kQ!z0"))</code></pre>
+<pre class="output"><samp>elf
+1</samp></pre>
+
+<p><code>entropy</code> measures disorder, from 0.0 to 8.0. Text has about 4.5. Above 7.9 a file is packed or encrypted, and you may want to know why.</p>
+
+<h2 id="when-did-it-happen"><span class="number">15.3</span> When did it happen?</h2>
+
+<p><code>file_info</code> knows who owns a file, and four times: when it was made, written, last read, and when its name or rights changed.</p>
+
+<pre><code class="edit">write_file("letter.txt", "Dear Ada")
+run_command("touch -d '2020-01-01 12:00 UTC' letter.txt")
+
+info = file_info("letter.txt")
+print_string(format_time_utc(map_get(info, "modified")))
+print(map_get(info, "changed") &gt; map_get(info, "modified") + 1000000)</code></pre>
+<pre class="output"><samp>2020-01-01 12:00:00
+1</samp></pre>
+
+<p>This file says that it was written in 2020. But the time of its last <em>change</em> is today, and <code>touch</code> can't set that one. So somebody turned the clock back. It can also have an innocent reason: unpacking an archive does the same.</p>
+
+<p>Other systems count time in their own ways. <code>time_from</code> turns their numbers into seconds:</p>
+
+<pre><code class="edit">print_string(format_time_utc(time_from(132223104000000000, "windows")))
+print_string(format_time_utc(time_from(13222310400000000, "chrome")))
+print_string(format_time_utc(time_from(599529600, "apple")))</code></pre>
+<pre class="output"><samp>2020-01-01 00:00:00
+2020-01-01 00:00:00
+2020-01-01 00:00:00</samp></pre>
+
+<p>Reports are written in UTC, the time that's the same everywhere. That's what <code>format_time_utc</code> is for.</p>
+
+<h2 id="finding-what-was-deleted"><span class="number">15.4</span> Finding what was deleted</h2>
+
+<p>Deleting a file mostly removes only its name. The bytes stay on the disk until something else needs the room. <code>find_files</code> looks for them:</p>
+
+<pre><code class="edit">def zeros(count) do: bytes_at(allocate(count), count)
+
+# a tiny "disk" with a picture that nothing leads to anymore
+picture = &lt;&lt;"GIF89a", 1::16-little, 1::16-little, 0, 0, 0, 0x2c, 0::64, 0, 2, 2, 0x4c, 1, 0, 0x3b&gt;&gt;
+write_file("disk.img", zeros(1000) &lt;&gt; picture &lt;&gt; zeros(500))
+
+for found in find_files("disk.img") do
+  offset = map_get(found, "offset")
+  length = map_get(found, "length")
+  type = map_get(found, "type")
+  print_string("a #{type} at #{offset}, #{length} bytes")
+
+  disk = open("disk.img", :read)
+  seek(disk, offset, :start)
+  buffer = allocate(length)
+  read(disk, buffer, length)
+  close(disk)
+  write_file("found.#{type}", buffer, length)
+end
+
+print(string_equal(read_file("found.gif"), picture))</code></pre>
+<pre class="output"><samp>a gif at 1000, 29 bytes
+1</samp></pre>
+
+<p>For a real disk, <code>disk_partitions</code> first tells how it's divided. A length of 0 means that the format doesn't say where it ends.</p>
+
+<p class="like"><strong>Other languages</strong>This is what <code>binwalk</code>, <code>foremost</code> and PhotoRec do.</p>
+
+<h2 id="looking-for-patterns"><span class="number">15.5</span> Looking for patterns</h2>
+
+<p><code>find_pattern</code> finds bytes, and a <code>?</code> stands for any digit:</p>
+
+<pre><code class="edit">code = &lt;&lt;0x55, 0x48, 0x89, 0xe5, 0x90, 0x48, 0x8b, 0xe5&gt;&gt;
+print_value(find_pattern(code, "48 ?? e5"))
+
+print_value(find_texts(&lt;&lt;1, "secret", 0, 2&gt;&gt;))
+print_value(find_wide_texts(&lt;&lt;1, "h", 0, "i", 0, "d", 0, "e", 0&gt;&gt;))</code></pre>
+<pre class="output"><samp>[1, 5]
+%{1 =&gt; "secret"}
+%{1 =&gt; "hide"}</samp></pre>
+
+<p>Windows writes most texts with two bytes for each letter. <code>find_wide_texts</code> finds those.</p>
+
+<p>Malware likes to hide its texts by mixing every byte with a key. If the key is one byte, there are only 255, so try them all:</p>
+
+<pre><code class="edit">hidden = hex_to_bytes("32 2e 2e 2a 60 75 75 38 3b 3e 74 3f 22 3b 37 2a 36 3f")
+
+for key in range(1, 256) do
+  text = xor_bytes(hidden, key)
+  if string_starts(text, "http") do: print_string("key #{key}: #{text}")
+  free(text)
+end</code></pre>
+<pre class="output"><samp>key 90: http://bad.example</samp></pre>
+
+<p><code>compare_bytes</code> shows where two versions of a file differ, and <code>bytes_to_base64</code> and <code>bytes_to_hex</code> write bytes as text.</p>
+
+<h2 id="a-computer-that-s-running"><span class="number">15.6</span> A computer that's running</h2>
+
+<p>Some traces are only in memory. These look at the programs that run now:</p>
+
+<pre><code class="edit">server = tcp_listen("127.0.0.1", 48219)
+for c in network_connections() do
+  if map_get(c, "port") == 48219 do
+    print_string("#{map_get(c, "protocol")} port #{map_get(c, "port")}: #{map_get(c, "state")}")
+  end
+end
+tcp_close(server)
+
+me = map_get(process_info(), "pid")
+secret = "the password"
+print_string(read_memory(me, secret, 12))</code></pre>
+<pre class="output"><samp>tcp port 48219: listening
+the password</samp></pre>
+
+<p><code>process_list</code> shows the programs, <code>memory_regions(pid)</code> how one uses its memory, and <code>read_memory</code> copies some of it. Memory that can be written <em>and</em> run, in a program that has no reason for it, is worth a look. Linux shows you your own programs. For those of others you need to be root.</p>
+
+<h2 id="a-whole-case"><span class="number">15.7</span> A whole case</h2>
+
+<p>The package <code>evidence</code> puts this together: a list of all fingerprints, a timeline, and files that aren't what they say. <code>14_evidence.edit</code> in the edit_lang folder uses it on a small case that it makes itself:</p>
+
+<pre class="session"><b>$ </b><code class="sh">edit_lang ~/edit_lang/14_evidence.edit</code>
+<samp>3 files in /tmp/tmp.irteyrSBx7/case
+not what their name says:
+  /tmp/tmp.irteyrSBx7/case/photos/dog.jpg is really: elf
+the last things that happened (UTC):
+  2026-12-27 07:42:20  changed   /tmp/tmp.irteyrSBx7/case/photos/cat.gif
+  2026-12-27 07:42:20  created   /tmp/tmp.irteyrSBx7/case/photos/dog.jpg
+  2026-12-27 07:42:20  modified  /tmp/tmp.irteyrSBx7/case/photos/dog.jpg
+  2026-12-27 07:42:20  accessed  /tmp/tmp.irteyrSBx7/case/photos/dog.jpg
+  2026-12-27 07:42:20  changed   /tmp/tmp.irteyrSBx7/case/photos/dog.jpg
+changed while we looked: 0
+found a gif of 29 bytes at 512
+the same as cat.gif: 1
+hidden in the program: http://bad.example/</samp></pre>
+
+<p>Give it a folder of your own, and it looks into that. Read the package afterwards: it's about a hundred lines of edit, and <a href="packages.html#writing-a-package">a good start for one of yours</a>.</p>
+
+<h2 id="words-that-are-used-in-reports"><span class="number">15.8</span> Words that are used in reports</h2>
+
+<div class="wide"><table>
+<thead><tr><th>Word</th><th>What it means</th><th>In edit</th></tr></thead>
+<tbody>
+<tr><td>hash, digest</td><td>the fingerprint of data</td><td><code>hash</code>, <code>hash_file</code></td></tr>
+<tr><td>image</td><td>an exact copy of a disk, in a file</td><td><code>open</code>, <code>map_file</code></td></tr>
+<tr><td>carving</td><td>finding files without their names</td><td><code>find_files</code></td></tr>
+<tr><td>signature, magic number</td><td>the fixed bytes at the start of a format</td><td><code>file_type</code></td></tr>
+<tr><td>MAC times</td><td>modified, accessed, changed</td><td><code>file_info</code></td></tr>
+<tr><td>IOC</td><td>a trace that's typical for an attack, such as an address or a hash</td><td><code>find_pattern</code></td></tr>
+</tbody></table></div>
+
+    <nav class="turn" aria-label="Previous and next chapter">
+      <a rel="prev" href="builtins.html"><span>Previous</span> A brief tour of the builtins</a>
+      <a rel="next" href="other_code.html"><span>Next</span> Programs, other machines, and the sandbox</a>
+    </nav>
+  </main>
+</body>
+</html>
