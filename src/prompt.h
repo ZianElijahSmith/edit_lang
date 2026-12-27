@@ -70,6 +70,7 @@ extern const HelpDetail HELP_DETAILS[];
 
 bool help_describe(const char *name, char *buffer, size_t size);   /* "print(x)  a number; ..." for a builtin */
 const char *help_topic(size_t index);                           /* NULL after the last one */
+bool show_processes(const char *search, char *error, size_t error_size);   /* processes.c */
 void help_each_name(void (*visit)(void *context, const char *name), void *context);   /* every builtin */
 
 #endif

@@ -41,7 +41,7 @@ static void start_new_line(void) {
 
 typedef enum { COMMAND_FUNCTIONS, COMMAND_VARIABLES, COMMAND_BUILTINS, COMMAND_HELP, COMMAND_QUIT, COMMAND_LOAD,
                COMMAND_SOURCE, COMMAND_ASM, COMMAND_HEX, COMMAND_BINARY, COMMAND_ALL, COMMAND_HISTORY, COMMAND_REVERT,
-               COMMAND_COLORS } Command;
+               COMMAND_COLORS, COMMAND_PROCESSES, COMMAND_CLEAR } Command;
 
 /* The first one of each kind is its name. The others are what people try, too. */
 static const struct { const char *name; Command command; } COMMANDS[] = {
@@ -59,6 +59,8 @@ static const struct { const char *name; Command command; } COMMANDS[] = {
     { "history", COMMAND_HISTORY }, { "versions", COMMAND_HISTORY },
     { "revert", COMMAND_REVERT },
     { "colors", COMMAND_COLORS }, { "color", COMMAND_COLORS },
+    { "processes", COMMAND_PROCESSES }, { "process", COMMAND_PROCESSES }, { "ps", COMMAND_PROCESSES },
+    { "clear", COMMAND_CLEAR }, { "cls", COMMAND_CLEAR },
 };
 #define COMMAND_COUNT (sizeof(COMMANDS) / sizeof(COMMANDS[0]))
 
@@ -405,6 +407,19 @@ static void choose_colors(const char *theme) {
     else if (!colors_choose(*theme ? theme : "?")) show_error("which colors? :colors dark, :colors light or :colors off");
 }
 
+static void show_running(const char *search) {
+    char error[256];
+    if (!show_processes(search, error, sizeof(error))) show_error(error);
+}
+
+/* The cursor to the top, then the window empty, then the lines that were scrolled out of it. (Ctrl+L keeps those.) */
+static void clear_window(void) {
+    const char *terminal = getenv("TERM");
+    if (!isatty(STDOUT_FILENO) || !terminal || strcmp(terminal, "dumb") == 0) { show_error("only a terminal can be cleared"); return; }
+    fputs("\x1b[H\x1b[2J\x1b[3J", stdout);
+    fflush(stdout);
+}
+
 typedef struct {
     char    *line;       /* the caller frees it */
     char     word[EDIT_MAX_NAME];
@@ -420,6 +435,13 @@ static bool is_empty_call(const char *text) {
     if (*text++ != ')') return false;
     text += strspn(text, " \t;");
     return *text == '\0' || *text == '#';
+}
+
+/* What can stand after a command without a colon: a name, and for "processes" also 1234 or signal-desktop */
+static bool is_argument(const CommandLine *line, const char *text) {
+    if (is_plain_name(text)) return true;
+    return line->known && line->command == COMMAND_PROCESSES && isalnum((unsigned char)*text) &&
+           text[strspn(text, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")] == '\0';
 }
 
 /* ":asm add" is a command. So is "asm add", because no code looks like that, and "functions", unless there's a
@@ -451,10 +473,10 @@ static bool read_command(Runtime *rt, const char *input, CommandLine *out) {
         if (!out->known || (own && own->ast) || rest[length - 1] != ')') return false;
         rest[length - 1] = '\0';
         rest++;
-        if (*rest && (is_builtin_name(out->word) || !is_plain_name(rest))) return false;
+        if (*rest && (is_builtin_name(out->word) || !is_argument(out, rest))) return false;
     } else if (colon) {
         if (!out->known && *rest && !isalnum((unsigned char)*rest)) return false;   /* :add |> code_length() */
-    } else if (!out->known || strlen(out->word) == 1 || rt_find_variable(rt, out->word) || (*rest && (!apart || !is_plain_name(rest)))) {
+    } else if (!out->known || strlen(out->word) == 1 || rt_find_variable(rt, out->word) || (*rest && (!apart || !is_argument(out, rest)))) {
         return false;
     }
     out->argument = rest;
@@ -476,6 +498,8 @@ static CommandResult run_command(Runtime *rt, const char *input) {
             case COMMAND_HELP:      show_help(rt, line.argument); break;
             case COMMAND_LOAD:      load(rt, line.argument); break;
             case COMMAND_COLORS:    choose_colors(line.argument); break;
+            case COMMAND_PROCESSES: show_running(line.argument); break;
+            case COMMAND_CLEAR:     clear_window(); break;
             case COMMAND_QUIT:      result = COMMAND_LEAVE; break;
             default:                run_function_command(rt, line.command, line.argument); break;
         }

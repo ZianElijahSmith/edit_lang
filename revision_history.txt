@@ -828,3 +828,24 @@ tests now
 - edit: 297 (9 new), 292 for ARM64 in an emulator. melbox: 113. prompt at a terminal: 43.
   All of edit's own functions were compared with objdump, on both processors. Not run on the
   phone yet.
+
+
+2026-12-26: looking up processes, and :clear
+--------------------------------------------
+
+new
+- :processes shows the 20 programs on this computer that use the most memory. :processes fire
+  finds those with "fire" in their name or command, and :processes 1234 shows everything about
+  one. It comes from /proc.
+- process_list(), process_list(text), process_info(pid) and process_info() give the same to a
+  program, as maps.
+- :help processes explains it, with an example.
+- :help has a second example below add: total(), which does its work once and then replaces
+  itself with the answer.
+- :clear empties the window of the terminal, and what was scrolled out of it. clear and
+  clear() work too, unless you made something with that name.
+- melbox check lists process_list and process_info, and melbox run refuses them.
+
+tests now
+- edit: 303 (6 new), 298 for ARM64 in an emulator. melbox: 115 (2 new). prompt at a
+  terminal: 44 (1 new). Not run on the phone yet.

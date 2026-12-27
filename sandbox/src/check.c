@@ -64,6 +64,8 @@ static const Rule RULES[] = {
     { "tcp_send",    KIND_NETWORK, "sends data" },
     { "tcp_recv",    KIND_NETWORK, "receives data" },
     { "list_folder", KIND_FILES,  "reads the names in a folder" },
+    { "process_list", KIND_FILES, "looks at the programs that run on this computer" },
+    { "process_info", KIND_FILES, "looks at a program that runs on this computer" },
     { "run_command", KIND_PROGRAMS, "runs a shell command" },
     { "command_output", KIND_PROGRAMS, "runs a shell command and reads what it prints" },
     { "environment", KIND_PROGRAMS, "reads a setting of your shell" },

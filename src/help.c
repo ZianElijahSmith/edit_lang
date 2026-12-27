@@ -211,6 +211,10 @@ static const HelpEntry ENTRIES[] = {
     { "system", "run_command(command)",  NULL, "runs a shell command; gives its exit code (0 is fine)" },
     { "system", "command_output(command)", NULL, "runs it and gives what it printed, as a new text" },
     { "system", "list_folder(path)",     NULL, "a sorted list of the names in a folder" },
+    { "system", "process_list()",        NULL, "the programs that run on this computer, each as a map; :processes shows them" },
+    { "system", "process_list(text)",    NULL, "only those with this text in their name or command" },
+    { "system", "process_info(pid)",     NULL, "one of them, as a map; process_info() is this program itself" },
+    { "system", "process_info()",        NULL, "this program itself" },
 
     { "network", "tcp_connect(host, port)", NULL, "gives an fd, or -1" },
     { "network", "tcp_listen(address, port)", NULL, "gives an fd, or -1; \"\" is every address" },
@@ -588,6 +592,8 @@ static const char *const COMMAND_LINES[] = {
     "  :asm f           its instructions; :hex f its bytes, :binary f its bits, :all f everything",
     "  :history f       all versions of f; :revert f goes back to the one before",
     "  :load FILE       runs a file here, like :load tools.edit; its functions stay",
+    "  :processes NAME  the programs that run now, with this in their name; :processes PID shows one",
+    "  :clear           empties the window (Ctrl+L too, but that one lets you scroll back)",
     "  :colors light    for a light window; or dark, or off (EDIT_COLORS=light is for always)",
     "  :help NAME       one function or word, with an example, like :help bake",
     "  :quit            leaves (Ctrl+D too)",
@@ -606,6 +612,8 @@ bool help_show_command(const char *name) {
             break;
         }
     }
+    for (const HelpDetail *detail = HELP_DETAILS; found && detail->names; detail++)
+        if (strcmp(detail->names, name) == 0) show_detail(detail);   /* few commands need more than their line */
     return found;
 }
 
@@ -618,8 +626,26 @@ void help_show(void) {
         "  add(20, 3)",
         "  :revert add                    goes back",
     };
+    static const char *const SECOND[] = {
+        "  def total() do",
+        "    sum = 0",
+        "    n = 0",
+        "    while n < 100000000 do",
+        "      n += 1",
+        "      sum += n",
+        "    end",
+        "    alter total() do bake(sum) end",
+        "    sum",
+        "  end",
+        "  total()                        counts to 100 million, so it takes a moment",
+        "  total()                        the same answer, at once",
+        "  :source total                  the loop is gone: only the number is left",
+        "  :revert total                  the loop is back",
+    };
     printf("Type code and it runs. For example, line by line:\n");
     for (size_t i = 0; i < sizeof(FIRST) / sizeof(FIRST[0]); i++) show_help_line(FIRST[i]);
+    printf("\nWhat makes edit different: this function does its work once, then replaces itself with the answer.\n");
+    for (size_t i = 0; i < sizeof(SECOND) / sizeof(SECOND[0]); i++) show_help_line(SECOND[i]);
     printf("\nCommands (functions, help add, quit, ... work without the colon too):\n");
     for (size_t i = 0; i + 1 < COMMAND_LINE_COUNT; i++) show_help_line(COMMAND_LINES[i]);   /* :quit comes last */
     printf("  %s:help%s TOPIC      ", color(COLOR_COMMAND), color_end());

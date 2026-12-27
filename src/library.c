@@ -1238,3 +1238,20 @@ int64_t rt_builtin_list_folder(Runtime *rt, const char *path) {
     if (names->count > 1) qsort(names->items, names->count, sizeof(int64_t), compare_values);
     return list;
 }
+
+/* ---------- Maps that C code makes: process_info, instructions ---------- */
+
+/* A text that's part of edit itself, like "running": free leaves it alone */
+int64_t rt_literal(const char *word) {
+    int64_t address = (int64_t)(uintptr_t)word;
+    return rt_kind_of(address) == HANDED_LITERAL ? address : rt_hand_out((void *)(uintptr_t)word, HANDED_LITERAL, 0);
+}
+
+int64_t rt_new_text(const char *text) {
+    size_t length = strlen(text);
+    char *copy = rt_take_memory(length + 1);
+    memcpy(copy, text, length + 1);
+    return rt_hand_out(copy, HANDED_TEXT, length);
+}
+
+void rt_map_put(Runtime *rt, int64_t map, const char *key, int64_t value) { rt_builtin_map_set(rt, map, rt_literal(key), value); }

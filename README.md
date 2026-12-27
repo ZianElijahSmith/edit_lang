@@ -14,6 +14,34 @@ Edit_lang uses Elixir like syntax and compiles straight to native machine code (
 
 You can rewrite functions at the language level while they run **at runtime**, or read and patch your own live machine code byte by byte and bit by bit **without re-compiling**.
 
+For example, this function does its work once, and then replaces itself with the answer:
+
+```elixir
+def total() do
+  sum = 0
+  n = 0
+  while n < 100000000 do
+    n += 1
+    sum += n
+  end
+  alter total() do bake(sum) end   # from now on, total is only this number
+  sum
+end
+
+total()          # 5000000050000000, after about 650 ms
+total()          # 5000000050000000, in 0 ms
+:source total    # the loop is gone
+:revert total    # the loop is back
+```
+
+After the first call, `:source total` shows what's left of it:
+
+```elixir
+def total() do
+  5000000050000000
+end
+```
+
 Edit_lang is the bare-metal sibling to **Alter**:
 - **Alter** uses 63-bit tagged values, built-in lists/tuples, and its own `def`/`cell`/`$` syntax.
 - **Edit** uses raw 64-bit words and Elixir-like syntax, keeping a one-to-one match between the numbers you write and the bytes sitting in x86-64 memory.
@@ -178,7 +206,7 @@ address.(x, y)                           # call the machine code at an address: 
 | Lists | `range(max)`, `range(min, max)`, `range(min, max, step)`, `list_map(list, function)`, `list_filter(list, function)`, `list_reduce(list, start, function)`, `list_sort(list, function)`, `list_length`, `list_get(list, n)`, `list_set(list, n, x)`, `list_add(list, x)`, `list_insert(list, n, x)`, `list_remove(list, n)`, `list_slice(list, start, length)`, `list_concat(a, b)`, `list_reverse`, `list_equal(a, b)`, `list_find(list, x)`, `list_sort`, `list_join(list, separator)`, `free_all` |
 | Maps | `map_length`, `map_get(map, key)`, `map_set(map, key, x)`, `map_has(map, key)`, `map_remove(map, key)`, `map_keys`, `map_values`, `map_equal(a, b)` |
 | Time and chance | `time()`, `time_milliseconds()`, `format_time(seconds, "%H:%M")`, `sleep(milliseconds)`, `random(limit)` |
-| Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)` |
+| Other programs | `run_command(command)`, `command_output(command)`, `environment(name)`, `list_folder(path)`, `process_list()`, `process_list(text)`, `process_info(pid)` |
 | Input and output | `read_line()`, `print_value(x)` (texts, lists and maps too), `print(number)`, `print_hex(number)`, `print_string(text)`, `write_string(text)` (no newline), `hex_dump(address, length)` |
 | Decimals | `print_float(x)`, `float_to_string(x)`, `float_to_string(x, digits)`, `string_to_float(text)`, `integer_to_float(x)`, `float_to_integer(x)`, `float_round(x)`, `float_round(x, digits)`, `float_sqrt(x)`, `float_absolute`, `float_minimum`, `float_maximum` |
 | Numbers | `absolute(x)`, `minimum(a, b)`, `maximum(a, b)` |
@@ -348,7 +376,7 @@ grade(score) is defined
 In [2]: grade(72)
 Out[2]: 94705781874736  "72 points"
 In [3]: print
-error: line 1: undefined variable 'print' (print is a function: print(x))
+error: line 1: undefined variable 'print' (print is a function: print(x) calls it, and :print is its name)
 In [4]: alter grade(score) do "always top" end
 grade is now version 2 (:revert grade goes back)
 ```
@@ -362,6 +390,8 @@ It works like [Eli](https://github.com/ZianElijahSmith/Eli):
 - **Tab** finishes names of functions, variables, `@attributes`, commands and files. On a finished name it shows how to call it.
 - **Earlier inputs** are kept between sessions, in `~/.local/share/edit_lang/history` (`EDIT_HISTORY=FILE` for another place, `EDIT_HISTORY=` for none). Type a few letters and press Up to see only what starts with them, or search with Ctrl+R. An input that starts with one space isn't kept.
 - **What there is:** `:functions` lists Edit's own functions, and `:variables` the special names and reserved words. `:history functions` and `:history variables` list yours, and `:history f` shows every version of `f`.
+- **Programs that run:** `:processes` shows the 20 that use the most memory, `:processes fire` searches, and `:processes 1234` shows one. `process_list` and `process_info` give the same to your program, as maps.
+- **`:clear`** empties the window.
 - **A paste** is one input, and nothing of it runs before Enter. Ctrl+_ undoes a change, and Ctrl+Y puts back what Ctrl+K, Ctrl+U or Ctrl+W took out.
 
 With a pipe, or a terminal that can't move its cursor, the prompt is a plain `edit>` and results start with `=>`.
@@ -433,6 +463,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/builtins.c`, `src/builtins.h` | The builtin table (names, arities, C functions), shared by both emitters |
 | `src/runtime.c` | Dual-mapped `W^X` arenas, `name/arity` functions, `@attributes`, version history, signal net, builtins |
 | `src/library.c` | Lists, maps, and the builtins for text, time and other programs |
+| `src/processes.c` | The programs that run, from `/proc`: `process_list`, `process_info`, `:processes` |
 | `src/functions.c` | `func` values, and C libraries |
 | `src/decimals.c` | The functions for decimals: showing, rounding, converting |
 | `src/json.c` | JSON to values, and back |

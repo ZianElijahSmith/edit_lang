@@ -98,6 +98,9 @@ out=$(run --write "$TMP/out" "$f")
 assert_eq "run: --write lets it write" "ok" "$(cat "$TMP/out/result.txt" 2>/dev/null)"
 f=$(edit_file device 'print(open("/dev/sda", :read))')
 has "run: devices are refused" "open read: /dev/sda  (outside" "$(run "$f")"
+f=$(edit_file processes 'print(list_length(process_list()))')
+has "run: the other programs on the computer are not its business" "process_list: can't read /proc: Permission denied" "$(run "$f")"
+has "check: process_list is listed" "looks at the programs that run" "$("$BIN" check "$f")"
 
 # network, processes, signals, blocked calls
 f=$(edit_file network 'print(tcp_connect("127.0.0.1", 22))')

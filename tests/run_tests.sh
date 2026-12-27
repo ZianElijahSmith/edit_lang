@@ -766,7 +766,7 @@ done
 assert_eq "every builtin has its help" "50 or more:" "$([ "$(wc -l <<< "$builtins")" -ge 50 ] && echo "50 or more:$missing")"
 
 # ... and so does every word of the language, with a longer text and an example (src/help_details.c)
-names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{ +. -. *. /. <. <=. >. >=. ==. !=. float decimal += -= *= /= %= <<= >>= >>>= &= |= ^= +.= -.= *.= /.= \"\"\" [|]"
+names="$("$BIN" -e 'print_string(__builtins__)') _ main address.() atom comment + - * / % & | ^ << >> >>> <> == != < <= > >= && || ! = @ # |> [ %{ +. -. *. /. <. <=. >. >=. ==. !=. float decimal += -= *= /= %= <<= >>= >>>= &= |= ^= +.= -.= *.= /.= \"\"\" [|] processes"
 missing=$(set -f; for name in $names; do safe=${name//#/\\#}; printf 'print_string("=== %s")\n:help %s\n' "${safe//\"/\\\"}" "$name"; done | "$BIN" 2>&1 |
   awk '/^=== / { if (name != "" && !seen) print name; name = $2; seen = 0 } /^Example$/ { seen = 1 } END { if (!seen) print name }')
 assert_eq "every word and builtin has a longer help text" "" "$missing"
@@ -878,6 +878,12 @@ assert_eq ":builtins has keywords, functions and variables" $'1\n1\n1' \
      prompt ':builtins' | grep -c 'Variables (__vars__)')"
 assert_eq ":help explains a command" $'1 1 2 1' \
   "$(for c in load :colors history quit; do prompt ":help $c" | grep -c '^  :'; done | paste -sd' ')"
+# the example in :help, typed as it stands there
+prompt ':help' | sed -n '/^  def total/,/^  :revert total/p' | sed -E 's/^  //; s/^(total\(\)|:source total|:revert total)  .*/\1/' > "$TMP/total.txt"
+assert_eq "the function in :help that replaces itself with its answer" "14|=> 5000000050000000|=> 5000000050000000|def total() do|  5000000050000000|end|reverted total/0 to v1" \
+  "$(wc -l < "$TMP/total.txt" | tr -d ' ')|$("$BIN" < "$TMP/total.txt" 2>&1 | grep -E '^(=>|def|end|  5|reverted)' | paste -sd'|')"
+assert_eq ":help processes explains it, also by its other names" "1 1 1" \
+  "$(for c in processes :process ps; do prompt ":help $c" | tr '\n' ' ' | grep -c 'Android hides.*melbox run refuses.*process_info()'; done | paste -sd' ')"
 assert_eq ":help knows the new names" "0 0 0" \
   "$(for n in __builtins__ __debug__ __debug__length__; do prompt ":help $n" | grep -c '^error'; done | paste -sd' ')"
 
@@ -1431,6 +1437,46 @@ EOF
 )"
 assert_eq "JSON: a mistake says what and where" "line 2 of the text: expected ',' or ']', but here is '2'|line 1 of the text: expected the end, but here is 'x'|line 1 of the text: expected a value, but the text ends here" \
   "$(for c in '"[1\n 2]"' '"[] x"' '""'; do code "json_to_value($c)"; done | sed 's/^edit: json_to_value: //;s/, called from.*//' | paste -sd'|')"
+
+# ---- the programs that run: a sleep with an awkward name, and a code for the terminal in its arguments ----
+cat > "$TMP/we) ird" <<'EOF'
+#!/bin/sh
+sleep 60 &
+trap 'kill $!; exit' TERM
+wait
+EOF
+chmod +x "$TMP/we) ird"
+"$TMP/we) ird" $'look\e[2Jhere' "edit-test-$$" & odd=$!   # $$: no other command line has that in it
+for i in $(seq 50); do grep -q "edit-test-$$" "/proc/$odd/cmdline" 2> /dev/null && break; sleep 0.1; done
+assert_eq "process_list(text) and process_info(pid)" "1 we) ird|yes yes yes yes yes|1 yes" "$(program <<EOF
+found = process_list("EDIT-Test-$$")
+p = list_get(found, 0)
+print_string("#{list_length(found)} " <> map_get(p, "name"))
+yes = func x -> if x do: "yes" else: "no" end
+write_string(yes.(map_get(p, "pid") == $odd) <> " ")
+write_string(yes.(map_get(p, "parent") == $$) <> " ")
+write_string(yes.(map_get(p, "memory") > 0 and map_get(p, "threads") == 1) <> " ")
+write_string(yes.(absolute(time() - map_get(p, "started")) < 300) <> " ")
+print_string(yes.(string_ends(map_get(p, "command"), "edit-test-$$")))
+one = process_info($odd)
+same = map_get(one, "pid") == $odd and string_length(map_get(one, "program")) > 0 and string_equal(map_get(one, "folder"), __pwd__)
+print_string("#{map_length(one) - map_length(p) - 1} " <> yes.(same))
+free_all(one)
+free_all(found)
+EOF
+)"
+assert_eq ":processes shows them, without the codes" "2|1|look?[2Jhere|1|1" \
+  "$(prompt ":processes edit-test-$$" > "$TMP/processes.txt"; echo "$(wc -l < "$TMP/processes.txt" | tr -d ' ')|$(grep -c "^ *$odd .*we) ird " "$TMP/processes.txt")|$(grep -o 'look.*here' "$TMP/processes.txt")|$(prompt "processes $odd" | grep -c '^  name      we) ird$')|$(prompt ':processes' | grep -c '^       pid  user')")"
+kill "$odd"; wait "$odd" 2> /dev/null
+assert_eq "mistakes with processes" "edit: process_info: there's no process 0
+edit: process_info: there's no process $odd
+edit: process_info takes the number of a process; process_list(\"bash\") searches for a name
+edit: process_list takes a text to search for, like \"firefox\"; process_info(pid) takes a number
+error: there's no process $odd
+error: no process has \"no-such-$$\" in its name or command" \
+  "$(for c in 'process_info(0)' "process_info($odd)" 'process_info("bash")' 'process_list(5)'; do code "$c" | sed 's/, called from.*//'; done; prompt ":processes $odd" ":processes no-such-$$")"
+assert_eq ":clear needs a terminal, and a clear() of your own is yours" $'error: only a terminal can be cleared\nerror: only a terminal can be cleared\nclear() is defined\n=> 7' \
+  "$(prompt ':clear' 'clear()' 'def clear() do: 7' 'clear()')"
 
 # ---- code of other machines ----
 assert_eq "disassemble: 32-bit ARM, with the constants behind the code" "$(cat <<'EOF'

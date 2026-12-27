@@ -150,19 +150,6 @@ static int64_t show_code(Runtime *rt, void *caller, int64_t code, int64_t name, 
     return count;
 }
 
-static int64_t literal(const char *word) {
-    int64_t address = (int64_t)(uintptr_t)word;
-    return rt_kind_of(address) == HANDED_LITERAL ? address : rt_hand_out((void *)(uintptr_t)word, HANDED_LITERAL, 0);
-}
-static void put_word(Runtime *rt, int64_t map, const char *key, int64_t value) { rt_builtin_map_set(rt, map, literal(key), value); }
-
-static int64_t text_of(const char *text) {
-    size_t length = strlen(text);
-    char *copy = rt_take_memory(length + 1);
-    memcpy(copy, text, length + 1);
-    return rt_hand_out(copy, HANDED_TEXT, length);
-}
-
 static int64_t list_code(Runtime *rt, void *caller, int64_t code, int64_t name, int64_t address) {
     static const char *const FLOWS[] = { "next", "jump", "branch", "call", "return", "next", "stop", "unknown" };
     const Processor *processor = check(rt, caller, "instructions", code, name, address);
@@ -172,11 +159,11 @@ static int64_t list_code(Runtime *rt, void *caller, int64_t code, int64_t name, 
     while (walk_next(&walk)) {
         const Instruction *now = &walk.now;
         int64_t map = rt_map_new();
-        put_word(rt, map, "address", (int64_t)now->address);
-        put_word(rt, map, "length", (int64_t)walk.now_length);
-        put_word(rt, map, "text", text_of(now->text));
-        put_word(rt, map, "flow", literal(walk.is_constant ? "constant" : FLOWS[now->flow]));
-        if (now->target >= 0) put_word(rt, map, now->flow == FLOW_DATA ? "data" : "target", now->target);
+        rt_map_put(rt, map, "address", (int64_t)now->address);
+        rt_map_put(rt, map, "length", (int64_t)walk.now_length);
+        rt_map_put(rt, map, "text", rt_new_text(now->text));
+        rt_map_put(rt, map, "flow", rt_literal(walk.is_constant ? "constant" : FLOWS[now->flow]));
+        if (now->target >= 0) rt_map_put(rt, map, now->flow == FLOW_DATA ? "data" : "target", now->target);
         rt_builtin_list_add(rt, list, map);
     }
     free(walk.constants);

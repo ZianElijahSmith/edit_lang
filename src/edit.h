@@ -773,6 +773,13 @@ int64_t rt_builtin_environment(const char *name);
 int64_t rt_builtin_run_command(const char *command);
 int64_t rt_builtin_command_output(Runtime *rt, const char *command);
 int64_t rt_builtin_list_folder(Runtime *rt, const char *path);
+int64_t rt_builtin_process_list(Runtime *rt);
+int64_t rt_builtin_process_list_with(Runtime *rt, int64_t text);
+int64_t rt_builtin_process_info(Runtime *rt, int64_t pid);
+int64_t rt_builtin_process_info_own(Runtime *rt);
+int64_t rt_literal(const char *word);      /* a text that's part of edit itself */
+int64_t rt_new_text(const char *text);     /* a copy, for the program */
+void    rt_map_put(Runtime *rt, int64_t map, const char *key, int64_t value);   /* key: a literal */
 int64_t rt_builtin_print_value(int64_t value);
 void    show_value(int64_t value, bool whole);         /* 5, "text", [1, "a"], ...: prompt.c */
 int64_t   rt_builtin_string_equal(const char *left, const char *right);

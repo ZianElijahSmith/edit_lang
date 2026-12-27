@@ -1501,6 +1501,55 @@ const HelpDetail HELP_DETAILS[] = {
       "print(list_find(names, \"maps\") >= 0)  # 1\n"
       "free_all(names)\n",
       "__pwd__ file_size free_all for" },
+    { "processes",   /* the command: help_show_command finds it */
+      "Shows the programs that run on this computer. :processes alone shows the 20 that use the most memory, "
+      ":processes signal those with \"signal\" in their name or command, and :processes 1234 everything about "
+      "one of them. It works without the colon too, and :ps is the same.\n"
+      "Programs can use the same information as functions: process_list() gives all of them, "
+      "process_list(\"signal\") searches, process_info(1234) is about one, and process_info() about your own "
+      "program. Each process is a map with its pid, name, command, user, state, memory and more. :help "
+      "process_info lists what's in it.\n"
+      "Free the memory: the lists and maps are new memory, so give them back with free_all. For that a list "
+      "needs a name, like found below.\n"
+      "On Android you'll only see your own programs, because Android hides the rest.\n"
+      "In melbox, code you don't trust can't see your processes: melbox run refuses it.",
+      "found = process_list(\"signal\")\n"
+      "for p in found do: print_string(map_get(p, \"name\"))  # (one line for each)\n"
+      "free_all(found)\n"
+      "\n"
+      "me = process_info()                 # (this program itself)\n"
+      "print(map_get(me, \"pid\"))           # (its number)\n"
+      "free_all(me)\n",
+      "process_list process_info free_all" },
+    { "process_list",
+      "Gives a list of the programs that run on this computer, in the order of their pid (the number that Linux "
+      "gives each one). With a text you only get those that have it in their name or command; capital letters "
+      "don't matter. Each one is a map; process_info has what's in it. Linux tells all of this in /proc. On "
+      "Android you only see your own programs.\n"
+      "To look something up at the prompt, :processes is easier: :processes alone shows the 20 that use the most "
+      "memory, :processes firefox searches, and :processes 1234 shows one.\n"
+      "The list and everything in it is new memory: give it back with free_all.",
+      "found = process_list(\"edit_lang\")\n"
+      "for p in found do: print_string(\"#{map_get(p, \"pid\")} \" <> map_get(p, \"name\"))  # (like 4711 edit_lang)\n"
+      "free_all(found)\n",
+      "process_info command_output free_all" },
+    { "process_info",
+      "Gives a map about one program that runs now. Without an argument it's about your own program. A process "
+      "that isn't there is an error.\n"
+      "\"pid\" is its number, and \"parent\" the number of the one that started it. \"name\" is short (Linux cuts it "
+      "after 15 letters), and \"command\" is all of it, with its arguments; a part of Linux itself has \"\" there. "
+      "\"program\" is its file and \"folder\" the one it works in: \"\" if it isn't yours. \"user\" is who it runs for.\n"
+      "\"state\" is \"running\", \"sleeping\" (it waits for something to do), \"waiting\" (for a disk), \"stopped\", "
+      "\"zombie\" (it has ended, but its parent didn't ask how) or \"idle\".\n"
+      "\"memory\" is in bytes, \"cpu_time\" in milliseconds, \"started\" in seconds since the start of 1970, for "
+      "format_time, and \"threads\" is a number. The map is new memory: give it back with free_all.",
+      "me = process_info()\n"
+      "print(map_get(me, \"pid\") > 0)        # 1\n"
+      "above = process_info(map_get(me, \"parent\"))\n"
+      "print_string(map_get(above, \"name\"))  # (bash, or what else started it)\n"
+      "free_all(me)\n"
+      "free_all(above)\n",
+      "process_list map_get format_time" },
     { "tcp_connect",
       "Connects to another computer, or to a program on this one. host is a name or an address like "
       "\"127.0.0.1\", and port a number: 80 is for web pages. It gives a file descriptor (fd) for tcp_send, "

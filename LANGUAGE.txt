@@ -739,6 +739,15 @@ Time, chance, and other programs
   command_output(command)     runs it, and gives what it printed as new text
   list_folder(path)           a sorted list of the names in a folder, as new texts.
                               Stops with an error if it can't
+  process_list()              the programs that run on this computer, from /proc: a
+                              new list of maps, in the order of their pid
+  process_list(text)          those with this text in their name or command
+  process_info(pid)           one of them, as a new map; without a pid this program.
+                              "pid", "parent", "name", "command", "user", "state",
+                              "memory" (bytes), "threads", "cpu_time" (milliseconds),
+                              "started" (for format_time), "program" and "folder".
+                              The last two are "" for programs that aren't yours,
+                              and process_list leaves them out
 
     Never put text from someone else into a command: "; rm -rf ~" in it would run.
 
@@ -911,6 +920,11 @@ is the address of a text or binary that edit made, it shows that too:
   :all f                   all four
   :history f  :revert f    the versions of f; back to the one before
   :load FILE               run a file
+  :processes               the 20 programs on this computer that use the most memory
+  :processes fire          all with this in their name or command
+  :processes 1234          everything about one of them
+  :clear                   empty the window, and what was scrolled out of it. Ctrl+L
+                           only empties the window
   :colors light            for a light window; or dark, or off
   :help                    how the prompt works
   :help NAME               one function or word, explained, with an example
