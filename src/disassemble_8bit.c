@@ -1,5 +1,7 @@
 /* The 8-bit processors: the 6502 (C64, Apple II, NES), the Z80 (ZX Spectrum, CP/M, arcade machines), the one of the
- * Game Boy, and AVR (Arduino Uno). Numbers are written 0x10 here, as everywhere in edit, and not $10 or 10h. */
+ * Game Boy, and AVR (Arduino Uno). Numbers are written 0x10 here, as everywhere in edit, and not $10 or 10h.
+ *
+ * This file, disassemble_8bit.c, is used by disassemble.c. What they use is declared in disassemble.h. */
 #include "disassemble.h"
 
 #include <stdio.h>
@@ -10,7 +12,10 @@
 /* ---------- 6502 ---------- */
 
 /* How an instruction finds what it works on: # number, z x y zero page, a X Y absolute, i (n,x), j (n),y, J (n) of jmp,
- * r relative, A the accumulator, - nothing */
+ * r relative, A the accumulator, - nothing
+ *
+ * 256 entries, one for each value of a byte, so a uint8_t can never point past the end. Those that aren't named here are NULL. The two
+ * consts: neither the texts nor the addresses in the table change. */
 static const char *const MOS[256] = {
     [0x00] = "brk -", [0x01] = "ora i", [0x05] = "ora z", [0x06] = "asl z", [0x08] = "php -", [0x09] = "ora #", [0x0a] = "asl A", [0x0d] = "ora a", [0x0e] = "asl a",
     [0x10] = "bpl r", [0x11] = "ora j", [0x15] = "ora x", [0x16] = "asl x", [0x18] = "clc -", [0x19] = "ora Y", [0x1d] = "ora X", [0x1e] = "asl X",
@@ -37,6 +42,7 @@ size_t decode_6502(Instruction *out) {
     char how = MOS[code][4];
     size_t length = how == '-' || how == 'A' ? 1 : strchr("aXYJ", how) ? 3 : 2;
     if (length > out->left) return 0;
+    /* unsigned, here and below, for bits that are cut out of an instruction: at most 32 of them, and >> has to shift in zeros */
     unsigned number = length == 1 ? 0 : length == 2 ? out->bytes[1] : out->bytes[1] | (unsigned)out->bytes[2] << 8;
     say("%.3s", MOS[code]);
     switch (how) {
@@ -54,6 +60,8 @@ size_t decode_6502(Instruction *out) {
         case 'J': say(" (0x%04x)", number); break;
         default:
             out->flow = FLOW_BRANCH;
+            /* the distance is one byte with a sign (int8_t). It becomes 64 bits wide with that sign, and then a uint64_t: that sum may go
+             * around */
             out->target = (int64_t)((out->address + 2 + (uint64_t)(int64_t)(int8_t)number) & 0xffff);
             say(" 0x%04x", (unsigned)out->target);
             return 2;
@@ -77,6 +85,8 @@ static const char *const TESTS[8] = { "nz", "z", "nc", "c", "po", "pe", "p", "m"
 static const char *const SUMS[8] = { "add a,", "adc a,", "sub ", "sbc a,", "and ", "xor ", "or ", "cp " };
 static const char *const TURNS[8] = { "rlc", "rrc", "rl", "rr", "sla", "sra", "sll", "srl" };
 
+/* What's known while one instruction is read. distance is an int8_t: the processor takes it as -128 to 127. memory is the room for a text
+ * like "(ix+0x05)". small() gives its address back, so that text is only good as long as this struct is there. */
 typedef struct { Instruction *out; size_t at; bool too_short, gameboy; const char *index; int8_t distance; bool has_distance; char memory[16]; } Zilog;
 
 /* The next byte of the instruction. At the end of the data it notes "too short" and gives 0. */
@@ -331,7 +341,7 @@ size_t decode_avr(Instruction *out) {
         case 12: case 13: {
             int distance = ((int)((w & 0xfff) ^ 0x800) - 0x800) * 2;
             out->target = (int64_t)out->address + 2 + distance;
-            if (out->target < 0) out->target = -1;
+            if (out->target < 0) out->target = NO_TARGET;
             out->flow = group == 12 ? FLOW_JUMP : FLOW_CALL;
             if (out->target < 0) say("%s .%d", group == 12 ? "rjmp" : "rcall", distance); else say("%s 0x%x", group == 12 ? "rjmp" : "rcall", (unsigned)out->target);
             return 2;
@@ -349,7 +359,7 @@ size_t decode_avr(Instruction *out) {
             out->target = (int64_t)out->address + 2 + distance;
             out->flow = FLOW_BRANCH;
             say("%s ", (w & 0x400 ? CLEAR : SET)[w & 7]);
-            if (out->target < 0) { say(".%d", distance); out->target = -1; } else say("0x%x", (unsigned)out->target);
+            if (out->target < 0) { say(".%d", distance); out->target = NO_TARGET; } else say("0x%x", (unsigned)out->target);
             return 2;
         }
     }

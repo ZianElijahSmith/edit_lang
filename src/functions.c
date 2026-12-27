@@ -1,4 +1,7 @@
-/* Functions as values: func x -> x * 2 end, and the functions of C libraries. */
+/* Functions as values: func x -> x * 2 end, and the functions of C libraries.
+ *
+ * This file, functions.c, is used by arm64.c, builtins.c, codegen.c, image.c, library.c, own_code.c, prompt.c and runtime.c. What
+ * they use is declared in edit.h. */
 #include "edit.h"
 #include "builtins.h"
 #include "colors.h"
@@ -15,9 +18,13 @@
 /* A func is compiled once, where it's written. When it uses no variables from outside, its value is simply the address
  * of that code. When it does, every time the program comes past it makes a FuncValue: a copy of those variables, and
  * a stub, a few instructions that put the address of the copy in a register and jump to the code. The stub's address
- * is the value then, so C code can call it too. free(f) gives the stub and the copy back. */
+ * is the value then, so C code can call it too. free(f) gives the stub and the copy back.
+ *
+ * The program never sees the address of a FuncValue, only that of the code. The table of what was handed out (runtime.c) leads from one to
+ * the other: it keeps the address of the FuncValue in its "length", which a func doesn't need: (size_t)(uintptr_t)value. */
 struct FuncValue {
-    uint8_t  *stub, *stub_writable;   /* NULL: the value is the code itself, which stays */
+    const uint8_t *stub;              /* where it runs, and where it can be written: the same memory at two addresses */
+    uint8_t  *stub_writable;          /* NULL: the value is the code itself, which stays */
     CodeCell *cell;
     int64_t  *values;                 /* of cell->ast->captures */
 };
@@ -50,7 +57,7 @@ void rt_func_cell_ready(Runtime *rt, CodeCell *cell) {
     FuncValue *value = calloc(1, sizeof(FuncValue));
     if (!value) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     value->cell = cell;
-    rt_hand_out(cell->trampoline, HANDED_FUNCTION, (size_t)(uintptr_t)value);
+    rt_hand_out((void *)(uintptr_t)cell->trampoline, HANDED_FUNCTION, (size_t)(uintptr_t)value);
 }
 
 /* Compiles a func. It takes fn, also when it fails. */
@@ -84,7 +91,7 @@ int64_t rt_func_new(Runtime *rt, CodeCell *cell, const int64_t *values) {
         return 0;
     }
     codegen_write_stub(rt, value->stub, value->stub_writable, (uint64_t)(uintptr_t)value->values, cell->trampoline, false);
-    return rt_hand_out(value->stub, HANDED_FUNCTION, (size_t)(uintptr_t)value);
+    return rt_hand_out((void *)(uintptr_t)value->stub, HANDED_FUNCTION, (size_t)(uintptr_t)value);
 }
 
 /* The stub of a freed func leads here, so that calling it is an error with a line and not a crash. */
@@ -155,7 +162,7 @@ static void hint_for_own_function(const char *name, int arguments, char *buffer,
 }
 
 /* The code that "word" stands for: a func, :name, code_address(:name), or a C function. NULL after an error. */
-void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word, int arguments) {
+const void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word, int arguments) {
     const CodeCell *cell = rt_func_cell(word);
     if (!cell && rt_is_text(word)) {
         const char *name = (const char *)(uintptr_t)word;
@@ -185,6 +192,7 @@ void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word,
 
 /* ---------- C libraries ---------- */
 
+/* A list of what dlopen gave. That's a void *, because what's there is the C library's own business: only dlsym and dlclose may look. */
 static void **g_libraries = NULL;   /* the open ones, so that a wrong number gives an error and not a crash */
 static size_t g_library_count = 0;
 
@@ -216,8 +224,10 @@ int64_t rt_builtin_library_open(Runtime *rt, const char *path) {
 /* ---------- library_function(m, "double pow(double x, double y)") ---------- */
 
 /* Edit puts every value in the ordinary registers, and C wants its decimals in others. A word doesn't say what it is, so
- * the line from the C manual has to. Every line that needs it gets a few instructions in between, one time. */
-typedef struct { const void *target; CType types[EDIT_MAX_ARGS], result; int count; uint8_t *stub; } CStub;
+ * the line from the C manual has to. Every line that needs it gets a few instructions in between, one time.
+ *
+ * The types are an array and not a pointer: there are at most 6, and "CStub made = *stub" then copies them too. */
+typedef struct { const void *target; CType types[EDIT_MAX_ARGS], result; int count; const uint8_t *stub; } CStub;
 static CStub *g_stubs = NULL;
 static size_t g_stub_count = 0;
 
@@ -253,6 +263,8 @@ static bool read_c_type(const char *text, const char *end, CType *type, const ch
     *unknown = NULL;
     *unknown_length = 0;
     if (memchr(text, '*', size) || memchr(text, '[', size) || memchr(text, '(', size)) { *type = C_WORD; return true; }   /* an address */
+    /* One bit for each word, because a type can have several: "unsigned long int" is 1 + 4 + 32, in any order. They're in the order of
+     * WORDS, so that 1 << i is the bit of WORDS[i]. */
     enum { UNSIGNED = 1, SIGNED = 2, LONG = 4, SHORT = 8, CHAR = 16, INT = 32, DOUBLE = 64, OTHER = 128 };
     static const char *const WORDS[] = { "unsigned", "signed", "long", "short", "char", "int", "double" };
     int found = 0;
@@ -341,6 +353,7 @@ static int64_t c_stub(Runtime *rt, void *caller, const CStub *stub) {
             memcmp(old->types, stub->types, (size_t)stub->count * sizeof(CType)) == 0) return (int64_t)(uintptr_t)old->stub;
     }
     CStub made = *stub;
+    /* Made in an array first: how long it gets is only known afterwards, and the arena has to know it before */
     uint8_t code[EDIT_C_STUB_SIZE], *writable;
     size_t length = codegen_make_c_stub(code, stub->types, stub->count, stub->result, stub->target);
     CStub *next = realloc(g_stubs, (g_stub_count + 1) * sizeof(CStub));
@@ -381,7 +394,8 @@ int64_t rt_builtin_library_close(Runtime *rt, int64_t library) {
     return 0;
 }
 
-/* A C function that gives an int leaves the top half of the word undefined: this makes it a number again. */
+/* A C function that gives an int leaves the top half of the word undefined: this makes it a number again. (int32_t) keeps
+ * the lowest 32 bits, and going back to int64_t copies their sign into the upper half: 0xffffffff becomes -1. */
 int64_t rt_builtin_signed_32(int64_t value) { return (int64_t)(int32_t)value; }
 
 /* "strlen", or "the C code of libc.so.6": whose this address is. False if it's no library's. */

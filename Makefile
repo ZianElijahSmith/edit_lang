@@ -47,7 +47,7 @@ BIN_FOLDER = $(DESTDIR)$(PREFIX)/bin
 TARGETS_FOLDER = $(DESTDIR)$(PREFIX)/share/edit_lang/targets
 SUDO ?=
 
-.PHONY: all targets clean test test-memory sandbox install install-files uninstall
+.PHONY: all targets clean test test-memory used-by sandbox install install-files uninstall
 
 # edit_sandbox (sandbox/, also called melbox) ships with edit_lang, the way pip ships with Python.
 # It has system call tables for x86-64 and ARM64, the same machines edit_lang runs on.
@@ -92,6 +92,11 @@ MEMORY_CHECKS := detect_leaks=0:handle_segv=0:handle_abort=0:handle_sigfpe=0:han
 test-memory: sandbox
 	clang -std=c11 -O1 -g -D_GNU_SOURCE -fsanitize=address,undefined -fno-sanitize=function -DEDIT_SOURCE_ID='"$(SOURCE_ID)"' -o edit_checked $(SOURCES) -ldl -lm
 	ulimit -s 65536; ASAN_OPTIONS=$(MEMORY_CHECKS) EDIT_BIN=./edit_checked bash tests/run_tests.sh
+
+# Near the top of each source file is a line that says which files use it. This writes those lines again, from the compiled files.
+# The tests tell you when it's needed: after a change, a file can use something of another one that it didn't use before.
+used-by: $(TARGET)
+	@python3 tests/used_by.py --write
 
 # Builds, runs all the tests, and installs only if every test passed.
 install: test

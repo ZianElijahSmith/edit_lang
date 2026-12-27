@@ -1,5 +1,7 @@
 /* The programs that run on this computer: process_list and process_info for programs, :processes for the prompt.
- * Linux shows each of them as a folder of small files in /proc, and that's where all of this comes from. */
+ * Linux shows each of them as a folder of small files in /proc, and that's where all of this comes from.
+ *
+ * This file, processes.c, is used by builtins.c and prompt.c. What they use is declared in edit.h and prompt.h. */
 #include "edit.h"
 #include "colors.h"
 #include "prompt.h"
@@ -17,6 +19,11 @@
 #define CALLER __builtin_return_address(0)
 #define COMMAND_SHOWN 20   /* :processes without a name shows this many */
 
+/* long long and not int64_t, because sscanf fills some of these in. It gets addresses and believes "%lld", which means exactly long long.
+ * The numbers become words of edit in the end, so pid isn't a pid_t.
+ *
+ * user is a long because it has to hold -1 for "unknown" besides every user's number. Those are 32 bits without a sign (uid_t), so an int
+ * is too small for them, and in a uid_t the -1 would be 4294967295. */
 typedef struct {
     long long pid, parent, threads, memory, cpu_time, started;
     long      user;
@@ -26,6 +33,8 @@ typedef struct {
 } Process;
 
 /* What's in /proc/PID/FILE, as new memory with a 0 behind it, or NULL */
+/* size_t *length can be NULL, for files that are text. cmdline has a 0 behind each of its words, so there strlen would stop after the
+ * first. */
 static char *read_about(long long pid, const char *file, size_t *length) {
     char path[64];
     snprintf(path, sizeof(path), "/proc/%lld/%s", pid, file);
@@ -88,6 +97,8 @@ static bool read_process(long long pid, Process *out) {
 }
 
 /* For qsort: by number, or by memory with the biggest first. */
+/* The answer is an int: below 0, 0 or above 0. x - y would be shorter, but the difference of two long longs doesn't always fit in an int,
+ * and the memory of two programs can differ by many GB. (x > y) - (x < y) is always 1, 0 or -1. */
 static int by_pid(const void *a, const void *b) { long long x = ((const Process *)a)->pid, y = ((const Process *)b)->pid; return (x > y) - (x < y); }
 static int by_memory(const void *a, const void *b) { long long x = ((const Process *)a)->memory, y = ((const Process *)b)->memory; return x == y ? by_pid(a, b) : x < y ? 1 : -1; }
 
@@ -167,6 +178,8 @@ static int64_t as_map(Runtime *rt, const Process *process) {
 }
 
 /* Behind process_list(): all of them, or those whose name or command has the text in it. */
+/* void *caller: the place in the machine code that called the builtin. rt_error finds the line of the program with it. The builtin has to
+ * ask for it itself (CALLER), because in here the caller is the builtin. */
 static int64_t process_list(Runtime *rt, void *caller, const char *search) {
     size_t count;
     Process *all = read_all(search, &count);
@@ -210,6 +223,7 @@ int64_t rt_builtin_process_info_own(Runtime *rt)          { return process_info(
 static void show_plainly(const char *text, size_t room) {
     size_t letters = 0;
     for (const char *c = text; *c; c++) {
+        /* Without a sign, because these are comparisons with numbers from 0x80 up. char only goes to 127 where it has a sign. */
         unsigned char now = (unsigned char)*c;
         if ((now & 0xc0) != 0x80 && ++letters > room) break;
         bool code = now < 0x20 || now == 0x7f || (now == 0xc2 && (unsigned char)c[1] >= 0x80 && (unsigned char)c[1] < 0xa0);

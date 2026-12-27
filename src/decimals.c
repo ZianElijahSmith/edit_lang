@@ -1,5 +1,7 @@
 /* Decimals: print_float, float_round and the others. A decimal is a word that holds a double, the 64-bit float of the
- * processor. +. and the other operators are instructions, and are in codegen.c and arm64.c. */
+ * processor. +. and the other operators are instructions, and are in codegen.c and arm64.c.
+ *
+ * This file, decimals.c, is used by builtins.c. What they use is declared in edit.h. */
 #include "edit.h"
 
 #include <float.h>
@@ -10,7 +12,11 @@
 #define CALLER __builtin_return_address(0)
 #define MOST_DIGITS 20   /* behind the point */
 
-/* print_float(x): prints a decimal and gives it back. A decimal comes in as a word like everything else; float_of reads its bits. */
+/* print_float(x): prints a decimal and gives it back. A decimal comes in as a word like everything else; float_of reads its bits.
+ *
+ * Why int64_t, and not double? A double goes to a function in another register: xmm0 on x86-64, v0 on ARM64. The machine code of edit
+ * puts all its arguments in the ordinary ones, and expects the answer in one. So with a double, this would read a register that
+ * nobody has written to. */
 int64_t rt_builtin_print_float(int64_t number) {
     char text[40];
     float_to_text(float_of(number), text, sizeof(text));
@@ -60,7 +66,8 @@ static void round_to_text(double number, int digits, char *text, size_t size) {
     if (strtod(text, NULL) == 0) snprintf(text, size, "%.*f", digits, 0.0);   /* not -0.00 */
 }
 
-/* Checks how many digits someone asked for. */
+/* Checks how many digits someone asked for. "digits" is still the whole word here. Only after this check do the callers make an int of
+ * it, which is what the * in "%.*f" takes: before, 4294967298 would have become 2. */
 static bool need_digits(Runtime *rt, void *caller, const char *who, int64_t digits) {
     if (digits >= 0 && digits <= MOST_DIGITS) return true;
     rt_error(rt, caller, "%s: 0 to %d digits behind the point, not %lld", who, MOST_DIGITS, (long long)digits);
@@ -72,7 +79,7 @@ int64_t rt_builtin_float_to_string_digits(Runtime *rt, int64_t word, int64_t dig
     if (!need_digits(rt, CALLER, "float_to_string", digits)) return 0;
     double number = float_of(word);
     if (!isfinite(number)) return rt_builtin_float_to_string(word);
-    char text[DBL_MAX_10_EXP + MOST_DIGITS + 10];
+    char text[DBL_MAX_10_EXP + MOST_DIGITS + 10];   /* DBL_MAX_10_EXP is 308: a double has up to 309 digits. 10: sign, point, 0 */
     round_to_text(number, (int)digits, text, sizeof(text));
     return new_text(text);
 }
@@ -94,7 +101,9 @@ int64_t rt_builtin_float_sqrt(int64_t word) { return word_of(sqrt(float_of(word)
 
 int64_t rt_builtin_integer_to_float(int64_t number) { return word_of((double)number); }
 
-/* Leaves out what's behind the point */
+/* Leaves out what's behind the point. The two limits are -2^63 and 2^63, as decimals. The biggest int64_t is 2^63 - 1, and no double is
+ * exactly that: hence "<" 2^63 at the upper end, and ">=" at the lower. In C it's undefined to turn a decimal outside of them into an
+ * int64_t. */
 int64_t rt_builtin_float_to_integer(Runtime *rt, int64_t word) {
     double number = float_of(word);
     if (number >= -9223372036854775808.0 && number < 9223372036854775808.0) return (int64_t)number;

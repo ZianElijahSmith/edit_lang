@@ -1,5 +1,7 @@
 /* What was typed at the prompt before, also in earlier sessions. The file has one input per line, with \n for a new
- * line in it and \\ for a backslash. An input that starts with one space isn't kept. */
+ * line in it and \\ for a backslash. An input that starts with one space isn't kept.
+ *
+ * This file, history.c, is used by line_editor.c and prompt.c. What they use is declared in edit.h and prompt.h. */
 #include "prompt.h"
 
 #include <errno.h>
@@ -11,6 +13,7 @@
 
 #define HISTORY_MOST 5000
 
+/* A fixed array of addresses, 40 KB. There's a most anyway, and memory that's all zeros isn't taken from the computer before it's used. */
 static char  *g_history[HISTORY_MOST];
 static size_t g_count = 0;
 static char   g_path[4096];   /* "": nothing is saved */
@@ -19,6 +22,7 @@ size_t      history_count(void)        { return g_count; }
 const char *history_at(size_t index)   { return g_history[index]; }
 
 /* Adds a line to the list in memory. When the list is full, the oldest goes. */
+/* char * and not const char *: the list keeps this memory from now on, and frees it when the text gets too old. */
 static void keep(char *text) {
     if (g_count == HISTORY_MOST) {
         free(g_history[0]);
@@ -31,6 +35,8 @@ static void keep(char *text) {
 /* EDIT_HISTORY, or edit_lang/history where programs keep their data. EDIT_HISTORY= saves nothing. */
 static void find_path(void) {
     const char *own = getenv("EDIT_HISTORY"), *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    /* int, because that's what snprintf gives: how long the text would be with enough room, or -1. The sign has to be checked before the
+     * cast to size_t, which would make a very big number of -1. */
     int length = 0;
     if (own)                 length = snprintf(g_path, sizeof(g_path), "%s", own);
     else if (data && *data)  length = snprintf(g_path, sizeof(g_path), "%s/edit_lang/history", data);
@@ -105,6 +111,7 @@ void history_open(void) {
     if (!file) return;
     char *line = NULL;
     size_t capacity = 0, lines = 0;
+    /* getline needs the addresses of line and capacity, because it makes the memory bigger and moves it. At the end it gives -1. */
     ssize_t length;
     while ((length = getline(&line, &capacity, file)) >= 0) {
         if (length > 0 && line[length - 1] == '\n') line[length - 1] = '\0';

@@ -8,7 +8,9 @@
  *   run    runs it in a child process the kernel locks down (namespaces, Landlock for files
  *          and the network, seccomp for system calls, resource limits, a time limit), and
  *          reports what it tried to do; --ask asks you before anything reaches outside.
- *   bytes  the same for raw machine code: bytes cut from a firmware image or a binary. */
+ *   bytes  the same for raw machine code: bytes cut from a firmware image or a binary.
+ *
+ * This file, sandbox.h, is used by check.c, main.c, run.c and system_call_names.c. */
 #ifndef EDIT_SANDBOX_H
 #define EDIT_SANDBOX_H
 
@@ -18,6 +20,7 @@
 
 /* The name this program was started by: "melbox" (edit_lang's other name for the sandbox, after
  * Mel Kaye) or "edit_sandbox". Every message uses it. */
+/* const is about the text. The pointer itself changes once, when main finds out the name. */
 extern const char *program_name;
 /* Like perror, with the program's name in front. */
 void system_error(const char *what);
@@ -35,6 +38,9 @@ void system_error(const char *what);
 #error "edit_sandbox runs on x86-64 and ARM64 Linux"
 #endif
 
+/* What you allowed. The paths are fixed arrays with a count, so there's nothing to free: the texts are the arguments of the command line,
+ * or belong to main.c, and stay until the end. The limits are int, because main.c only lets small numbers through (at most a day in
+ * seconds, and 1 TB in MB). */
 typedef struct {
     const char *read_paths[SANDBOX_MAX_PATHS];   /* --read PATH: may read (and run) */
     size_t      read_count;
@@ -50,6 +56,8 @@ typedef struct {
 } SandboxPolicy;
 
 /* system_call_names.c */
+/* long, because that's the type of a system call's number in C: syscall() takes one. It has a sign, so -1 can say that there's no such
+ * call. */
 const char *system_call_name(long number);
 long        system_call_number(const char *name);
 long        system_call_count(void);   /* numbers at or past this are newer than the table: refused (ENOSYS) */
@@ -59,6 +67,11 @@ int check_file(const char *path);
 
 /* run.c: 0 = stayed inside and finished, 1 = tried to reach outside,
  * 2 = crashed / failed / ran out of time, 3 = couldn't set up the sandbox */
+/* char **arguments isn't const, because execve wants its list that way. They're only passed on: a part of main's argv, with the count
+ * because these functions put their own two in front.
+ *
+ * long offset, length: places in a file are off_t in Linux, which is a long on the two machines that this runs on. A length of 0 means up
+ * to the end of the file. */
 int run_edit_file(const SandboxPolicy *policy, const char *edit_lang_path, const char *code_path, char **arguments, int argument_count);
 int run_machine_code(const SandboxPolicy *policy, const char *code_path, long offset, long length);
 

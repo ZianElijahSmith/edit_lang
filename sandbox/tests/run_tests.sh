@@ -71,6 +71,7 @@ has "check: rewrite can't be seen" "this check can't see that code" "$out"
 has "check: device note" "/dev, /sys or /proc" "$out"
 bad=$(edit_file bad 'def f( do')
 assert_eq "check: a parse error exits 2" "2" "$("$BIN" check "$bad" >/dev/null 2>&1; echo $?)"
+assert_eq "check: a pipe is an error, and says so" "only a file can be checked, and not a pipe" "$("$BIN" check <(echo 'print(1)') 2>&1 | sed 's/^[^ ]*: //')"
 
 # run: harmless code runs and says so
 out=$(run ../02_lists_by_hand.edit); code=$?

@@ -1,4 +1,6 @@
-/* The prompt: reads a line or a block, runs it, shows what came of it, and keeps going whatever happened. */
+/* The prompt: reads a line or a block, runs it, shows what came of it, and keeps going whatever happened.
+ *
+ * This file, prompt.c, is used by complete.c, library.c, main.c and trace.c. What they use is declared in edit.h and prompt.h. */
 #include "own_code.h"
 #include "prompt.h"
 #include "builtins.h"
@@ -47,6 +49,7 @@ typedef enum { COMMAND_FUNCTIONS, COMMAND_VARIABLES, COMMAND_BUILTINS, COMMAND_H
                COMMAND_TRACE, COMMAND_UNTRACE, COMMAND_CLEAR } Command;
 
 /* The first one of each kind is its name. The others are what people try, too. */
+/* The struct has no name, because nothing else needs one: this table is the only one of its kind. */
 static const struct { const char *name; Command command; } COMMANDS[] = {
     { "functions", COMMAND_FUNCTIONS }, { "function", COMMAND_FUNCTIONS },
     { "variables", COMMAND_VARIABLES }, { "variable", COMMAND_VARIABLES },
@@ -95,6 +98,7 @@ static void trim_end(char *text) {
 }
 
 /* Takes the first word out of line: "asm" from ":asm add". rest is what follows it. */
+/* char **rest: the answer is a place in "line", and not a copy. The commands cut their argument into pieces there, so it isn't const. */
 static bool take_word(char *line, char *word, size_t size, char **rest) {
     size_t length = 0;
     while (isalnum((unsigned char)line[length]) || line[length] == '_') length++;
@@ -125,11 +129,13 @@ static char *plain_name(char *text) {
 /* :history functions */
 static void list_functions(Runtime *rt) {
     int count = 0;
-    for (int i = 0; i < rt->cell_count; i++) {
+    for (size_t i = 0; i < rt->cell_count; i++) {
         CodeCell *cell = rt->cells[i];
         if (!cell->ast) continue;
         char who[EDIT_MAX_NAME + 16];
         snprintf(who, sizeof(who), "%s/%d", cell->name, cell->arity);
+        /* The casts are for printf, which can't see types and believes its format. %llu means unsigned long long, and uint64_t is another
+         * type of the same size on 64-bit Linux (unsigned long). %p means void *. */
         printf("  %-20s %sv%-4llu (%zu older) %5zu bytes @ %p%s%s\n",
                who, color(COLOR_INFO), (unsigned long long)cell->version, cell->history_count, cell->code_length, (void *)cell->code,
                cell->raw_patched ? " [raw-patched]" : "", color_end());
@@ -143,6 +149,7 @@ static void show_text(const char *text, bool whole) {
     printf("%s\"", color(COLOR_STRING));
     size_t shown = 0;
     for (; *text && (whole || shown < 60); text++) {
+        /* Without a sign: as char, the bytes of "é" would be negative on x86-64, so smaller than 32, and be shown as \xNN. */
         unsigned char c = (unsigned char)*text;
         if (c == '\n')                   fputs("\\n", stdout);
         else if (c == '\t')              fputs("\\t", stdout);
@@ -172,6 +179,7 @@ static void show_bytes(const char *bytes, size_t length, bool whole) {
 #define SHOWN_ITEMS 20    /* of a list or map at the prompt; print_value shows all of them */
 #define SHOWN_LEVELS 8    /* lists in lists. A list can hold itself, so there has to be an end */
 
+/* What show_item has to know, and the count that it keeps from one item to the next. rt_visit_collection passes it on as a void *. */
 typedef struct { bool whole, map; size_t count; int level; } Shown;
 
 static void show_part(int64_t value, bool whole, int level);
@@ -204,6 +212,7 @@ static void show_part(int64_t value, bool whole, int level) {
     const char *text = rt_known_text(value);
     size_t length;
     if (text) show_text(text, whole);
+    /* A word becomes an address by way of uintptr_t: first a number of the size of an address, then the address. */
     else if (rt_known_bytes(value, &length)) show_bytes((const char *)(uintptr_t)value, length, whole);
     else if (kind == HANDED_LIST || kind == HANDED_MAP) {
         bool map = kind == HANDED_MAP;
@@ -258,7 +267,7 @@ static void list_variables(Runtime *rt) {
         printf("  %s = ", rt->variables[i]->name);
         show_word(rt->variables[i]->value);
     }
-    for (int i = 0; i < rt->attr_count; i++) {
+    for (size_t i = 0; i < rt->attr_count; i++) {
         printf("  %s@%s%s = ", color(COLOR_ATTRIBUTE), rt->attrs[i]->name, color_end());
         show_word(rt->attrs[i]->table[1]);
     }
@@ -277,7 +286,7 @@ static void show_replaced(Runtime *rt, const char *name, int arity, bool existed
     }
     char who[EDIT_MAX_NAME + 16];
     snprintf(who, sizeof(who), "%s", name);
-    for (int i = 0; i < rt->cell_count; i++) {
+    for (size_t i = 0; i < rt->cell_count; i++) {
         if (rt->cells[i] != cell && rt->cells[i]->ast && strcmp(rt->cells[i]->name, name) == 0) snprintf(who, sizeof(who), "%s/%d", name, arity);
     }
     show_info("%s is now version %llu (:revert %s goes back)", who, (unsigned long long)cell->version, who);
@@ -319,7 +328,7 @@ static void load(Runtime *rt, char *path) {
     bool in_home = path[0] == '~' && path[1] == '/' && home;
     snprintf(full, sizeof(full), "%s%s", in_home ? home : "", in_home ? path + 1 : path);
     int before = 0, after = 0;
-    for (int i = 0; i < rt->cell_count; i++) before += rt->cells[i]->ast != NULL;
+    for (size_t i = 0; i < rt->cell_count; i++) before += rt->cells[i]->ast != NULL;
     bool ok = rt_run_file(rt, full, false, NULL, error, sizeof(error));
     start_new_line();
     if (!ok && show_exit(rt)) return;
@@ -330,7 +339,7 @@ static void load(Runtime *rt, char *path) {
         show_error(message);
         return;
     }
-    for (int i = 0; i < rt->cell_count; i++) after += rt->cells[i]->ast != NULL;
+    for (size_t i = 0; i < rt->cell_count; i++) after += rt->cells[i]->ast != NULL;
     if (after > before) show_info("loaded %s (%d new function%s: :history functions lists them)", full, after - before, after - before == 1 ? "" : "s");
     else show_info("loaded %s", full);
 }
@@ -338,8 +347,8 @@ static void load(Runtime *rt, char *path) {
 /* ":history" alone: what there is to choose from */
 static void offer_histories(Runtime *rt) {
     int functions = 0;
-    for (int i = 0; i < rt->cell_count; i++) functions += rt->cells[i]->ast != NULL;
-    size_t variables = rt->variable_count + (size_t)rt->attr_count;
+    for (size_t i = 0; i < rt->cell_count; i++) functions += rt->cells[i]->ast != NULL;
+    size_t variables = rt->variable_count + rt->attr_count;
     const char *start = color(COLOR_COMMAND), *end = color_end();
     printf("  %s:history%s functions   the functions you made (%d)\n", start, end, functions);
     printf("  %s:history%s variables   your variables and @attributes (%zu)\n", start, end, variables);
@@ -362,7 +371,7 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
     if (!*argument) {
         size_t used = (size_t)snprintf(error, sizeof(error), "which function? For example :%s ", command_name(command));
         int count = 0;
-        for (int i = 0; i < rt->cell_count && used < sizeof(error) - 100; i++) {
+        for (size_t i = 0; i < rt->cell_count && used < sizeof(error) - 100; i++) {
             const CodeCell *cell = rt->cells[i];
             if (!cell->ast) continue;
             if (count == 0) used += (size_t)snprintf(error + used, sizeof(error) - used, "%s", cell->name);
@@ -375,6 +384,8 @@ static void run_function_command(Runtime *rt, Command command, char *argument) {
     }
     char *name = plain_name(argument);
     const TopVariable *variable = rt_find_cell_by_name(rt, name) ? NULL : rt_find_variable(rt, name);
+    /* A func has no name. Its value is the address of its machine code, and the functions below take that in place of a name
+     * (rt_resolve_cell finds out which of the two it is). So from here on "name" may not be a text, although its type says so. */
     if (variable && rt_func_cell(variable->value)) name = (char *)(uintptr_t)variable->value;   /* f = func x -> x end, and :source f */
     OwnCode own;
     char why[320];
@@ -447,6 +458,7 @@ static void show_running(const char *search) {
 static void show_file(char *argument) {
     char full[4096], error[600];
     bool quoted = *argument == '"';
+    /* A bool in a sum is 0 or 1, so this goes past the quote if there is one. */
     char *path = argument + quoted, *what = path + strcspn(path, quoted ? "\"" : " \t");
     if (*what) *what++ = '\0';
     what += strspn(what, " \t");
@@ -465,6 +477,8 @@ static void clear_window(void) {
     fflush(stdout);
 }
 
+/* "line" is a copy of what was typed, because it's cut into pieces with zeros. "argument" is a place in that copy, so it isn't freed, and
+ * it's gone when line is. "word" is an array of its own: "line" keeps the word too, but without a 0 behind it. */
 typedef struct {
     char    *line;       /* the caller frees it */
     char     word[EDIT_MAX_NAME];
@@ -612,6 +626,7 @@ static void run_code(Runtime *rt, const char *source) {
     if (!rt->syntax->parse(source, &program, error, sizeof(error))) { show_error(error); return; }
 
     size_t count = program.def_count;
+    /* The names are copied: running the program hands its tree over to the cells, and what "program" pointed to may be gone afterwards. */
     struct { char name[EDIT_MAX_NAME]; int arity; bool existed; } *defined = calloc(count + 1, sizeof(*defined));
     for (size_t i = 0; i < count && defined; i++) {
         const FnDef *fn = program.defs[i];
@@ -643,6 +658,8 @@ static void run_code(Runtime *rt, const char *source) {
 
 /* edit_lang itself crashed: leave the terminal usable, and say what may have happened. */
 static void dying(int signal_number) {
+    /* An array and not a pointer, so that sizeof gives the length of the text (and the 0, so - 1). In a handler for a crash, only a few
+     * functions are safe to call. write is one of them, and printf isn't. */
     static const char message[] = "\nedit: edit_lang's own memory is damaged, so it can't go on. Storing outside of allocated memory can do that.\n";
     line_editor_restore();
     ssize_t ignored = write(STDERR_FILENO, message, sizeof(message) - 1);

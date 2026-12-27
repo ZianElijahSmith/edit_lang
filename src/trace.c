@@ -3,16 +3,21 @@
  * Every call in edit goes through the function's trampoline. While f is traced, its trampoline goes to a small stub instead
  * of the code. The stub calls rt_traced_call with the same values and the function behind them, and that calls the code.
  * So nothing has to stop the program, as a debugger does, and a function that isn't traced isn't any slower. The code is
- * looked up at each call: a function that's altered while it's traced stays traced. */
+ * looked up at each call: a function that's altered while it's traced stays traced.
+ *
+ * This file, trace.c, is used by arm64.c, codegen.c and runtime.c. What they use is declared in edit.h. */
 #include "edit.h"
 #include "colors.h"
 
 #include <stdlib.h>
 
+/* The address of a compiled function, as C can call it. It always gets six values, also when the function takes fewer: they're in
+ * registers, and a function doesn't look at those that it has no parameter for. So one type is enough for all of them. */
 typedef int64_t (*Code)(int64_t, int64_t, int64_t, int64_t, int64_t, int64_t);
 
 /* For the calls that haven't come back yet, where each one is on the stack. An error jumps out of calls without telling
- * anyone; the next call is then in a place that those had, and they're dropped. */
+ * anyone; the next call is then in a place that those had, and they're dropped.
+ * uintptr_t and not void *, because these places are only compared. What was there can be gone already, so nobody may read it. */
 static uintptr_t *g_calls;
 static size_t     g_depth, g_room;
 
@@ -30,6 +35,7 @@ static void start_line(size_t depth) {
  * or a throw some calls never came back. Those are taken off the list first: a call that's still going on is always at a higher address on the
  * stack than this one. */
 int64_t rt_traced_call(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, CodeCell *cell) {
+    /* six parameters can't be gone through with a loop, an array can */
     const int64_t values[EDIT_MAX_ARGS] = { a, b, c, d, e, f };
     uintptr_t here = (uintptr_t)__builtin_frame_address(0);
     while (g_depth > 0 && g_calls[g_depth - 1] <= here) g_depth--;
@@ -59,6 +65,8 @@ int64_t rt_traced_call(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, in
     start_line(depth);
     printf("%s=>%s ", color(COLOR_RESULT), color_end());
     show_value(result, false);
+    /* %llu wants an unsigned long long. A uint64_t is an unsigned long here: as wide, but another type for the compiler, so it has to be
+     * said */
     if (cell->version != version) printf("%s   (%s is version %llu now)%s", color(COLOR_INFO), cell->name, (unsigned long long)cell->version, color_end());
     putchar('\n');
     rt_line_ended();

@@ -7,7 +7,9 @@
  *      edit_lang for that one, from a folder named "targets".
  *
  * And when such a program starts, main() calls built_open. From then on runtime.c takes the program's files out of the image, and nothing
- * has to be read or compiled. */
+ * has to be read or compiled.
+ *
+ * This file, build.c, is used by main.c and packages.c. What they use is declared in build.h. */
 #include "build.h"
 #include "backend.h"
 #include "builtins.h"
@@ -38,6 +40,8 @@ const char *built_open(Runtime *rt, char *error, size_t error_size) {
 
 /* ---------- The files of the program ---------- */
 
+/* const, because the first file's texts belong to the command line. Those of the others are new memory, but nobody frees them: they're
+ * needed until the program is made, and then edit_lang ends. */
 typedef struct {
     const char *name;    /* from the folder of the first file: "lib/tools.edit"; or from the root folder: "/home/..." */
     const char *place;   /* where it is on this computer */
@@ -57,7 +61,9 @@ static void add_file(BuiltFile file) {
 /* Two things that a program can ask about itself while it runs. If it does, they have to go in too. */
 static bool g_uses_source, g_uses_listings;
 
-/* A call in one of the files. When all files are compiled, warn_about_calls looks if there's such a function. */
+/* A call in one of the files. When all files are compiled, warn_about_calls looks if there's such a function.
+ * callee is a copy in the struct itself: the tree that the name comes from is freed as soon as its file is compiled. The name of the file
+ * stays, so there an address is enough. */
 typedef struct {
     char        callee[EDIT_MAX_NAME];
     int         arity, line;
@@ -81,7 +87,8 @@ static char *join_text(const char *a, size_t length, const char *b) {
     return made;
 }
 
-/* "lib/./a/../tools.edit" -> "lib/tools.edit". "../tools.edit" keeps its dots: it's outside the folder of the program. */
+/* "lib/./a/../tools.edit" -> "lib/tools.edit". "../tools.edit" keeps its dots: it's outside the folder of the program.
+ * The text is changed where it is. That works because the result is never longer. */
 static void shorten(char *name) {
     char *end = name + (name[0] == '/'), *start = end;
     for (const char *part = end; *part;) {
@@ -216,7 +223,9 @@ static void warn_about_calls(Runtime *rt) {
     }
 }
 
-/* Looks for load_file, import, source and calls everywhere in a tree. */
+/* Looks for load_file, import, source and calls everywhere in a tree.
+ * context is a Search. It's a void * because expr_each_child takes any function like this one, and hands it an address that only the
+ * function itself understands. */
 static void search_tree(void *context, const Expr *expr) {
     if (!expr) return;
     if (expr->kind == EXPR_CALL) {
@@ -230,7 +239,9 @@ static void search_tree(void *context, const Expr *expr) {
 }
 
 /* Reads file number "index", puts the files that it loads on the list, and compiles it without running it. Then the same with those files: in the
- * order in which they'd be loaded when the program runs, because a file can use what the ones before it made. */
+ * order in which they'd be loaded when the program runs, because a file can use what the ones before it made.
+ * It takes the number of the file and not a BuiltFile *: the list grows meanwhile, and realloc can move it. An old address would then point
+ * to memory that's gone. */
 static bool compile_file(Runtime *rt, size_t index) {
     char error[512];
     char *text = NULL;
@@ -297,6 +308,7 @@ static bool same_file(const char *a, const char *b) {
 /* Writes the file under another name first and then renames it. So there's never half a program, and one that's running can be replaced. */
 static bool write_file(const char *output, const uint8_t *bytes, size_t length, char *error, size_t error_size) {
     char other[PATH_MAX + 32];
+    /* a pid_t has no letter of its own in printf, so it goes in as a long */
     snprintf(other, sizeof(other), "%s.%ld.tmp", output, (long)getpid());
     int file = open(other, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0777);
     FILE *to = file >= 0 ? fdopen(file, "wb") : NULL;

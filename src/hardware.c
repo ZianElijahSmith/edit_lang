@@ -1,6 +1,8 @@
 /* What this computer is made of: hardware_info for programs, :hardware and :locations for the prompt.
  * Linux tells it in small files, most of them in /sys. Here they're only read, and none of them needs root.
- * What a computer doesn't tell is 0, "" or an empty list. Serial numbers are left out: people share this. */
+ * What a computer doesn't tell is 0, "" or an empty list. Serial numbers are left out: people share this.
+ *
+ * This file, hardware.c, is used by builtins.c and prompt.c. What they use is declared in edit.h and prompt.h. */
 #include "edit.h"
 #include "colors.h"
 #include "prompt.h"
@@ -18,6 +20,13 @@
 
 /* ---------- Reading ---------- */
 
+/* The numbers are long long, because atoll gives that and %lld prints it, and a disk has more bytes than an int can count. They become
+ * words of edit, which have the same 64 bits.
+ *
+ * The texts are arrays in the struct, so that one free for the list is enough. What's longer is cut off. Only Disk.kind is an address: it's
+ * always one of two texts in this file.
+ *
+ * vendor and device are 16 bits wide on PCI and USB. An unsigned holds that, and it's what %04x prints. */
 typedef struct { int level; char kind[16]; long long size, line; } Cache;
 typedef struct { char name[96]; long long degrees; } Temperature;
 typedef struct { char name[32], model[96]; const char *kind; long long size; } Disk;
@@ -38,6 +47,8 @@ typedef struct {
 /* Room for one more in a list, filled with 0 */
 #define ONE_MORE(list, count) (list = one_more(list, count, sizeof(*(list))), &(list)[(count)++])
 /* Makes room for one more item in a list, 16 at a time. */
+/* void *: it works for a list of anything. That's why it's told how big an item is, and why ONE_MORE asks sizeof(*(list)). The cast to
+ * char * is for counting in bytes, because C has no sums with a void *. The list can move, so the new address is the answer. */
 static void *one_more(void *list, size_t count, size_t size) {
     if (count % 16 == 0) list = realloc(list, (count + 16) * size);
     if (!list) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
@@ -73,6 +84,7 @@ static bool read_small(char *buffer, size_t size, const char *format, ...) {
 
 /* The names in a folder, in the order a person expects: 2-7 before 2-10. But 0000:00:14.0, on PCI, is hex: there
  * the letters come after the digits. The caller frees. */
+/* Outside of the functions, because scandir calls by_place itself and has no way to pass something on to it. */
 static bool g_hex_names;
 /* Compares names so that disk2 comes before disk10. */
 static int compare_places(const char *a, const char *b) {
@@ -98,6 +110,8 @@ static int by_place(const struct dirent **a, const struct dirent **b) {
 static int not_hidden(const struct dirent *entry) { return entry->d_name[0] != '.'; }
 
 /* The names in a folder, sorted. */
+/* struct dirent ***names, from the right: one * because it's an answer that's written to the caller's variable. That variable is a
+ * struct dirent **: a list of addresses, one for each name. scandir makes the list and every name with malloc, so free_names frees both. */
 static size_t names_in(const char *folder, struct dirent ***names) {
     int count = scandir(folder, names, not_hidden, by_place);
     if (count >= 0) return (size_t)count;
@@ -219,6 +233,7 @@ static void read_processor(Hardware *all) {
     }
     clean_text(all->processor);
 
+    /* long, because sysconf gives that, and -1 if it doesn't know. */
     long there = sysconf(_SC_NPROCESSORS_CONF);
     all->threads = sysconf(_SC_NPROCESSORS_ONLN);
     long long *seen = one_more(NULL, 0, sizeof(*seen) * (size_t)(there > 0 ? there : 1));   /* package and core, once each */
@@ -457,6 +472,7 @@ int64_t rt_builtin_hardware_info(Runtime *rt) {
 /* 500107862016 becomes "465.8 GB". */
 static const char *size_text(long long bytes, char *buffer, size_t size) {
     static const char *const UNITS[] = { "bytes", "KB", "MB", "GB", "TB", "PB" };
+    /* Only for showing: 465.8 needs a point. A double is exact up to 2 to the 53rd, which is 8 PB. */
     double value = (double)bytes;
     size_t unit = 0;
     while (value >= 1024 && unit < 5) { value /= 1024; unit++; }

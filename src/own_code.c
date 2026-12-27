@@ -4,7 +4,9 @@
  * - Where a function starts is in the table of builtins.c.
  * - How long it is, is in the program's list for unwinding (.eh_frame), which is there even when the names were stripped.
  * - Names of what it calls come from the program file (.symtab), if they're there, and from the list of what it takes from
- *   the C library. Without a name the address is shown. */
+ *   the C library. Without a name the address is shown.
+ *
+ * This file, own_code.c, is used by prompt.c and runtime.c. What they use is declared in own_code.h. */
 #include "own_code.h"
 #include "colors.h"
 #include "disassemble.h"
@@ -21,6 +23,8 @@
 
 /* ---------- The program in memory ---------- */
 
+/* What's only calculated with is a uintptr_t, and what's read is a pointer. ElfW(Dyn) is Elf64_Dyn on a 64-bit system and Elf32_Dyn on a
+ * 32-bit one. */
 typedef struct {
     uintptr_t      inside;   /* in: an address in the program */
     uintptr_t      base;
@@ -29,15 +33,19 @@ typedef struct {
     const ElfW(Dyn)  *dynamic;
     const ElfW(Phdr) *parts;
     int            part_count;
-} Image;
+} OwnFile;
 
-/* Linux calls this for every file in memory (the program, and each library). It looks for the one that this function itself is in. */
+/* Linux calls this for every file in memory (the program, and each library). It looks for the one that this function itself is in.
+ * dl_iterate_phdr decides what this function looks like: an int as its answer (1: stop looking), and a void * for whatever the caller wants
+ * to get to it, here an OwnFile. */
 static int find_image(struct dl_phdr_info *info, size_t size, void *data) {
     (void)size;
-    Image *image = data;
+    OwnFile *image = data;
     bool here = false;
     for (int i = 0; i < info->dlpi_phnum; i++) {
         const ElfW(Phdr) *part = &info->dlpi_phdr[i];
+        /* one comparison for "not before the start, and not after the end". These numbers have no sign: before the start, the difference
+         * isn't negative but very big */
         if (part->p_type == PT_LOAD && image->inside - (info->dlpi_addr + part->p_vaddr) < part->p_memsz) here = true;
     }
     if (!here) return 0;
@@ -53,8 +61,8 @@ static int find_image(struct dl_phdr_info *info, size_t size, void *data) {
 }
 
 /* Where this program is in memory. Found once, then kept. */
-static const Image *the_image(void) {
-    static Image image;
+static const OwnFile *the_image(void) {
+    static OwnFile image;
     if (!image.inside) {
         image.inside = (uintptr_t)the_image;
         dl_iterate_phdr(find_image, &image);
@@ -62,13 +70,15 @@ static const Image *the_image(void) {
     return &image;
 }
 
-/* Reads 4 bytes as a number, wherever they are. */
+/* Reads 4 bytes as a number, wherever they are.
+ * With a sign, because most of them are distances, and those can go backwards. memcpy and not *(int32_t *)place, because C only allows that
+ * at a multiple of 4. For the compiler it's one load all the same. */
 static int32_t number_at(const uint8_t *place) { int32_t number; memcpy(&number, place, sizeof(number)); return number; }
 
 /* The bytes a function has, or 0. Each entry of the list is two distances from the list itself: to the function, and to what
  * is known about it: its own length, whose it is, the function again (as a distance from there) and the function's length. */
 static size_t function_length(uintptr_t address) {
-    const Image *image = the_image();
+    const OwnFile *image = the_image();
     const uint8_t *frames = image->frames;
     if (!frames || image->frames_size < 12 || frames[0] != 1 || frames[2] != 0x03 || frames[3] != 0x3b) return 0;
     size_t low = 0, high = (uint32_t)number_at(frames + 8);
@@ -76,6 +86,7 @@ static size_t function_length(uintptr_t address) {
     while (low < high) {
         size_t middle = (low + high) / 2;
         const uint8_t *entry = frames + 12 + middle * 8;
+        /* first as wide as an address and with its sign (intptr_t), then without: -16 becomes the big number that a sum goes around with */
         uintptr_t start = (uintptr_t)frames + (uintptr_t)(intptr_t)number_at(entry);
         if (start == address) {
             const uint8_t *about = frames + number_at(entry + 4);
@@ -91,7 +102,7 @@ static size_t function_length(uintptr_t address) {
 
 /* What the program takes from a library through this slot of its list of addresses: "printf" */
 static const char *slot_name(uintptr_t slot) {
-    const Image *image = the_image();
+    const OwnFile *image = the_image();
     const ElfW(Rela) *lists[2] = { NULL, NULL };
     size_t sizes[2] = { 0, 0 };
     const ElfW(Sym) *symbols = NULL;
@@ -153,6 +164,7 @@ static bool read_symbols(const char *path, Symbols *found) {
 
 /* The names in the program file, read when they're needed first. */
 static const Symbols *the_symbols(void) {
+    /* static: the callers get the address of this one, and the file is only read the first time */
     static Symbols found;
     static bool looked;
     if (looked) return &found;
@@ -180,7 +192,7 @@ static const char *symbol_name(uintptr_t address) {
 
 /* 1 if this address is in a part of the program that can be read: "how" are the PF_ flags it must have, "not" those it mustn't */
 static bool in_the_program(uintptr_t address, size_t *left, unsigned how, unsigned not) {
-    const Image *image = the_image();
+    const OwnFile *image = the_image();
     for (int i = 0; i < image->part_count; i++) {
         const ElfW(Phdr) *part = &image->parts[i];
         uintptr_t from = image->base + part->p_vaddr;
@@ -200,6 +212,8 @@ static const char *library_name(uintptr_t jump) {
     if ((uint32_t)number_at(code) == 0xd503245f) code += 4;   /* bti c */
     uint32_t page = (uint32_t)number_at(code), load = (uint32_t)number_at(code + 4);
     if ((page & 0x9f00001f) != 0x90000010 || (load & 0xffc003ff) != 0xf9400211) return NULL;   /* adrp x16, page; ldr x17, [x16, #n] */
+    /* 19 bits with a sign. They're pushed up until their sign is the sign of all 64 bits (without a sign, or C doesn't define it), and come
+     * down again as an int64_t, which copies the sign on the way: two places less, for the two bits that belong below them */
     int64_t distance = ((int64_t)((uint64_t)(page >> 5 & 0x7ffff) << 45) >> 43 | (page >> 29 & 3)) * 4096;
     return slot_name(((uintptr_t)code & ~(uintptr_t)4095) + (uintptr_t)distance + (load >> 10 & 0xfff) * 8);
 #else
@@ -252,6 +266,7 @@ static int list_calls(const char *name, char *buffer, size_t size) {
 
 /* The machine code of a builtin. If it can take different numbers of values, it's several functions, and name/count says which. */
 OwnAnswer own_code_find(const char *name, OwnCode *own, char *error, size_t error_size) {
+    /* static: own->builtin keeps its address after this function is left */
     static const Builtin PATCH = { "patch_hex", 3, true, (AnyFunction)rt_builtin_patch_byte, "rt_builtin_patch_byte" };   /* patch_byte and poke too: called for every byte */
     if (!name || !rt_could_be_address((int64_t)(uintptr_t)name) || rt_func_cell((int64_t)(uintptr_t)name)) return OWN_NOT;
     char base[EDIT_MAX_NAME], calls[160];
@@ -271,7 +286,7 @@ OwnAnswer own_code_find(const char *name, OwnCode *own, char *error, size_t erro
         if (!exact && count > 1) { snprintf(error, error_size, "more than one function is named %s: say which one (%s)", base, calls); return OWN_UNCLEAR; }
         own->builtin = exact ? find_builtin_call(base, (size_t)(slash[1] - '0')) : find_builtin(base);
     }
-    if (exact && (!own->builtin || own->builtin->arity != (size_t)(slash[1] - '0'))) {
+    if (exact && (!own->builtin || own->builtin->arity != slash[1] - '0')) {
         if (is_patch_name(base)) snprintf(calls, sizeof(calls), ":%s/3", base);
         snprintf(error, error_size, "unknown function :%s (there's %s)", name, calls);
         return OWN_UNCLEAR;
@@ -294,26 +309,26 @@ OwnAnswer own_code_find(const char *name, OwnCode *own, char *error, size_t erro
 #endif
 
 void own_code_instruction(const uint8_t *code, size_t left, char *text, size_t size) {
-    Instruction now = { .bytes = code, .left = left, .address = (uintptr_t)code, .target = -1 };
+    Instruction now = { .bytes = code, .left = left, .address = (uintptr_t)code, .target = NO_TARGET };
     if (DECODE(&now)) snprintf(text, size, "%s", now.text);
     else snprintf(text, size, "(no instruction)");   /* ARM64: a number behind the function */
 }
 
 /* Shows that code, with the names of what it calls. */
 void own_code_show(const OwnCode *own) {
-    printf("%s--- " EDIT_MACHINE_NAME " [%s/%zu, one of edit's own, in C: %s, %zu bytes @ %p] ---%s\n", color(COLOR_INFO), own->builtin->name, own->builtin->arity,
+    printf("%s--- " EDIT_MACHINE_NAME " [%s/%d, one of edit's own, in C: %s, %zu bytes @ %p] ---%s\n", color(COLOR_INFO), own->builtin->name, own->builtin->arity,
            own->builtin->label, own->length, (const void *)own->code, color_end());
     uintptr_t start = (uintptr_t)own->code;
 #if defined(__aarch64__)
     uint64_t pages[32] = { 0 };
 #endif
     for (size_t at = 0, length; at < own->length && !rt_stop_wanted(); at += length) {
-        Instruction now = { .bytes = own->code + at, .left = own->length - at, .address = start + at, .target = -1 };
+        Instruction now = { .bytes = own->code + at, .left = own->length - at, .address = start + at, .target = NO_TARGET };
         char text[320];
         length = DECODE(&now);
-        if (!length) { length = SMALLEST; now.text_length = 0; now.target = -1; instruction_say(&now, SMALLEST == 4 ? ".word 0x%08x" : ".byte 0x%02x", SMALLEST == 4 ? (unsigned)number_at(now.bytes) : now.bytes[0]); }
+        if (!length) { length = SMALLEST; now.text_length = 0; now.target = NO_TARGET; instruction_say(&now, SMALLEST == 4 ? ".word 0x%08x" : ".byte 0x%02x", SMALLEST == 4 ? (unsigned)number_at(now.bytes) : now.bytes[0]); }
         snprintf(text, sizeof(text), "%s", now.text);
-        uintptr_t target = now.target < 0 ? 0 : (uintptr_t)now.target;
+        uintptr_t target = now.target == NO_TARGET ? 0 : (uintptr_t)now.target;
         Purpose purpose = now.flow != FLOW_DATA ? GOES_THERE : strncmp(text, "lea ", 4) == 0 ? MAKES_THE_ADDRESS : USES_WHAT_IS_THERE;
 #if defined(__aarch64__)
         uintptr_t made = (uintptr_t)arm64_second_step(pages, &now);
@@ -323,7 +338,7 @@ void own_code_show(const OwnCode *own) {
 #endif
         char *shown = purpose == GOES_THERE && target - start < own->length ? strstr(text, " 0x") : NULL;
         for (char *next = shown; next; next = strstr(next + 1, " 0x")) shown = next;
-        if (shown && now.target >= 0) snprintf(shown, sizeof(text) - (size_t)(shown - text), " +0x%zx", (size_t)(target - start));   /* a jump inside the function */
+        if (shown && now.target != NO_TARGET) snprintf(shown, sizeof(text) - (size_t)(shown - text), " +0x%zx", (size_t)(target - start));   /* a jump inside the function */
         else if (target) add_note(text, sizeof(text), target, purpose);
         printf("  %s+0x%03zx:%s ", color(COLOR_INFO), at, color_end());
         for (size_t k = 0; k < 10 || k < length; k++) { if (k < length) printf("%02x ", now.bytes[k]); else fputs("   ", stdout); }

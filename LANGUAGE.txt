@@ -961,7 +961,8 @@ Looking for traces (forensics)
   find_files(file)            files inside it, also deleted ones: a list of maps with
                               "offset", "length" (0: not known) and "type"
   disk_partitions(file)       a list of maps with "number", "start" and "length" (in
-                              bytes), "type" and "name"
+                              bytes), "type" and "name". A damaged table can say
+                              something impossible: then "start" is -1
   find_pattern(file, pattern) every place with these bytes. "7f 45 ?? 4?": hex, and ?
                               is any digit
   find_wide_texts(binary)     find_texts for texts with two bytes for each letter, as

@@ -12,6 +12,8 @@ Inspired by Mel Kaye, who wrote self-rewriting programs in raw hexadecimal on th
 
 Edit_lang uses Elixir like syntax and compiles straight to native machine code (x86-64, or ARM64 on a Raspberry Pi or an Android phone), no bytecode interpreter, no hidden type tags, and no guessing what a word means.
 
+Like Perl, Edit_lang believes that **there is more than one way to do it**. You can write a choice as an `if`, a `cond`, a `case` or a function with several definitions, and change a running function as source code, as a tree or as single bytes. Take the way that fits your program and your head.
+
 You can rewrite functions at the language level while they run **at runtime**, or read and patch your own live machine code byte by byte and bit by bit **without re-compiling**.
 
 For example, this function does its work once, and then replaces itself with the answer:
@@ -570,6 +572,8 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 **Start at [src/edit.h](src/edit.h).** Its first comment is a map: what happens to a line of code, what each file is for, the words that are used everywhere, and where to make common changes. Then read the structs `Expr`, `FnDef`, `CodeCell` and `Runtime` in the same file. After that, every other file makes sense on its own, and each one starts with a comment about its part.
 
 - To follow one path from start to end, take `print(1 + 2)`: `elixir_tokenize` and `eparse_binary` in `src/syntax_elixir.c`, then `emit_expr_inner` in `src/codegen.c` (`EXPR_CALL`, `EXPR_BINARY`), then `rt_builtin_print` in `src/runtime.c`.
+- Near the top of each file is a line such as "This file, table.c, is used by disassemble.c, elf.c and hardware.c. What they use is declared in table.h." These are the files to open next to it. The lines are made from the compiled files, so they're exact. When a change makes one of them wrong, `make test` says so, and `make used-by` writes them again.
+- Why a value is a `uint8_t *`, a `size_t` or an `int64_t` is explained in `src/edit.h`, under "Why the values have the types they have". Comments at the declarations say what's special there.
 - The easiest first change is a new builtin. [EXTENDING.txt](EXTENDING.txt), section 6, shows every step.
 - `NOTES.md` says why things are the way they are. Read the part about what you want to change.
 - `make test` runs everything. If you changed C code, run `make test-memory` too.
@@ -617,6 +621,7 @@ Storing past the end of a block isn't checked: Edit writes where you tell it to.
 | `src/help.c` | The short lines behind `:help`, and the hints in error messages |
 | `src/help_details.c` | The longer text and the example of `:help NAME` (the tests run every example) |
 | `tests/run_tests.sh`, `tests/prompt.py` | Test suite (`make test` runs it and the sandbox's); `prompt.py` types at a real terminal |
+| `tests/used_by.py` | Checks and writes the "is used by" lines in the source (`make used-by`) |
 | `packages/evidence/` | A package that comes with Edit_lang, and an example for writing one |
 | `web_documentation/` | The tutorial, as web pages: open `index.html`. 21 chapters; the last ones are challenges, their answers, and where to go next |
 | `sandbox/` | `edit_sandbox` (also `melbox`): `check`, `run`, `bytes` (its own `src/`, `tests/`, `Makefile`; shares Edit's parser) |

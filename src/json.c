@@ -1,4 +1,6 @@
-/* JSON: json_to_value makes lists, maps, texts and numbers of it, and value_to_json writes them again. */
+/* JSON: json_to_value makes lists, maps, texts and numbers of it, and value_to_json writes them again.
+ *
+ * This file, json.c, is used by builtins.c. What they use is declared in edit.h. */
 #include "edit.h"
 
 #include <ctype.h>
@@ -10,7 +12,8 @@
 #define CALLER __builtin_return_address(0)
 #define DEEPEST 1000   /* lists in lists */
 
-/* What a word can't say: 1 is 1, and not true. These three texts have an address of their own, that value_to_json knows. */
+/* What a word can't say: 1 is 1, and not true. These three texts have an address of their own, that value_to_json knows.
+ * That's why they're arrays: for a const char * to "true", the compiler may use the same bytes as for another "true" in the program. */
 static char TRUE_WORD[] = "true", FALSE_WORD[] = "false", NULL_WORD[] = "null";
 
 /* true, false and null in JSON are three fixed words. They're handed out as if written in the program, so nothing ever frees them. */
@@ -24,7 +27,9 @@ int64_t rt_builtin_json_null(void)  { return json_word(NULL_WORD); }
 
 /* ---------- Reading ---------- */
 
-typedef struct { Runtime *rt; const char *start, *at; char why[160]; } Reader;
+/* Where the reading is. It moves with "at", an address and not a number, because the text stays where it is. "why" is a fixed array: a
+ * message that would be longer is cut off, and there's nothing to free when the reading ends in the middle. */
+typedef struct { Runtime *rt; const char *at; char why[160]; } Reader;
 
 static bool wrong(Reader *in, const char *format, ...) __attribute__((format(printf, 2, 3)));
 /* Notes the first thing that's wrong, and gives false, so that "return wrong(...)" ends the reading. */
@@ -47,7 +52,8 @@ static bool expected(Reader *in, const char *what) {
 /* Skips spaces and new lines, which may be between any two things in JSON. */
 static void skip_blank(Reader *in) { in->at += strspn(in->at, " \t\r\n"); }
 
-/* Writes a letter's number (its Unicode code point) as UTF-8: 1 to 4 bytes. */
+/* Writes a letter's number (its Unicode code point) as UTF-8: 1 to 4 bytes. The highest number is 10ffff, 21 bits: so 32 are enough, and
+ * 16, as in a \u, are not. */
 static size_t put_letter(char *out, uint32_t code) {
     if (code < 0x80) { out[0] = (char)code; return 1; }
     if (code < 0x800) { out[0] = (char)(0xc0 | code >> 6); out[1] = (char)(0x80 | (code & 0x3f)); return 2; }
@@ -56,7 +62,8 @@ static size_t put_letter(char *out, uint32_t code) {
     return 4;
 }
 
-/* Reads the four hex digits of \u00e9. */
+/* Reads the four hex digits of \u00e9. The answer goes to *code, because every number, also 0, can be one: the bool says whether it is.
+ * isxdigit and its family take 0 to 255, and a char can be negative: hence (unsigned char). */
 static bool four_digits(const char *at, uint32_t *code) {
     *code = 0;
     for (int i = 0; i < 4; i++) {
@@ -95,7 +102,8 @@ static bool read_text(Reader *in, int64_t *out) {
     return true;
 }
 
-/* Reads a number. With a point or an e it becomes a decimal, else a whole number. */
+/* Reads a number. With a point or an e it becomes a decimal, else a whole number. *out is a word in both cases: a decimal goes in with
+ * its bits as they are (word_of), and one that's too long as the address of a text. */
 static bool read_number(Reader *in, int64_t *out) {
     const char *c = in->at + (*in->at == '-');
     size_t digits = strspn(c, "0123456789");
@@ -188,7 +196,7 @@ static bool read_value(Reader *in, int64_t *out, int depth) {
 /* json_to_value(text). After the value nothing but spaces may follow. If something's wrong, what was made so far is freed before the error. */
 int64_t rt_builtin_json_to_value(Runtime *rt, const char *text) {
     if (!rt_is_text((int64_t)(uintptr_t)text)) { rt_error(rt, CALLER, "json_to_value takes a text"); return 0; }
-    Reader in = { .rt = rt, .start = text, .at = text };
+    Reader in = { .rt = rt, .at = text };
     int64_t value = 0;
     bool ok = read_value(&in, &value, 0);
     if (ok) {
@@ -207,6 +215,8 @@ int64_t rt_builtin_json_to_value(Runtime *rt, const char *text) {
 
 /* ---------- Writing ---------- */
 
+/* Where the writing is. "map" and "first" belong to the list or map that's being written now, so write_value has to put "map" back after
+ * an inner one. "out" is a FILE *, although nothing goes to a file: with that, fprintf and fputs can write into memory. */
 typedef struct { FILE *out; char why[160]; int depth; bool map, first; } Writer;
 
 static void write_value(Writer *to, int64_t value);
@@ -215,7 +225,7 @@ static void write_value(Writer *to, int64_t value);
 static void write_text(Writer *to, const char *text, size_t length) {
     fputc('"', to->out);
     for (size_t i = 0; i < length; i++) {
-        unsigned char c = (unsigned char)text[i];
+        unsigned char c = (unsigned char)text[i];   /* as a char, an é would be negative on x86-64: less than 32, and ffffffc3 with %x */
         if (c == '"' || c == '\\') fprintf(to->out, "\\%c", c);
         else if (c == '\n') fputs("\\n", to->out);
         else if (c == '\t') fputs("\\t", to->out);
@@ -224,7 +234,7 @@ static void write_text(Writer *to, const char *text, size_t length) {
         else if (c < 0x80) fputc(c, to->out);
         else {   /* a whole letter, or else it isn't text at all */
             size_t more = c >= 0xf0 && c < 0xf5 ? 3 : c >= 0xe0 ? 2 : c >= 0xc2 ? 1 : 0;
-            bool good = more > 0 && c < 0xf5 && i + more < length + 0u;
+            bool good = more > 0 && c < 0xf5 && i + more < length;
             for (size_t k = 1; good && k <= more; k++) good = ((unsigned char)text[i + k] & 0xc0) == 0x80;
             if (!good) { snprintf(to->why, sizeof(to->why), "this binary isn't text (byte %zu is 0x%02x), and JSON is only text", i, c); return; }
             fwrite(text + i, 1, more + 1, to->out);
@@ -234,7 +244,8 @@ static void write_text(Writer *to, const char *text, size_t length) {
     fputc('"', to->out);
 }
 
-/* Writes one item of a list, or one key and its value, with the comma in front. */
+/* Writes one item of a list, or one key and its value, with the comma in front. rt_visit_collection calls this, for any kind of visitor,
+ * so it passes the Writer on as a void *. For a list "key" is the place, and isn't used. */
 static void write_part(void *context, int64_t key, int64_t value) {
     Writer *to = context;
     if (to->why[0]) return;
@@ -277,7 +288,7 @@ static void write_value(Writer *to, int64_t value) {
 
 /* value_to_json(x). It prints into memory (open_memstream), so there's no limit on the length. */
 int64_t rt_builtin_value_to_json(Runtime *rt, int64_t value) {
-    char *text = NULL;
+    char *text = NULL;   /* the stream remembers the addresses of these two, and writes to them until fclose. Only then do they count */
     size_t length = 0;
     Writer to = { .out = open_memstream(&text, &length) };
     if (!to.out) { fprintf(stderr, "edit: out of memory\n"); exit(1); }

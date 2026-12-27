@@ -1,5 +1,7 @@
 /* 64-bit ARM code (AArch64): phones, the Raspberry Pi 3, 4 and 5 with a 64-bit system, and edit_lang itself there. ARMv8-A with
- * the atomics of 8.1, decimals, and the vector instructions that C compilers use most. Not SVE. Every instruction is 4 bytes. */
+ * the atomics of 8.1, decimals, and the vector instructions that C compilers use most. Not SVE. Every instruction is 4 bytes.
+ *
+ * This file, disassemble_arm64.c, is used by disassemble.c and own_code.c. What they use is declared in disassemble.h. */
 #include "disassemble.h"
 
 #include <stdio.h>
@@ -8,13 +10,19 @@
 #define say(...) instruction_say(out, __VA_ARGS__)
 #define BITS(high, low) (w >> (low) & ((2u << ((high) - (low))) - 1))
 #define BIT(n) (w >> (n) & 1)
+/* BITS is explained in disassemble_arm.c. SIGNED gives a number that can be negative: it's pushed up until its sign is at the top of 64
+ * bits, and comes down again. Up as a uint64_t, because C doesn't define << into the sign. Down as an int64_t, because then >> copies the
+ * sign. */
 #define SIGNED(high, low) ((int64_t)((uint64_t)BITS(high, low) << (63 - (high) + (low))) >> (63 - (high) + (low)))
 
 static const char *const CONDITIONS[16] = { "eq", "ne", "hs", "lo", "mi", "pl", "vs", "vc", "hi", "ls", "ge", "lt", "gt", "le", "al", "nv" };
 static const char *const SHIFTS[4] = { "lsl", "lsr", "asr", "ror" };
 static const char *const EXTENDS[8] = { "uxtb", "uxth", "uxtw", "uxtx", "sxtb", "sxth", "sxtw", "sxtx" };
 
-/* Register 31 is either the stack pointer or a zero: the instruction decides */
+/* Register 31 is either the stack pointer or a zero: the instruction decides.
+ * An array in a struct, because a C function can't give back an array, but it can give back a struct. So every call makes a text of its
+ * own, and one say() can have three of them. It lasts until the end of that line, so nobody may keep its address. The longest is "wzr" or
+ * "x30". */
 typedef struct { char text[8]; } Name;
 /* The name of a register: x is all 64 bits of it, w the lower 32. Number 31 is sp or the zero register; the instruction decides. */
 static Name name_of(bool wide, unsigned number, bool stack) {
@@ -35,7 +43,7 @@ static void say_signed(Instruction *out, int64_t number) {
 
 /* Writes where a jump goes, and notes it. */
 static void say_target(Instruction *out, int64_t distance, Flow flow) {
-    out->target = (int64_t)((out->address + (uint64_t)distance) & 0xffffffffffff);
+    out->target = (int64_t)(out->address + (uint64_t)distance);
     out->flow = flow;
     say("0x%llx", (unsigned long long)out->target);
 }
@@ -141,6 +149,7 @@ static bool with_numbers(Instruction *out, uint32_t w) {
 static bool of_the_system(Instruction *out, uint32_t w) {
     unsigned what = BITS(11, 5);
     if ((w & 0xfffff01f) == 0xd503201f) {
+        /* the number has 7 bits in the instruction (11 to 5) */
         static const struct { uint8_t number; const char *name; } HINTS[] = {
             { 0, "nop" }, { 1, "yield" }, { 2, "wfe" }, { 3, "wfi" }, { 4, "sev" }, { 5, "sevl" }, { 7, "xpaclri" }, { 8, "pacia1716" }, { 10, "pacib1716" }, { 12, "autia1716" },
             { 14, "autib1716" }, { 16, "esb" }, { 20, "csdb" }, { 24, "paciaz" }, { 25, "paciasp" }, { 26, "pacibz" }, { 27, "pacibsp" }, { 28, "autiaz" }, { 29, "autiasp" },
@@ -161,6 +170,8 @@ static bool of_the_system(Instruction *out, uint32_t w) {
     }
     unsigned key = BITS(18, 5);   /* op1, CRn, CRm, op2 */
     if (BITS(31, 19) == 0x1aa1) {
+        /* four small numbers side by side, 14 bits here and 15 in the table of registers below: a uint16_t is the smallest that they
+         * fit in */
         static const struct { uint16_t key; const char *name; } CACHES[] = { { 0x0388, "ic ialluis" }, { 0x03a8, "ic iallu" }, { 0x1ba9, "ic ivau, " }, { 0x03b1, "dc ivac, " },
             { 0x1ba1, "dc zva, " }, { 0x1bd1, "dc cvac, " }, { 0x1bd9, "dc cvau, " }, { 0x1be1, "dc cvap, " }, { 0x1bf1, "dc civac, " } };
         for (size_t i = 0; i < sizeof(CACHES) / sizeof(CACHES[0]); i++) if (CACHES[i].key == key) {
@@ -551,6 +562,7 @@ static bool decimals(Instruction *out, uint32_t w) {
 /* Many numbers at once, in a register of 16 bytes */
 static bool vectors(Instruction *out, uint32_t w) {
     static const char *const ALL[8] = { "8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d" };
+    /* a bool counts as 0 or 1, so these two also choose from the tables below: ALL[... | full], NAMES[u] */
     bool full = BIT(30), u = BIT(29);
     unsigned d = BITS(4, 0), n = BITS(9, 5), m = BITS(20, 16), size = BITS(23, 22);
     const char *arrange = ALL[size << 1 | full], *next = size < 3 ? ALL[(size + 1) << 1 | 1] : "";

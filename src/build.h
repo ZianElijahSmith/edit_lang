@@ -1,4 +1,6 @@
-/* edit_lang --build FILE.edit: makes a program that runs by itself. */
+/* edit_lang --build FILE.edit: makes a program that runs by itself.
+ *
+ * This file, build.h, is used by build.c, main.c and packages.c. */
 #ifndef EDIT_BUILD_H
 #define EDIT_BUILD_H
 

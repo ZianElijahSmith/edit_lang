@@ -1,5 +1,8 @@
 /* What everything is: the text behind :help, and the hints in error messages. tests/run_tests.sh checks that every
- * builtin has an entry here, and a longer text with an example in help_details.c. */
+ * builtin has an entry here, and a longer text with an example in help_details.c.
+ *
+ * This file, help.c, is used by arm64.c, build.c, codegen.c, complete.c, functions.c, image.c, main.c, prompt.c and runtime.c. What
+ * they use is declared in builtins.h, edit.h and prompt.h. */
 #include "edit.h"
 #include "builtins.h"
 #include "prompt.h"
@@ -332,6 +335,7 @@ static const HelpEntry *find_entry(const char *name) {
 const char *help_topic(size_t index) { return index < TOPIC_COUNT ? TOPICS[index].name : NULL; }
 
 /* Collects names into a growing space-separated text, for __builtins__. */
+/* name_list_add gets it as a void *, because help_each_name calls it, and that one doesn't know what a NameList is. */
 typedef struct { char *text; size_t length, capacity; } NameList;
 /* Adds a name to a list like "a, b, c". */
 static void name_list_add(void *context, const char *name) {
@@ -350,6 +354,7 @@ static void name_list_add(void *context, const char *name) {
 
 /* __builtins__: the names of all builtins. Made once, then kept. */
 int64_t rt_builtins_text(Runtime *rt) {
+    /* A text is a word like any other in edit: the address of its bytes. */
     if (rt->builtins_text) return (int64_t)(uintptr_t)rt->builtins_text;
     NameList list = { 0 };
     name_list_add(&list, "");   /* so an empty start still has a 0 byte */
@@ -588,6 +593,7 @@ void help_show_builtins(Runtime *rt) {
         if (!meaning) continue;   /* true/false/nil and the __names__ are variables, shown below */
         fputs("  ", stdout);
         show_code(stdout, word);
+        /* The cast comes before the subtraction: strlen gives a size_t, and there 11 - 12 isn't -1 but the biggest number there is. */
         printf("%*s  %s\n", 11 - (int)strlen(word), "", meaning);
     }
     show_heading("Functions");
@@ -804,7 +810,7 @@ void closest_offer(Closest *closest, const char *candidate) {
 
 /* Offers all functions there are. */
 static void offer_functions(Runtime *rt, Closest *closest, bool only_own) {
-    for (int i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) closest_offer(closest, rt->cells[i]->name);
+    for (size_t i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) closest_offer(closest, rt->cells[i]->name);
     for (size_t i = 0; i < ENTRY_COUNT && !only_own; i++) {
         char name[EDIT_MAX_NAME];
         size_t length = strcspn(ENTRIES[i].usage, "(");
@@ -856,7 +862,7 @@ void hint_for_variable(Runtime *rt, const char *name, bool top_level, char *buff
 
 /* " (did you mean print?)" for a call to a function that doesn't exist, or "" */
 static const char *in_a_module(Runtime *rt, const char *name) {
-    for (int i = 0; i < rt->cell_count; i++) {
+    for (size_t i = 0; i < rt->cell_count; i++) {
         const char *point = strrchr(rt->cells[i]->name, '.');
         if (rt->cells[i]->ast && point && strcmp(point + 1, name) == 0) return rt->cells[i]->name;
     }
@@ -921,7 +927,7 @@ bool help_show_topic(Runtime *rt, const char *name) {
         if (strcmp(TOPICS[i].name, name) == 0) { show_topic(&TOPICS[i]); return true; }
     }
     bool found = false;
-    for (int i = 0; i < rt->cell_count; i++) {
+    for (size_t i = 0; i < rt->cell_count; i++) {
         const CodeCell *cell = rt->cells[i];
         if (!cell->ast || strcmp(cell->name, name) != 0) continue;
         char call[160];

@@ -13,7 +13,9 @@
  *     everything has to be freed and closed before it's called.
  *   - CALLER is where the edit program called us, so that the message can name the line. It has to be asked for in the builtin itself.
  *   - what the program gets has to go through rt_hand_out (or rt_new_text, rt_map_new, ...). Then edit knows what is at that
- *     address, and free takes it back. */
+ *     address, and free takes it back.
+ *
+ * This file, forensics.c, is used by builtins.c. What they use is declared in edit.h. */
 #include "edit.h"
 #include "file_types.h"
 #include "hashes.h"
@@ -40,7 +42,11 @@
 
 /* ---------- Getting at the data ---------- */
 
-/* A text or binary that the program gives. False, after an error: it's a number, or memory that edit doesn't know the length of. */
+/* A text or binary that the program gives. False, after an error: it's a number, or memory that edit doesn't know the length of.
+ *
+ *   int64_t word             what the program gave. Only after the check in here is it an address
+ *   const uint8_t **bytes    the first answer: where the data is. An address that's written to the caller's variable, hence two *. The
+ *                            bytes still belong to the program, so they're const, and nobody here frees them */
 static bool need_data(Runtime *rt, void *caller, const char *who, int64_t word, const uint8_t **bytes, size_t *length) {
     if (!rt_is_text(word)) {
         rt_error(rt, caller, "%s takes a text or a binary, like read_file(path); bytes_at(address, length) makes one from memory", who);
@@ -58,6 +64,8 @@ static int open_quietly(const char *path) {
 }
 
 /* A file's bytes. Not read into memory, but mapped: Linux gets the parts that are looked at, so a disk of 500 GB is no problem. */
+/* const, because it's evidence: the compiler then refuses code that writes to it. "mapped" says whether evidence_close has to give
+ * something back: a binary of the program stays with the program. */
 typedef struct { const uint8_t *bytes; size_t length; bool mapped; } Evidence;
 
 /* Makes a file or disk readable as if it were in memory (mmap): Linux only reads the parts that are looked at. So a disk of 2 TB is no problem. */
@@ -71,6 +79,7 @@ static bool evidence_open(Evidence *evidence, const char *path, char *error, siz
         return false;
     }
     if (S_ISDIR(about.st_mode)) { snprintf(error, error_size, "%.150s is a folder", path); close(file); return false; }
+    /* off_t is C's type for a place in a file. It has a sign, because lseek gives -1 if it fails: so first the check, then the size_t */
     off_t end = lseek(file, 0, SEEK_END);   /* for a disk like /dev/sda, fstat says 0; going to the end works for both */
     if (end > 0) {
         void *bytes = mmap(NULL, (size_t)end, PROT_READ, MAP_PRIVATE, file, 0);
@@ -103,7 +112,8 @@ static bool evidence_from_word(Runtime *rt, void *caller, const char *who, int64
     return false;
 }
 
-/* New bytes for the program: always a binary, also when there's no 0 in them, so its length is certain */
+/* New bytes for the program: always a binary, also when there's no 0 in them, so its length is certain. "bytes" is a const void *, so
+ * that a char * and a uint8_t * both go in without a cast. */
 static int64_t new_binary(const void *bytes, size_t length) {
     char *copy = rt_take_memory(length + 1);
     memcpy(copy, bytes, length);
@@ -175,16 +185,18 @@ int64_t rt_builtin_bytes_to_hex(Runtime *rt, int64_t data) {
     return rt_hand_out(text, HANDED_TEXT, 0);
 }
 
-/* The value of a hex digit, or -1. */
+/* The value of a hex digit, or -1. That's why it's an int, and not a uint8_t. tolower takes 0 to 255, and a char can be negative: hence
+ * (unsigned char). */
 static int digit_value(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     c = (char)tolower((unsigned char)c);
     return c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1;
 }
 
-/* hex_to_bytes(text): two digits make a byte. What stands between two bytes is skipped, but nothing may be inside one. */
+/* hex_to_bytes(text): two digits make a byte. What stands between two bytes is skipped, but nothing may be inside one. rt_text_length and
+ * not strlen: the text can be a binary with a 0 byte in it. That's an error with its position, and not the end. */
 int64_t rt_builtin_hex_to_bytes(Runtime *rt, const char *text) {
-    size_t length = strlen(text), made = 0;
+    size_t length = rt_text_length(text), made = 0;
     char *bytes = rt_take_memory(length / 2 + 1);
     int first = -1;   /* the first digit of a byte, while the second is still to come */
     for (size_t i = 0; i < length; i++) {
@@ -212,7 +224,8 @@ int64_t rt_builtin_hex_to_bytes(Runtime *rt, const char *text) {
 /* base64 writes 3 bytes (24 bits) as 4 letters of 6 bits each. = fills up the last group. */
 static const char BASE64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/* bytes_to_base64(data): each group of 3 bytes (24 bits) becomes 4 letters of 6 bits each. If the last group isn't full, = fills it up. */
+/* bytes_to_base64(data): each group of 3 bytes (24 bits) becomes 4 letters of 6 bits each. If the last group isn't full, = fills it up.
+ * "group" is a uint32_t, the smallest type with room for 24 bits. */
 int64_t rt_builtin_bytes_to_base64(Runtime *rt, int64_t data) {
     const uint8_t *bytes;
     size_t length;
@@ -232,7 +245,7 @@ int64_t rt_builtin_bytes_to_base64(Runtime *rt, int64_t data) {
 
 /* base64_to_bytes(text): 4 letters become 3 bytes again. */
 int64_t rt_builtin_base64_to_bytes(Runtime *rt, const char *text) {
-    size_t length = strlen(text), made = 0;
+    size_t length = rt_text_length(text), made = 0;
     char *bytes = rt_take_memory(length / 4 * 3 + 4);
     uint32_t group = 0;
     int letters = 0;   /* in this group so far */
@@ -240,7 +253,7 @@ int64_t rt_builtin_base64_to_bytes(Runtime *rt, const char *text) {
         char c = text[i] == '-' ? '+' : text[i] == '_' ? '/' : text[i];   /* web addresses use these two instead */
         if (isspace((unsigned char)c)) continue;
         if (c == '=') { if (strspn(text + i, "= \t\r\n") == length - i) break; }   /* only the end can be = */
-        const char *place = c == '=' ? NULL : strchr(BASE64, c);
+        const char *place = c == '=' || c == '\0' ? NULL : strchr(BASE64, c);   /* strchr would find the 0 at the end of BASE64 */
         if (!place) {
             free(bytes);
             rt_error(rt, CALLER, "base64_to_bytes: at position %zu there's a character that base64 doesn't have", i);
@@ -349,7 +362,7 @@ int64_t rt_builtin_find_wide_texts_from(Runtime *rt, int64_t data, int64_t short
 
 /* "7f 45 ?? 4?" as bytes to compare with, and for each byte which of its bits count: ?? is 00, 4? is f0 */
 #define PATTERN_MOST 1024
-typedef struct { uint8_t bytes[PATTERN_MOST], counts[PATTERN_MOST]; size_t length; } Pattern;
+typedef struct { uint8_t bytes[PATTERN_MOST], counts[PATTERN_MOST]; size_t length; } Pattern;   /* fixed arrays: nothing to free */
 
 /* Turns "7f ?? 4?" into bytes, and a mask that says which digits have to be the same. false if it isn't a pattern. */
 static bool read_pattern(const char *text, Pattern *pattern) {
@@ -431,7 +444,9 @@ int64_t rt_builtin_find_files(Runtime *rt, int64_t file) {
     return list;
 }
 
-/* -rwxr-xr-x, as ls writes it. The s and t: run as the owner, run as the group, and only the owner may delete. */
+/* -rwxr-xr-x, as ls writes it. The s and t: run as the owner, run as the group, and only the owner may delete.
+ * A mode_t is one number with a flag in each bit. 0400 is octal, because each group of three rights is then one digit: rwxr-xr-x is 0755.
+ * "text" needs room for 11: ten letters and the 0. */
 static void rights_text(mode_t mode, char *text) {
     char kind = S_ISDIR(mode) ? 'd' : S_ISLNK(mode) ? 'l' : S_ISBLK(mode) ? 'b' : S_ISCHR(mode) ? 'c' : S_ISFIFO(mode) ? 'p' : S_ISSOCK(mode) ? 's' : '-';
     text[0] = kind;
@@ -487,7 +502,10 @@ int64_t rt_builtin_file_info(Runtime *rt, const char *path) {
 
 /* ---------- disk_partitions: how a disk is divided ---------- */
 
-/* A number of "size" bytes, the lowest first. The caller checks that they're there. */
+/* A number of "size" bytes, the lowest first. The caller checks that they're there. One function for every width: the widest, 8 bytes,
+ * needs a uint64_t, and the sums of the callers (a sector number of 32 bits, times 512) then have room too. Reading "at" as a uint32_t *
+ * would be shorter, but C allows that only at addresses that can be divided by 4, and the result would depend on the order in which this
+ * processor stores bytes. */
 static uint64_t little_number(const uint8_t *at, int size) {
     uint64_t value = 0;
     for (int i = size; i-- > 0;) value = value << 8 | at[i];
@@ -553,7 +571,11 @@ static bool read_new_table(Runtime *rt, int64_t list, const Evidence *disk) {
                 name[letters] = letter >= 0x20 && letter < 0x7f ? (char)letter : '?';
             }
             name[letters] = '\0';
-            add_partition(rt, list, (int64_t)i + 1, first * sector, last >= first ? (last - first + 1) * sector : 0, new_type(entry, type, sizeof(type)), name);
+            /* A broken or faked table can have any numbers in it. If a place doesn't even fit in 64 bits, multiplying would make a small and
+             * believable one of it. The partition is still shown, with -1 as its start. */
+            uint64_t most = INT64_MAX / sector, start = first <= most ? first * sector : UINT64_MAX;
+            uint64_t length = first <= last && last < most ? (last - first + 1) * sector : 0;
+            add_partition(rt, list, (int64_t)i + 1, start, length, new_type(entry, type, sizeof(type)), name);
         }
         return true;
     }
@@ -610,9 +632,9 @@ static int64_t memory_regions(Runtime *rt, void *caller, const char *process) {
     char *line = NULL;
     size_t size = 0;
     while (getline(&line, &size, from) > 0) {
-        unsigned long long start, end, offset;
-        char rights[5];
-        int name = 0;
+        unsigned long long start, end, offset;   /* what %llx writes to: sscanf only gets addresses, and can't see their types */
+        char rights[5];                          /* "r-xp" and the 0: %4s reads at most 4 */
+        int name = 0;                            /* %n writes how many letters were read so far, as an int: where the path starts */
         if (sscanf(line, "%llx-%llx %4s %llx %*s %*s %n", &start, &end, rights, &offset, &name) < 4 || !name) continue;
         line[strcspn(line, "\n")] = '\0';
         char kept[4];
@@ -643,7 +665,10 @@ int64_t rt_builtin_memory_regions(Runtime *rt, int64_t pid) {
 }
 
 /* The bytes at an address of another program, as a new binary. Linux decides who may: usually root, or its own user if the
- * program is one that you started from this one. It's shorter than asked for where the memory ends. */
+ * program is one that you started from this one. It's shorter than asked for where the memory ends.
+ *
+ * pread wants an off_t: /proc/PID/mem is a file, and a place in it is an address. The sum is worked out as a uint64_t, because "address"
+ * can be any word, and a signed sum that gets too big is undefined. */
 int64_t rt_builtin_read_memory(Runtime *rt, int64_t pid, int64_t address, int64_t length) {
     char path[64];
     if (length < 1 || length > (int64_t)1 << 40) { rt_error(rt, CALLER, "read_memory: %lld isn't a number of bytes to read", (long long)length); return 0; }
@@ -676,7 +701,8 @@ int64_t rt_builtin_read_memory(Runtime *rt, int64_t pid, int64_t address, int64_
 /* ---------- network_connections ---------- */
 
 /* Which program has a connection? /proc/net knows a connection by a number (its inode), and each program's open files are links
- * like "socket:[12345]" in /proc/PID/fd. So: read them all once, and look the numbers up. */
+ * like "socket:[12345]" in /proc/PID/fd. So: read them all once, and look the numbers up.
+ * The types are those of the functions that make the numbers: %llu of sscanf writes an unsigned long long, atoll gives a long long. */
 typedef struct { unsigned long long inode; long long pid; } Owner;
 typedef struct { Owner *items; size_t count, capacity; } Owners;
 
@@ -712,7 +738,8 @@ static void find_owners(Owners *owners) {
     closedir(processes);
 }
 
-/* "0100007F" is 127.0.0.1: groups of 4 bytes, each as this computer's number for it */
+/* "0100007F" is 127.0.0.1: groups of 4 bytes, each as this computer's number for it. So each group is read as a uint32_t, and in memory
+ * its bytes are in the order of the network again, as inet_ntop wants them. An IPv4 address is one group, an IPv6 address four. */
 static void read_net_address(const char *hex, char *text, size_t size) {
     uint32_t parts[4];
     size_t count = strlen(hex) / 8;
@@ -774,7 +801,8 @@ int64_t rt_builtin_network_connections(Runtime *rt) {
 /* Rounds down, also below 0: -1 second and a half is second -2 */
 static int64_t divide_down(int64_t value, int64_t by) { return value / by - (value % by < 0); }
 
-/* Everything here becomes what time() gives: seconds since the start of 1970, in UTC. */
+/* Everything here becomes what time() gives: seconds since the start of 1970, in UTC. The table needs 64 bits, and a sign: 1601 is
+ * 11644473600 seconds before 1970, which is more than 32 bits hold. */
 int64_t rt_builtin_time_from(Runtime *rt, int64_t value, int64_t system) {
     static const struct { const char *name; int64_t in_a_second, start; } SYSTEMS[] = {   /* start: its second 0, in ours */
         { "windows",      10000000,   -11644473600 },   /* FILETIME: steps of 100 nanoseconds since 1601 */
@@ -787,7 +815,13 @@ int64_t rt_builtin_time_from(Runtime *rt, int64_t value, int64_t system) {
     };
     const char *name = rt_is_text(system) ? (const char *)(uintptr_t)system : "";
     for (size_t i = 0; i < sizeof(SYSTEMS) / sizeof(SYSTEMS[0]); i++) {
-        if (strcmp(SYSTEMS[i].name, name) == 0) return divide_down(value, SYSTEMS[i].in_a_second) + SYSTEMS[i].start;
+        if (strcmp(SYSTEMS[i].name, name) != 0) continue;
+        int64_t seconds;   /* the sum can be too big for 64 bits, if the value isn't a time at all. Then there's no right answer */
+        if (__builtin_add_overflow(divide_down(value, SYSTEMS[i].in_a_second), SYSTEMS[i].start, &seconds)) {
+            rt_error(rt, CALLER, "time_from: %lld can't be a time of \"%s\"", (long long)value, name);
+            return 0;
+        }
+        return seconds;
     }
     if (strcmp(name, "dos") == 0) {   /* FAT and zip: the date in the upper 16 bits, the time in the lower ones, in steps of 2 seconds */
         struct tm parts = { .tm_year = (int)(value >> 25 & 127) + 80, .tm_mon = (int)(value >> 21 & 15) - 1, .tm_mday = (int)(value >> 16 & 31),

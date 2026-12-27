@@ -1,6 +1,8 @@
 /* Typing at the prompt: arrow keys, blocks of many lines, colors, earlier inputs, Tab, pasted text. No library:
  * GNU readline is under version 3 of the GPL, which can't be mixed with edit_lang's version 2.
- * The terminal is only in raw mode while something is being typed. A running program finds it the way it was. */
+ * The terminal is only in raw mode while something is being typed. A running program finds it the way it was.
+ *
+ * This file, line_editor.c, is used by help.c, processes.c, prompt.c and table.c. What they use is declared in prompt.h. */
 #include "prompt.h"
 
 #include <errno.h>
@@ -18,12 +20,17 @@
 #define INDENT 2
 #define UNDO_MOST 200
 
+/* These are outside of the functions because line_editor_restore also runs in a signal handler, and nobody can give anything to that one.
+ * g_raw is "volatile sig_atomic_t": a number that's always read or written in one step, also when a signal comes in between (sig_atomic_t),
+ * and really in memory each time, not kept in a register where the handler wouldn't see it (volatile). */
 static struct termios        g_usual;            /* the terminal as we found it */
 static sigset_t              g_usual_signals;
 static struct sigaction      g_usual_resize;
 static volatile sig_atomic_t g_raw = 0;
 
 /* Bytes that came in and weren't used yet. */
+/* Places in it are kept as numbers and not as addresses: realloc can move all of it when it grows, and an address would then be wrong. The
+ * cursor in the text is a number for the same reason. */
 static char  *g_input = NULL;
 static size_t g_input_start = 0, g_input_end = 0, g_input_capacity = 0;
 
@@ -39,6 +46,7 @@ typedef struct {
     bool   first;           /* the first row of a line, so it has a prompt */
 } Row;
 
+/* How it was at one moment: a copy of the text in new memory. The struct is so small (16 bytes) that it's passed as a value. */
 typedef struct { char *text; size_t cursor; } Moment;
 
 typedef struct {
@@ -54,6 +62,7 @@ typedef struct {
     size_t      cursor_column;
     size_t     *widths;          /* of the rows above the cursor, for when the window gets another size */
 
+    /* history_place and match have no sign, so -1 can't mean "none". The first number after the last item does it. */
     size_t      history_place;   /* history_count(): what's being typed */
     char       *unfinished;      /* that text, while an older one is shown */
     size_t      prefix;          /* how much of it an older one has to start with */
@@ -120,6 +129,8 @@ static bool start_raw(void) {
         known = true;
     }
     struct termios raw = g_usual;
+    /* Each setting is one bit in a number. ~ turns them all around, so & switches off exactly these. The cast comes before the ~: the names
+     * are int, and turning an int around makes a negative number. */
     raw.c_iflag &= ~(tcflag_t)(BRKINT | ICRNL | INLCR | IGNCR | ISTRIP | IXON);
     /* Ctrl+C stays a signal. As a byte it could get lost: pressed right after Enter, it would wait in the
      * input for the next line, while the program it was meant for runs on. */
@@ -172,11 +183,14 @@ static size_t letter_at(const char *text, size_t length, size_t at, size_t *widt
     if (s[0] < 0x80) return 1;
     size_t size = s[0] >= 0xf0 && s[0] < 0xf8 ? 4 : s[0] >= 0xe0 ? 3 : s[0] >= 0xc2 ? 2 : 1;
     if (s[0] >= 0xf8 || size == 1 || size > length - at) return 1;
+    /* wcwidth wants a wchar_t. That's a number of 32 bits with a sign on x86-64, and without one on ARM64. uint32_t is the same on both, so
+     * the shift is done in that. */
     wchar_t letter = (wchar_t)(s[0] & (0xff >> (size + 1)));
     for (size_t i = 1; i < size; i++) {
         if ((s[i] & 0xc0) != 0x80) return 1;
         letter = (wchar_t)(((uint32_t)letter << 6) | (s[i] & 0x3f));
     }
+    /* int: -1 means that it can't be shown. */
     int columns = wcwidth(letter);
     if (columns >= 0) *width = (size_t)columns;
     return size;
@@ -206,6 +220,8 @@ static size_t before_letter(const Editor *e, size_t at) {
 }
 
 /* What counts as part of a word for Ctrl+Left and Ctrl+Right. */
+/* c & 0x80 is the highest bit, which all bytes of letters like "é" have. Asked this way, it doesn't matter if char has a sign; c >= 0x80
+ * would never be true with one. */
 static bool in_word(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || (c & 0x80); }
 
 static size_t word_left(const Editor *e, size_t at) {
@@ -270,6 +286,7 @@ static size_t text_width(const char *text) {
 /* Divides the text into rows. We go to the next row ourselves: terminals differ in when they do. A wide letter may
  * need it one column early, and the marks on the last letter of a row still belong to that row. The end of a line
  * takes a column too, for the cursor. */
+/* Four answers: the rows in new memory (the caller frees them), how many there are, and where the cursor is. */
 static Row *lay_out(const Editor *e, size_t columns, size_t prompt, size_t *count, size_t *cursor_row, size_t *cursor_column) {
     size_t capacity = 16, row = 0, column = prompt;
     Row *rows = malloc(capacity * sizeof(Row));
@@ -591,6 +608,8 @@ static void show_history(Editor *e, bool older) {
     }
     for (;;) {
         if (older ? place == 0 : place == count) return;
+        /* (size_t)-1 is the biggest number there is. Adding it goes around past 0 and comes out one lower, which C promises for numbers
+         * without a sign. */
         place += older ? (size_t)-1 : 1;
         if (place == count || strncmp(history_at(place), e->unfinished, e->prefix) == 0) break;
     }
@@ -711,11 +730,15 @@ wait:
 }
 
 /* The next byte, or -1 if none comes in time. */
+/* int and not char, so that there's room for -1 besides the 256 bytes. (unsigned char) keeps them apart: as char, the byte 0xff would be -1
+ * too. */
 static int next_byte(int milliseconds) {
     if (g_input_start == g_input_end && !read_input(milliseconds)) return -1;
     return (unsigned char)g_input[g_input_start++];
 }
 
+/* A key is an int: a byte (0 to 255), or one of these for keys that send several bytes. They start at 1000, far away from the bytes, so one
+ * switch can have both. */
 enum { KEY_OTHER = 1000, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_HOME, KEY_END, KEY_DELETE, KEY_WORD_LEFT, KEY_WORD_RIGHT, KEY_PASTE, KEY_NEW_LINE, KEY_ESCAPE };
 
 /* What follows an escape byte: "[A", "OA", "[1;5D", "[3~", "b", ... */

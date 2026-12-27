@@ -1,4 +1,7 @@
-/* Builtins that need nothing from the engine but memory: lists, maps, text, time, and the system. */
+/* Builtins that need nothing from the engine but memory: lists, maps, text, time, and the system.
+ *
+ * This file, library.c, is used by arm64.c, builtins.c, codegen.c, disassemble.c, elf.c, forensics.c, hardware.c, image.c, json.c,
+ * processes.c, prompt.c, runtime.c and web.c. What they use is declared in edit.h. */
 #include "edit.h"
 #include "image.h"
 
@@ -14,9 +17,18 @@
 
 #define CALLER __builtin_return_address(0)
 
+/* A list. It only holds words, so it doesn't know whether an item is a number, a text or another list; rt_kind_of finds that out. "items"
+ * is memory of its own, because it has to move when it grows. The List itself never moves: the program holds its address. */
 typedef struct { int64_t *items; size_t count, capacity; } List;
 
-/* A map keeps its pairs in the order they came. index[] leads from a key's hash to its pair. */
+/* A map keeps its pairs in the order they came. index[] leads from a key's hash to its pair.
+ *
+ *   uint64_t hash    it's kept, although it could be worked out again from the key: when the index is made new, no text has to be read
+ *                    again, and two different texts nearly always have different hashes, so they needn't be compared letter by letter
+ *   bool used        a field of its own, because every key and every value is allowed, also 0: none is left to mean "removed"
+ *   int32_t *index   the number of a pair and not its address, because the pairs move when they grow. It has a sign for the -1. 32 bits
+ *                    and not 64, because then twice as many fit in the processor's cache; the numbers would run out at 2 billion pairs,
+ *                    or 64 GB */
 typedef struct { int64_t key, value; uint64_t hash; bool used; } Pair;
 typedef struct {
     Pair    *pairs;
@@ -49,7 +61,7 @@ static bool same_value(int64_t a, int64_t b) {
  * texts it's the FNV-1a hash. */
 static uint64_t hash_value(int64_t word) {
     if (rt_is_text(word)) {
-        const unsigned char *text = (const unsigned char *)(uintptr_t)word;
+        const unsigned char *text = (const unsigned char *)(uintptr_t)word;   /* FNV-1a wants 0 to 255. A char can be negative */
         uint64_t hash = 0xcbf29ce484222325u;
         for (size_t i = 0, length = rt_text_length((const char *)text); i < length; i++) hash = (hash ^ text[i]) * 0x100000001b3u;
         return hash ^ (hash >> 32);
@@ -58,7 +70,11 @@ static uint64_t hash_value(int64_t word) {
     return hash ^ (hash >> 32);
 }
 
-/* For sorting: numbers first, from low to high, then texts by their bytes. */
+/* For sorting: numbers first, from low to high, then texts by their bytes.
+ *
+ * qsort sorts anything, so it only knows addresses without a type: hence const void *. Behind each is an item of the list, not a text.
+ * (left > right) - (left < right) is 1, 0 or -1. left - right would be shorter, but the distance between two 64-bit numbers can be more
+ * than 64 bits with a sign hold, and an int, the answer, has only 32. */
 static int compare_values(const void *a, const void *b) {
     int64_t left = *(const int64_t *)a, right = *(const int64_t *)b;
     bool left_text = rt_is_text(left), right_text = rt_is_text(right);
@@ -69,7 +85,11 @@ static int compare_values(const void *a, const void *b) {
     return order ? order : (left_length > right_length) - (left_length < right_length);
 }
 
-/* "5", or what kind of thing it is: for "list_get: 5 isn't a list" */
+/* "5", or what kind of thing it is: for "list_get: 5 isn't a list"
+ *
+ *   char *buffer    the caller's room for the digits, so there's nothing to free. The callers have char number[24]: the longest number,
+ *                   -9223372036854775808, is 20 characters and the 0. For a list or a text the answer is a fixed text instead
+ *   (long long)     %lld wants exactly this type. int64_t has the same 64 bits, but on Linux it's a "long", and gcc would warn */
 static const char *describe_word(int64_t word, char *buffer, size_t size) {
     switch (rt_kind_of(word)) {
         case HANDED_TEXT: case HANDED_LITERAL: return "a text";
@@ -195,6 +215,9 @@ int64_t rt_builtin_list_sort(Runtime *rt, int64_t word) {
 
 /* ---------- Lists and functions ---------- */
 
+/* A function of the program, called from C: one or two words go in, one comes out. The answer is a word also where only yes or no
+ * matters. With bool, C would look at its lowest byte alone, and 256 would count as false. A cast needs the detour through uintptr_t,
+ * because C has no direct way from an address of data to one of a function. */
 typedef int64_t (*Function1)(int64_t);
 typedef int64_t (*Function2)(int64_t, int64_t);
 
@@ -281,7 +304,8 @@ static void cant_go_through(Runtime *rt, void *caller, int64_t word, bool starte
     else rt_error(rt, caller, "for goes through a list or a map, and this is %s (for x in range(5) counts from 0 to 4)", what);
 }
 
-/* The next pair that wasn't removed, from *place on; NULL past the end */
+/* The next pair that wasn't removed, from *place on; NULL past the end. "place" is the address of a variable in the machine code of the
+ * loop, and those are all words: so it's an int64_t *, although it's a place, which would be a size_t anywhere else. */
 static const Pair *next_pair(const Map *map, int64_t *place) {
     while ((size_t)*place < map->pair_count && !map->pairs[*place].used) ++*place;
     return (size_t)*place < map->pair_count ? &map->pairs[*place] : NULL;
@@ -327,7 +351,8 @@ int64_t rt_for_pair(Runtime *rt, int64_t word, int64_t *slots) {
 #define RANGE_MOST 100000000   /* 800 MB: more is surely a mistake, and could fill the computer's memory */
 
 /* How many numbers a range has. The distance between two numbers can be bigger than the biggest signed number, so it's worked out without a
- * sign. */
+ * sign. 0 - (uint64_t)step is the step without its minus: for the smallest number, which has no positive twin, -step would be
+ * undefined. */
 static int64_t range_count(Runtime *rt, void *caller, int64_t min, int64_t max, int64_t step) {
     if (step == 0) { rt_error(rt, caller, "range: a step of 0 never gets anywhere"); return 0; }
     uint64_t distance = step > 0 ? (max > min ? (uint64_t)max - (uint64_t)min : 0) : (min > max ? (uint64_t)min - (uint64_t)max : 0);
@@ -358,6 +383,7 @@ int64_t rt_builtin_range_step(Runtime *rt, int64_t min, int64_t max, int64_t ste
 
 /* ---------- Text that grows ---------- */
 
+/* "bytes" says that a binary went into it. It has to be written down, because the bytes don't tell: not every binary has a 0 in it. */
 typedef struct { char *text; size_t length, capacity; bool bytes; } Text;
 
 /* Adds bytes to a text that's being put together. There's always a 0 behind it, so it's a proper C text at every moment. */
@@ -398,7 +424,8 @@ int64_t rt_builtin_list_join(Runtime *rt, int64_t word, const char *separator) {
     return text_done(&text);
 }
 
-/* "a #{x} b" is one new text. What's between its parts leaves nothing behind that the program would have to free. */
+/* "a #{x} b" is one new text. What's between its parts leaves nothing behind that the program would have to free. The answer is the
+ * address of a Text, but as a word: machine code carries it from here to rt_text_add and rt_text_end, and knows no other type. */
 int64_t rt_text_start(void) {
     Text *text = rt_take_memory(sizeof(Text));
     memset(text, 0, sizeof(*text));
@@ -434,6 +461,11 @@ int64_t rt_text_end(int64_t builder) {
 
 /* ---------- Taking a binary apart ---------- */
 
+/* What <<...>> = x looks for: one BytesPart for each item. PART_SKIP is 0, so a part that nobody fills in is one for _.
+ *
+ *   uint16_t format    the same as in Expr: the number of bits is at most 64 and has the lower 8 bits, the flags are in the upper 8
+ *   parts[]            an array without a length at the end of a struct: its items are in the same piece of memory, right behind "count".
+ *                      So there's one malloc and one free, and the machine code needs only one address */
 typedef enum { PART_SKIP, PART_NAME, PART_NUMBER, PART_TEXT } PartKind;
 typedef struct {
     PartKind    kind;
@@ -466,7 +498,10 @@ const BytesPattern *rt_make_bytes_pattern(Runtime *rt, const Expr *pattern) {
     return made;
 }
 
-/* A number of "bits" bits that starts at bit "at" */
+/* A number of "bits" bits that starts at bit "at"
+ *
+ * It's put together as a uint64_t, and only the finished one gets a sign. Each byte becomes a uint64_t before it's shifted: C makes an
+ * int of a byte by itself, and that has 32 bits, too few for << 56. */
 static int64_t read_bits(const unsigned char *bytes, size_t at, uint16_t format) {
     int bits = format & BYTES_BITS;
     uint64_t value = 0;
@@ -485,7 +520,7 @@ static int64_t read_bits(const unsigned char *bytes, size_t at, uint16_t format)
     if ((format & BYTES_FLOAT) && bits == 32) {
         uint32_t half = (uint32_t)value;
         float number;
-        memcpy(&number, &half, sizeof(number));
+        memcpy(&number, &half, sizeof(number));   /* the same bits, as a float. (float)half would turn the number 1 into 1.0 */
         return word_of(number);
     }
     if ((format & BYTES_SIGNED) && bits < 64 && (value >> (bits - 1) & 1)) value |= ~0ull << bits;
@@ -505,7 +540,15 @@ static int64_t no_match(Runtime *rt, void *caller, int64_t must, const char *for
     return 0;
 }
 
-/* First everything is compared, and only then the parts get their memory: a pattern that doesn't fit leaves nothing behind. */
+typedef struct { size_t start, length; } Stretch;   /* a part of a binary, in bytes */
+
+/* First everything is compared, and only then the parts get their memory: a pattern that doesn't fit leaves nothing behind.
+ *
+ *   int64_t *slots      places in the stack frame of the edit code: this writes the values into them. A size like the n in
+ *                       binary-size(n) comes in the same way
+ *   int64_t must        yes or no, but machine code gives it, and that puts a whole word in the register
+ *   found               where the parts are. static: it stays for the next pattern and only grows, so an error can jump out and nothing has
+ *                       to be freed. On the stack a very long pattern wouldn't fit */
 int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots, int64_t value, int64_t must) {
     if (!rt_is_text(value)) {
         char number[24];
@@ -516,7 +559,13 @@ int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots,
     const char *source = (const char *)(uintptr_t)value;
     const unsigned char *bytes = (const unsigned char *)source;
     size_t total = rt_text_length(source) * 8, at = 0;
-    size_t starts[pattern->count + 1], lengths[pattern->count + 1];
+    static Stretch *found = NULL;
+    static size_t room = 0;
+    if (pattern->count > room) {
+        free(found);
+        found = rt_take_memory(pattern->count * sizeof(*found));
+        room = pattern->count;
+    }
     for (size_t i = 0; i < pattern->count; i++) {
         const BytesPart *part = &pattern->parts[i];
         size_t left = total - at;
@@ -530,8 +579,7 @@ int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots,
                 if (size < 0 || (uint64_t)size > left / 8) return no_match(rt, CALLER, must, "it wants %lld bytes, and there are %lld left", (long long)size, (long long)(left / 8));
                 length = (size_t)size;
             }
-            starts[i] = at / 8;
-            lengths[i] = length;
+            found[i] = (Stretch){ .start = at / 8, .length = length };
             at += length * 8;
             continue;
         }
@@ -550,18 +598,22 @@ int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots,
     }
     for (size_t i = 0; i < pattern->count; i++) {
         if (pattern->parts[i].kind != PART_NAME || !(pattern->parts[i].format & BYTES_BINARY)) continue;
-        char *copy = rt_take_memory(lengths[i] + 1);
-        memcpy(copy, source + starts[i], lengths[i]);
-        copy[lengths[i]] = '\0';
-        slots[i] = rt_hand_out_like(source, copy, lengths[i]);
+        size_t length = found[i].length;
+        char *copy = rt_take_memory(length + 1);
+        memcpy(copy, source + found[i].start, length);
+        copy[length] = '\0';
+        slots[i] = rt_hand_out_like(source, copy, length);
     }
     return 1;
 }
 
 /* ---------- [a, b] = x, [first | rest] ---------- */
 
+/* "tree" isn't const, because the pattern owns this copy and frees it. The names are const char *: they're interned texts, which live as
+ * long as edit runs, so nobody here frees them. names[] is right behind the struct, like parts[] in BytesPattern. */
 struct ListPattern { Expr *tree; size_t count; struct { const char *name; bool is_rest; } names[]; };
 
+/* What add_pattern_name needs. pattern_visit_names passes it on as void *context, and doesn't have to know what's in it. */
 typedef struct { Runtime *rt; ListPattern *made; size_t capacity; } NamesOfPattern;
 
 /* The number of a name in a pattern. If it isn't there: the count. */
@@ -620,9 +672,14 @@ int64_t rt_text_fits(int64_t value, int64_t text) {
     return rt_builtin_string_equal((const char *)(uintptr_t)value, (const char *)(uintptr_t)text);
 }
 
+/* What stays the same while match_item calls itself, as one struct: then it's one argument instead of five.
+ *
+ *   int64_t *slots    the variables that get the values: one for each name
+ *   bool *known       which of them have theirs already. A value alone can't tell, because every word can be one */
 typedef struct { const ListPattern *pattern; int64_t *slots; bool *known; char *why; size_t why_size; } ListMatch;
 
-/* "why" says what doesn't fit; NULL when nobody asks */
+/* "why" says what doesn't fit; NULL when nobody asks. A size_t can't be -1, so SIZE_MAX, the biggest one, is the "position" of what isn't
+ * in a list: the whole value. */
 static bool match_item(ListMatch *match, const Expr *part, int64_t value, size_t position) {
     char number[24];
     switch (part->kind) {
@@ -774,7 +831,8 @@ static Map *need_map(Runtime *rt, void *caller, const char *who, int64_t word) {
     return NULL;
 }
 
-/* The place in index[] for this key: that of its pair, or an empty one. */
+/* The place in index[] for this key: that of its pair, or an empty one. How many places there are is a power of two, so
+ * "& (index_capacity - 1)" keeps the lowest bits of the hash. For a number without a sign that's the same as %, and much quicker. */
 static size_t map_place(const Map *map, int64_t key, uint64_t hash) {
     size_t place = (size_t)hash & (map->index_capacity - 1);
     while (map->index[place] >= 0) {
@@ -801,7 +859,7 @@ static void map_rebuild(Map *map) {
     while (capacity < (kept + 1) * 4) capacity *= 2;
     map->index = grow(map->index, capacity * sizeof(int32_t));
     map->index_capacity = capacity;
-    memset(map->index, 0xff, capacity * sizeof(int32_t));
+    memset(map->index, 0xff, capacity * sizeof(int32_t));   /* memset only knows bytes, but four times ff is -1 as an int32_t */
     for (size_t i = 0; i < kept; i++) {
         size_t place = (size_t)map->pairs[i].hash & (capacity - 1);
         while (map->index[place] >= 0) place = (place + 1) & (capacity - 1);
@@ -824,6 +882,7 @@ int64_t rt_builtin_map_set(Runtime *rt, int64_t word, int64_t key, int64_t value
     Pair *pair = map_find(map, key);
     if (pair) { pair->value = value; return word; }
     if ((map->pair_count + 1) * 2 > map->index_capacity) map_rebuild(map);
+    if (map->pair_count >= INT32_MAX) { rt_error(rt, CALLER, "map_set: a map can't have more than %d keys", INT32_MAX); return 0; }   /* the index holds int32_t */
     if (map->pair_count == map->pair_capacity) {
         map->pair_capacity = map->pair_capacity ? map->pair_capacity * 2 : 8;
         map->pairs = grow(map->pairs, map->pair_capacity * sizeof(Pair));
@@ -894,7 +953,8 @@ int64_t rt_builtin_map_keys(Runtime *rt, int64_t word) {
 
 /* ---------- Both ---------- */
 
-/* Frees what a list or map has inside. The values in it stay: only free_all frees those too. */
+/* Frees what a list or map has inside. The values in it stay: only free_all frees those too. void *, because it can be a List or a Map;
+ * other files know neither of these types, and "kind" says which one it is. */
 void rt_collection_release(HandedKind kind, void *collection) {
     if (kind == HANDED_LIST) { free(((List *)collection)->items); return; }
     Map *map = collection;
@@ -1022,7 +1082,7 @@ static const char *find_part(const char *text, size_t length, const char *part, 
 int64_t rt_builtin_string_find(const char *text, const char *part) {
     if (!text || !part) return -1;
     const char *found = find_part(text, rt_text_length(text), part, rt_text_length(part));
-    return found ? found - text : -1;
+    return found ? found - text : -1;   /* the distance between two addresses has a sign in C (ptrdiff_t), so -1 fits in too */
 }
 
 /* string_replace(text, old, new): a new text. It copies what's between the places found, and puts "new" at each of them. */
@@ -1093,7 +1153,8 @@ static int64_t part_of(const char *like, const char *start, size_t length) {
     return text_done(&part);
 }
 
-/* Without the spaces, tabs and line ends at both ends */
+/* Without the spaces, tabs and line ends at both ends. isspace takes an int from 0 to 255 (or EOF). A byte of an é as a char is negative
+ * on x86-64, and isspace would look in front of its table: hence (unsigned char). */
 int64_t rt_builtin_string_trim(const char *text) {
     if (!text) text = "";
     size_t start = 0, end = rt_text_length(text);
@@ -1102,7 +1163,8 @@ int64_t rt_builtin_string_trim(const char *text) {
     return part_of(text, text + start, end - start);
 }
 
-/* The letters in a text, not its bytes: "\u00e9" is 2 bytes and 1 letter */
+/* The letters in a text, not its bytes: "\u00e9" is 2 bytes and 1 letter. An int64_t and not a size_t, because pad subtracts it from a
+ * width that can be smaller: that has to give -2, and not the biggest number there is. */
 static int64_t letters(const char *text) {
     int64_t count = 0;
     for (size_t i = 0, length = rt_text_length(text); i < length; i++) if (((unsigned char)text[i] & 0xc0) != 0x80) count++;
@@ -1116,6 +1178,7 @@ static int64_t pad(Runtime *rt, void *caller, const char *who, const char *text,
     if (!text) text = "";
     if (!filler || rt_text_length(filler) == 0) { rt_error(rt, caller, "%s: the text to fill up with is empty", who); return 0; }
     if (width > MOST_ADDED) { rt_error(rt, caller, "%s: a width of %lld is too much", who, (long long)width); return 0; }
+    if (width < 0) width = 0;   /* below 0 there's nothing to add either, and "width - letters" could go under the smallest number */
     Text made = { .bytes = is_bytes(text) };
     if (!left) text_add(&made, text, rt_text_length(text));
     size_t filler_length = rt_text_length(filler), at = 0;
@@ -1133,7 +1196,8 @@ int64_t rt_builtin_string_pad_with(Runtime *rt, const char *text, int64_t width,
 int64_t rt_builtin_string_pad_left(Runtime *rt, const char *text, int64_t width) { return pad(rt, CALLER, "string_pad_left", text, width, " ", true); }
 int64_t rt_builtin_string_pad_left_with(Runtime *rt, const char *text, int64_t width, const char *filler) { return pad(rt, CALLER, "string_pad_left", text, width, filler, true); }
 
-/* string_repeat(text, times). The limit is checked by dividing, because multiplying two big numbers could go over the biggest one. */
+/* string_repeat(text, times). The limit is checked by dividing, because multiplying two big numbers could go over the biggest one.
+ * "length" becomes an int64_t for that: with a size_t in it, C compares without signs, and -1 times would be too many instead of none. */
 int64_t rt_builtin_string_repeat(Runtime *rt, const char *text, int64_t times) {
     if (!text) text = "";
     size_t length = rt_text_length(text);
@@ -1205,7 +1269,10 @@ int64_t rt_builtin_assert_message(Runtime *rt, int64_t condition, int64_t messag
 
 /* ---------- Dates ---------- */
 
-/* utc: the time in London in winter, the same for everyone. Otherwise the time where this computer is. */
+/* utc: the time in London in winter, the same for everyone. Otherwise the time where this computer is.
+ *
+ * gmtime_r and localtime_r want the address of a time_t, C's type for seconds since 1970: hence "when". The _r ones write their answer
+ * into "parts"; gmtime without it uses one place for the whole program, which the next call overwrites. */
 static int64_t time_as(Runtime *rt, void *caller, const char *who, int64_t seconds, const char *format, bool utc) {
     time_t when = (time_t)seconds;
     struct tm parts;
@@ -1228,7 +1295,7 @@ int64_t rt_builtin_format_time_utc_as(Runtime *rt, int64_t seconds, const char *
 /* A line from the keyboard (or a pipe) as new text, without its end; 0 when there's no more. */
 int64_t rt_builtin_read_line(void) {
     fflush(stdout);
-    char *line = NULL;
+    char *line = NULL;     /* getline makes the memory itself. So it wants the addresses of both, to write there where it is and how big */
     size_t capacity = 0;
     ssize_t length = getline(&line, &capacity, stdin);
     if (length < 0) {
@@ -1262,7 +1329,10 @@ int64_t rt_builtin_sleep(int64_t milliseconds) {
     return 0;
 }
 
-/* 0 to limit - 1, every one as likely, from the kernel: good enough for passwords too */
+/* 0 to limit - 1, every one as likely, from the kernel: good enough for passwords too.
+ *
+ * "value" gets 64 random bits. With a sign, half of them would be negative, and % would give negative answers. "most" is the biggest
+ * number that limit divides, so a value from there on is thrown away: otherwise the small answers would come a little more often. */
 int64_t rt_builtin_random(Runtime *rt, int64_t limit) {
     if (limit <= 0) {
         rt_error(rt, CALLER, "random(limit) gives a number from 0 to limit - 1, so limit can't be %lld", (long long)limit);
@@ -1336,7 +1406,8 @@ int64_t rt_builtin_list_folder(Runtime *rt, const char *path) {
 
 /* ---------- Maps that C code makes: process_info, instructions ---------- */
 
-/* A text that's part of edit itself, like "running": free leaves it alone */
+/* A text that's part of edit itself, like "running": free leaves it alone. rt_hand_out takes a void *, because most of what it gets may
+ * be changed. The cast through uintptr_t takes the const off without a warning; nothing writes to a literal afterwards. */
 int64_t rt_literal(const char *word) {
     int64_t address = (int64_t)(uintptr_t)word;
     return rt_kind_of(address) == HANDED_LITERAL ? address : rt_hand_out((void *)(uintptr_t)word, HANDED_LITERAL, 0);
@@ -1347,7 +1418,7 @@ int64_t rt_new_text(const char *text) {
     size_t length = strlen(text);
     char *copy = rt_take_memory(length + 1);
     memcpy(copy, text, length + 1);
-    return rt_hand_out(copy, HANDED_TEXT, length);
+    return rt_hand_out(copy, HANDED_TEXT, 0);   /* 0: only a binary has its length written down */
 }
 
 /* Sets one entry in a map that C code makes, like the one file_info gives. "key" must be a text in the C code itself, because it isn't copied

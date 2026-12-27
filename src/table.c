@@ -1,4 +1,6 @@
-/* Tables with lines around them, for :hardware, :locations and :elf. */
+/* Tables with lines around them, for :hardware, :locations and :elf.
+ *
+ * This file, table.c, is used by disassemble.c, elf.c and hardware.c. What they use is declared in table.h. */
 #include "table.h"
 #include "colors.h"
 #include "edit.h"
@@ -11,6 +13,7 @@
 
 /* Names come from devices, and a device can say anything. Codes for the terminal become "?". */
 void clean_text(char *text) {
+    /* The same bytes, looked at without a sign. As char, 0xc2 would be negative where char has a sign, so never equal to 0xc2. */
     for (unsigned char *c = (unsigned char *)text; *c; c++) {
         if (*c < 0x20 || *c == 0x7f) *c = '?';
         else if (*c == 0xc2 && c[1] >= 0x80 && c[1] < 0xa0) { c[0] = '?'; c[1] = '?'; }
@@ -82,6 +85,7 @@ void table_print(const char *const *heads, size_t columns, const Table *table) {
         if (letters > widths[i % columns]) widths[i % columns] = letters;
     }
     for (size_t c = 0; c < last; c++) others += widths[c] + 3;
+    /* SIZE_MAX, the biggest size_t: a file has no edge, so every line fits, and the comparisons below need no special case. */
     size_t window = isatty(STDOUT_FILENO) ? screen_columns() : SIZE_MAX;
     bool narrow = window < others + 3 + (widths[last] < NARROWEST ? widths[last] : NARROWEST);
     if (!narrow && window - others - 3 < widths[last]) widths[last] = window - others - 3;
@@ -89,6 +93,7 @@ void table_print(const char *const *heads, size_t columns, const Table *table) {
     if (!narrow) {
         print_line("┌", "┬", "┐", widths, columns);
         for (size_t c = 0; c < columns; c++) {
+            /* (int): for a * in the format, printf takes an int. A size_t has twice as many bytes, and C doesn't say what happens then. */
             printf("│ %s%s%s%*s ", color(COLOR_INFO), heads[c], color_end(), (int)(widths[c] - letters_in(heads[c], strlen(heads[c]))), "");
         }
         printf("│\n");

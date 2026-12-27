@@ -1,11 +1,14 @@
 /* Linux system call names, by number, for the machine this is built for. Both tables stop at
  * Linux 6.12 (mseal, 462): later calls are refused as unknown (see build_filter).
  *   x86-64: made from /usr/include/x86_64-linux-gnu/asm/unistd_64.h (kernel headers for 6.12).
- *   ARM64:  made from asm-generic/unistd.h (the shared table ARM64 uses), through the preprocessor. */
+ *   ARM64:  made from asm-generic/unistd.h (the shared table ARM64 uses), through the preprocessor.
+ *
+ * This file, system_call_names.c, is used by check.c and run.c. What they use is declared in sandbox.h. */
 #include "sandbox.h"
 
 #include <string.h>
 
+/* [0] = "read" puts a text at the place with that number. Places that aren't named are NULL: the numbers have gaps. */
 #if defined(__x86_64__)
 static const char *const NAMES[463] = {
     [0] = "read",
@@ -709,6 +712,8 @@ static const char *const NAMES[463] = {
 #error "edit_sandbox: system call names for x86-64 and ARM64 only"
 #endif
 
+/* The casts to long: sizeof gives a size_t. If a long is compared with that, C takes both without a sign, and -1 would be the biggest
+ * number. */
 long system_call_count(void) { return (long)(sizeof(NAMES) / sizeof(NAMES[0])); }
 
 /* The name of a system call, or NULL. */

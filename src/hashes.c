@@ -9,11 +9,15 @@
  *   - the data goes in, one block of 64 bytes (sha512: 128) after another, and each block stirs the state
  *   - at the end comes a 1 bit, zeros, and the length of the data in bits; the state is the answer
  * The big tables of numbers are part of the standards: one wrong digit gives wrong answers. tests/run_tests.sh compares the results
- * with those of md5sum, sha1sum, sha256sum and sha512sum, with data that ends at every place in a block. */
+ * with those of md5sum, sha1sum, sha256sum and sha512sum, with data that ends at every place in a block.
+ *
+ * This file, hashes.c, is used by forensics.c. What they use is declared in hashes.h. */
 #include "hashes.h"
 
 #include <string.h>
 
+/* The standards count in words of exactly 32 bits (sha512: 64). A sum that gets too big has to go around, and >> has to shift in zeros:
+ * both are only certain for a type without a sign, and only right if it has exactly this width. "n" is only a count: an int. */
 static uint32_t turn_left(uint32_t x, int n)  { return x << n | x >> (32 - n); }   /* bits that fall off on the left come back on the right */
 static uint32_t turn_right(uint32_t x, int n) { return x >> n | x << (32 - n); }
 
@@ -29,7 +33,8 @@ static uint64_t big_number(const uint8_t *at, int bytes) {
 
 /* ---------- One block of each ---------- */
 
-/* Mixes one block of 64 bytes into the state, in 64 steps. K and TURNS come from the standard. */
+/* Mixes one block of 64 bytes into the state, in 64 steps. K and TURNS come from the standard.
+ * Each byte becomes a uint32_t before it's shifted. By itself C makes an int of it, and a byte from 0x80 on, << 24, doesn't fit. */
 static void md5_block(Hash *hash, const uint8_t *block) {
     static const uint32_t K[64] = {   /* floor(2^32 * |sin(i + 1)|) */
         0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
@@ -126,7 +131,7 @@ static void sha512_block(Hash *hash, const uint8_t *block) {
 /* crc32 isn't made of blocks: each byte goes in by itself. zip, gzip and png use it. It finds accidents, not someone who wants to
  * fool you: making other data with the same crc32 is easy. */
 static void crc32_bytes(Hash *hash, const uint8_t *data, size_t length) {
-    static uint32_t table[256];
+    static uint32_t table[256];   /* static in a function: it stays from one call to the next. It starts as zeros */
     if (!table[1]) {
         for (uint32_t i = 0; i < 256; i++) {
             uint32_t value = i;
@@ -141,6 +146,8 @@ static void crc32_bytes(Hash *hash, const uint8_t *data, size_t length) {
 
 /* ---------- The methods, and how they're used: hash_start, hash_add as often as needed, hash_end ---------- */
 
+/* What's different from one method to the next. "block" is a pointer to its function, so that hash_add needs no switch. "start" has
+ * 64-bit numbers for sha512; the numbers of the others fit in too. */
 struct HashMethod {
     const char *name;
     void      (*block)(Hash *hash, const uint8_t *block);   /* NULL: crc32 */
@@ -213,7 +220,7 @@ void hash_end(Hash *hash, char *text) {
     for (int word = 0; word < method->words; word++) {
         for (int i = 0; i < method->word_size; i++) {
             int shift = (method->big ? method->word_size - 1 - i : i) * 8;
-            uint8_t byte = (uint8_t)(hash->state[word] >> shift);
+            uint8_t byte = (uint8_t)(hash->state[word] >> shift);   /* the cast keeps the lowest 8 bits, so byte >> 4 is at most 15 */
             *at++ = "0123456789abcdef"[byte >> 4];
             *at++ = "0123456789abcdef"[byte & 15];
         }

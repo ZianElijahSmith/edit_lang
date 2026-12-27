@@ -1,4 +1,6 @@
-/* edit_sandbox: see sandbox.h. */
+/* edit_sandbox: see sandbox.h.
+ *
+ * This file, main.c, is used by check.c and run.c. What they use is declared in sandbox.h. */
 #include "sandbox.h"
 #include "../../src/edit.h"
 
@@ -50,6 +52,8 @@ static void usage(FILE *to) {
 }
 
 /* Reads a whole number, and nothing else after it. */
+/* long, because strtol gives that. The number is written to *out, and not given back, because every number could be a real one: there's
+ * none left that could mean "this isn't a number". */
 static bool parse_number(const char *text, long *out) {
     char *end = NULL;
     errno = 0;
@@ -74,6 +78,8 @@ static bool find_edit_lang(char *out, size_t size) {
         char *slash = strrchr(self, '/');
         if (slash) {
             *slash = '\0';
+            /* snprintf gives how long the text would be with enough room, so "< size" means that all of it fits. As a size_t, its -1 for an
+             * error is the biggest number there is, and doesn't pass either. */
             if ((size_t)snprintf(out, size, "%.*s/edit_lang", (int)(size - 16), self) < size && is_program(out)) return true;
             if ((size_t)snprintf(out, size, "%.*s/../edit_lang", (int)(size - 16), self) < size && is_program(out)) return true;
         }
@@ -93,6 +99,8 @@ static bool find_edit_lang(char *out, size_t size) {
 /* --read and --write paths, made absolute here: the code starts inside its scratch folder, where a
    relative path would mean something else. */
 static const char *absolute_path(const char *path) {
+    /* static inside a function: only this function sees it, but it stays when the function is left. The policy keeps the addresses of these
+     * paths until the end. */
     static char joined[2 * SANDBOX_MAX_PATHS][PATH_MAX];   /* one for each --read and --write */
     static size_t used = 0;
     char folder[PATH_MAX];

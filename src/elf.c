@@ -1,7 +1,9 @@
 /* ELF files: programs, libraries and .o files of Linux, and the kernels of small machines. elf_info, elf_symbols and
  * elf_function read them for programs, and :elf shows them at the prompt. For 32 and 64 bits, and both orders of bytes.
  * A file can be broken, or made to break its reader. So nothing in it is believed: every number is read by number_at and
- * every name by name_at, which stay inside the file. The file is only read, and nothing of it is run. */
+ * every name by name_at, which stay inside the file. The file is only read, and nothing of it is run.
+ *
+ * This file, elf.c, is used by builtins.c and prompt.c. What they use is declared in edit.h and prompt.h. */
 #include "edit.h"
 #include "colors.h"
 #include "disassemble.h"
@@ -22,6 +24,12 @@
 #define CALLER __builtin_return_address(0)
 #define MOST_WITHOUT_LENGTH 4096   /* how much code elf_function gives when the file doesn't say where it ends */
 
+/* Not the structs of elf.h, because those are different for 32 and 64 bits. In these every number is a uint64_t, which holds both, and the
+ * rest of this file needn't ask which it was. Addresses and offsets are numbers and not pointers: they come from the file, and can be
+ * wrong.
+ *
+ * Who owns the names: a Section's is in the bytes of the file. A Symbol's is new memory. A Mark's is new memory in "slots", and in "stubs"
+ * the same text once more: that's why it's const, and why elf_close only frees those of the slots. */
 typedef struct { const char *name; uint64_t type, flags, address, offset, size, link, info, each; } Section;
 typedef struct { uint64_t type, flags, offset, address, file_size, size; } Part;     /* what's loaded into memory, and where */
 typedef enum { SYMBOL_FUNCTION, SYMBOL_OBJECT, SYMBOL_OTHER } SymbolKind;
@@ -43,7 +51,9 @@ typedef struct {
 
 /* ---------- Reading ---------- */
 
-/* Reads a number out of the file. Outside the file it's 0. All reading goes through here, so a broken file can't make edit read past its end. */
+/* Reads a number out of the file. Outside the file it's 0. All reading goes through here, so a broken file can't make edit read past its end.
+ * It's put together byte by byte, and not read through a uint32_t *: the file can have the other order of bytes, and a number can be
+ * anywhere. */
 static uint64_t number_at(const Elf *elf, uint64_t offset, size_t size) {
     uint64_t number = 0;
     if (offset > elf->length || elf->length - offset < size) return 0;
@@ -173,7 +183,9 @@ static const char *dynamic_text(const Elf *elf, uint64_t value) {
     return find_offset(elf, dynamic_value(elf, DT_STRTAB), 0, &offset, &room) && value < room ? name_at(elf, offset + value) : "";
 }
 
-/* For qsort: by address, and imported ones last. */
+/* For qsort: by address, and imported ones last.
+ * qsort sorts anything, so it hands over void *. The addresses are compared and not subtracted: the difference of two uint64_t doesn't fit
+ * in the int that qsort wants. */
 static int by_address(const void *a, const void *b) {
     const Symbol *x = a, *y = b;
     if (x->imported != y->imported) return x->imported ? 1 : -1;
@@ -266,12 +278,15 @@ static void read_stubs(Elf *elf) {
             if (x86) {
                 if (number_at(elf, section->offset + at, 1) != 0xff || number_at(elf, section->offset + at + 1, 1) != 0x25) continue;   /* jmp [...] */
                 uint32_t distance = (uint32_t)number_at(elf, section->offset + at + 2, 4);
+                /* the distance can go backwards. int32_t gives it its sign, int64_t makes it wider with that sign, and as a uint64_t the
+                 * sum may go around */
                 slot = elf->machine == EM_386 ? distance : here + 6 + (uint64_t)(int64_t)(int32_t)distance;
                 start = section->address + (at & ~(size_t)(section->each == 8 ? 7 : 15));
             } else {
                 uint32_t page = (uint32_t)number_at(elf, section->offset + at, 4), load = (uint32_t)number_at(elf, section->offset + at + 4, 4);
                 if ((page & 0x9f00001f) != 0x90000010 || (load & 0xffc003ff) != 0xf9400211) continue;   /* adrp x16, ...; ldr x17, [x16, #...] */
-                int64_t pages = (int32_t)((page >> 5 & 0x7ffff) << 2 | (page >> 29 & 3)) << 11 >> 11;
+                /* 21 bits with a sign. Up without a sign, down with one: C doesn't define moving a one into the sign of an int32_t */
+                int64_t pages = (int32_t)(((page >> 5 & 0x7ffff) << 2 | (page >> 29 & 3)) << 11) >> 11;
                 slot = (here & ~0xfffull) + (uint64_t)(pages * 4096) + (load >> 10 & 0xfff) * 8;
                 if (at >= 4 && number_at(elf, section->offset + at - 4, 4) == 0xd503245f) start -= 4;   /* bti c */
             }
@@ -365,7 +380,8 @@ static const char *kind_name(const Elf *elf) {
     }
 }
 
-/* "rx" and the like: what's allowed with this memory. */
+/* "rx" and the like: what's allowed with this memory.
+ * The buffer needs room for 4: three letters and the 0. */
 static void flags_text(uint64_t flags, bool of_section, char *buffer) {   /* "rx", as ls writes it */
     bool read = of_section ? flags & SHF_ALLOC : flags & PF_R, write = of_section ? flags & SHF_WRITE : flags & PF_W, run = of_section ? flags & SHF_EXECINSTR : flags & PF_X;
     snprintf(buffer, 4, "%s%s%s", read ? "r" : "", write ? "w" : "", run ? "x" : "");
@@ -374,6 +390,8 @@ static void flags_text(uint64_t flags, bool of_section, char *buffer) {   /* "rx
 /* Is it a function that's in this file? */
 static bool is_code_symbol(const Symbol *symbol) { return symbol->kind == SYMBOL_FUNCTION && !symbol->imported; }
 
+/* processor is a constant ("thumb") or the address of processor_text in this same struct. So a Function is always handed over by its
+ * address: in a copy, processor would still point into the first one. */
 typedef struct { const char *name, *processor; char processor_text[32]; uint64_t address, offset, size, section; } Function;
 
 /* The code at an address: a function that covers it, or from there on up to the next name. */
@@ -604,6 +622,7 @@ int64_t rt_builtin_live_function(Runtime *rt, int64_t pid, int64_t file, int64_t
         char *stop_at = line + strcspn(line, "\n");
         char saved = *stop_at;
         *stop_at = '\0';
+        /* unsigned long, because that's what %lx in sscanf writes. It has 64 bits on the systems that edit runs on */
         unsigned long start = 0, stop = 0, off = 0;
         char perms[8] = "";
         int after = 0;
@@ -639,6 +658,7 @@ int64_t rt_builtin_live_function(Runtime *rt, int64_t pid, int64_t file, int64_t
 
 /* ---------- For the prompt ---------- */
 
+/* What note_address has to know. It gets there as the void *context of a NoteMaker (disassemble.h). */
 typedef struct { const Elf *elf; const Function *function; } Noting;
 
 /* What's at the address that an instruction goes to or uses: a name, or the text that's there */

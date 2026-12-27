@@ -1,6 +1,8 @@
 /* edit_sandbox check FILE.edit: read edit code without running it and list every call
  * that reaches outside the program's own computation, with its line.
- * It uses edit's own parser (../src/syntax_elixir.c), so it sees exactly what edit sees. */
+ * It uses edit's own parser (../src/syntax_elixir.c), so it sees exactly what edit sees.
+ *
+ * This file, check.c, is used by main.c. What they use is declared in sandbox.h. */
 #include "sandbox.h"
 #include "../../src/edit.h"
 
@@ -99,8 +101,11 @@ static const Rule RULES[] = {
 };
 
 /* A variable that is only ever given one string ("path = \"/bin/ls\"") is shown by value. */
+/* name is a copy, and freed at the end. text is const, because it's the one in the tree of the program, which frees it itself. */
 typedef struct { char *name; const char *text; bool varies, func; } KnownText;   /* func: every value it gets is a func from this file */
 
+/* An array with one place for each Kind: the Kind is the number of the place. "lines" has 256 texts for each of them, all in new memory.
+ * counts goes on after that, so the report can say how many more there were. */
 typedef struct {
     KnownText *known;
     size_t     known_count;
@@ -148,8 +153,10 @@ static const char *text_of(const Checker *checker, const Expr *expr) {
     return NULL;
 }
 
+/* A pointer to a function, so that one walk through the tree can do two things: collect_texts the first time, describe_call the second. */
 typedef void (*Visit)(Checker *checker, const Expr *expr);
 
+/* expr_each_child passes only one address on (as a void *), and a walk needs two things. So they're put together in here. */
 typedef struct { Checker *checker; Visit visit; } Walk;
 static void walk(Checker *checker, const Expr *expr, Visit visit);
 /* Goes on into a child of a node. */
@@ -318,8 +325,9 @@ int check_file(const char *path) {
     fseek(file, 0, SEEK_END);
     long size = ftell(file);
     fseek(file, 0, SEEK_SET);
+    if (size < 0) { fclose(file); fprintf(stderr, "%s: only a file can be checked, and not a pipe\n", path); return 2; }   /* ftell gives -1: it has no size */
     char *source = malloc((size_t)size + 1);
-    if (!source || fread(source, 1, (size_t)size, file) != (size_t)size) { fclose(file); fprintf(stderr, "%s: can't read\n", path); return 2; }
+    if (!source || fread(source, 1, (size_t)size, file) != (size_t)size) { free(source); fclose(file); fprintf(stderr, "%s: can't read\n", path); return 2; }
     source[size] = '\0';
     fclose(file);
 

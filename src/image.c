@@ -20,7 +20,10 @@
  * uses source, rename, revert or the like brings the trees of its functions along, because it asks for them.
  *
  * Both halves go through the tables with the same functions, pass_number, pass_text, pass_expr and so on. "Pass" is writing or reading, and
- * the Stream knows which. That way the two can't disagree about what comes after what. */
+ * the Stream knows which. That way the two can't disagree about what comes after what.
+ *
+ * This file, image.c, is used by arm64.c, build.c, codegen.c, library.c, packages.c and runtime.c. What they use is declared in
+ * image.h. */
 #include "image.h"
 #include "backend.h"
 #include "builtins.h"
@@ -40,7 +43,10 @@ static void *more(void *memory, size_t size) {
 /* ---------- Which C functions the code calls ---------- */
 
 /* The builtins have a table of their own (builtins.c). These are the other C functions that codegen.c and arm64.c call. One that isn't here
- * makes --build stop with an error that says so. */
+ * makes --build stop with an error that says so.
+ * They take different values, so each has another type. A table can only hold one type: AnyFunction (builtins.h). It isn't void *, because
+ * in C that's only for the addresses of data. Nothing is called through this table. Only the addresses are compared, and written into
+ * machine code. */
 #define HELPER(function) { #function, (AnyFunction)function }
 static const struct { const char *name; AnyFunction function; } HELPERS[] = {
     HELPER(rt_text_start), HELPER(rt_text_add), HELPER(rt_text_end), HELPER(rt_text_fits),
@@ -74,6 +80,8 @@ static uint64_t c_function_address(const char *name) {
 
 typedef struct { uint8_t *bytes; size_t length, capacity; } Bytes;
 
+/* Writing needs the address of the Bytes and not that of a byte: when it grows, realloc can put the bytes somewhere else. Reading needs
+ * only two addresses, and that makes a Stream easy to copy: the copy reads on from the same place, and the first one stays where it was. */
 typedef struct {
     Bytes         *to;         /* writing: this grows. Reading: NULL */
     const uint8_t *at, *end;   /* reading: the next byte, and where they stop */
@@ -90,7 +98,10 @@ static void add_bytes(Bytes *to, const void *bytes, size_t count) {
     to->length += count;
 }
 
-/* A number takes as few bytes as it needs: 7 bits in each, and the highest bit says that another byte follows. Most numbers here are small. */
+/* A number takes as few bytes as it needs: 7 bits in each, and the highest bit says that another byte follows. Most numbers here are small.
+ *
+ * Why uint64_t * and not uint64_t: reading has to put the number somewhere. Writing only looks at it, and could do without the address, but
+ * both go through the same function. That's so for every pass_ function below, and why none of them can say const. */
 static void pass_number(Stream *s, uint64_t *number) {
     if (s->to) {
         uint64_t left = *number;
@@ -105,6 +116,7 @@ static void pass_number(Stream *s, uint64_t *number) {
     for (int shift = 0; shift < 64; shift += 7) {
         if (s->at >= s->end) break;
         uint8_t byte = *s->at++;
+        /* C calculates with a uint8_t as an int, which has 32 bits. shift goes up to 63, so the byte has to be 64 bits wide first */
         *number |= (uint64_t)(byte & 0x7f) << shift;
         if (!(byte & 0x80)) return;
     }
@@ -112,17 +124,26 @@ static void pass_number(Stream *s, uint64_t *number) {
     *number = 0;
 }
 
-/* Numbers that can be below 0. -1 would need ten bytes, so the sign goes into the lowest bit: 0, -1, 1, -2, 2 become 0, 1, 2, 3, 4. */
+/* Numbers that can be below 0. -1 would need ten bytes, so the sign goes into the lowest bit: 0, -1, 1, -2, 2 become 0, 1, 2, 3, 4.
+ * The shifts are done as uint64_t, because C doesn't define << for a number below 0. */
 static void pass_signed(Stream *s, int64_t *number) {
     uint64_t folded = s->to ? (uint64_t)*number << 1 ^ (*number < 0 ? ~0ull : 0) : 0;
     pass_number(s, &folded);
     *number = (int64_t)(folded >> 1 ^ (folded & 1 ? ~0ull : 0));
 }
 
-/* While reading, the place that gets the number may hold anything so far. So its old value is only looked at while writing. */
+/* While reading, the place that gets the number may hold anything so far. So its old value is only looked at while writing.
+ * Each goes through a variable of 64 bits ("wide"): the address of an int can't be used as that of an int64_t, or 8 bytes would be written
+ * where there's room for 4. */
 static void pass_int(Stream *s, int *number) { int64_t wide = s->to ? *number : 0; pass_signed(s, &wide); *number = (int)wide; }
 static void pass_size(Stream *s, size_t *number) { uint64_t wide = s->to ? *number : 0; pass_number(s, &wide); *number = (size_t)wide; }
 static void pass_flag(Stream *s, bool *flag) { uint64_t wide = s->to ? *flag : 0; pass_number(s, &wide); *flag = wide != 0; }
+
+/* An operator, which the caller keeps as an int for the moment: an enum is as wide as the compiler likes. */
+static void pass_operator(Stream *s, int *op) {
+    pass_int(s, op);
+    if (*op < OP_NONE || *op > OP_REST) { s->bad = true; *op = OP_NONE; }   /* the file is damaged */
+}
 
 /* How many of something come next. Each of them has at least one byte, so a count that's more than the bytes that are left is wrong. */
 static void pass_count(Stream *s, size_t *count) {
@@ -170,6 +191,7 @@ static void pass_expr(Stream *s, Expr **place) {
     if (!s->to) *place = expr_new((ExprKind)(kind - 1), 0);
     Expr *e = *place;
     pass_int(s, &e->line);
+    /* an enum is as wide as the compiler likes, so pass_int can't get the address of one: its value goes through this int */
     int op;
     size_t count;
     switch (e->kind) {
@@ -177,11 +199,11 @@ static void pass_expr(Stream *s, Expr **place) {
         case EXPR_ATOM: case EXPR_STRING: case EXPR_ATTR: pass_name(s, &e->as.string_value); break;
         case EXPR_VAR: pass_name(s, &e->as.var.name); pass_flag(s, &e->as.var.is_alterable); break;
         case EXPR_UNARY:
-            op = (int)e->as.unary.op; pass_int(s, &op); e->as.unary.op = (OpKind)op;
+            op = (int)e->as.unary.op; pass_operator(s, &op); e->as.unary.op = (OpKind)op;
             pass_expr(s, &e->as.unary.operand);
             break;
         case EXPR_BINARY:
-            op = (int)e->as.binary.op; pass_int(s, &op); e->as.binary.op = (OpKind)op;
+            op = (int)e->as.binary.op; pass_operator(s, &op); e->as.binary.op = (OpKind)op;
             pass_expr(s, &e->as.binary.left);
             pass_expr(s, &e->as.binary.right);
             break;
@@ -246,7 +268,8 @@ static void pass_expr(Stream *s, Expr **place) {
     }
 }
 
-/* A text from the table of texts (or NULL), by its number. */
+/* A text from the table of texts (or NULL), by its number.
+ * const char ** here and char ** in pass_text: this text stays in the table, and that one is new memory for the reader. */
 static void pass_known_text(Stream *s, const char **text);
 
 /* A function: its name, its parameters, and only with its source also what it does. */
@@ -258,6 +281,7 @@ static void pass_function(Stream *s, FnDef *fn, bool source) {
     pass_flag(s, &fn->is_cell);
     pass_flag(s, &fn->is_func);
     pass_int(s, &fn->param_count);
+    if (fn->param_count < 0 || fn->param_count > EDIT_MAX_PARAMS) { s->bad = true; fn->param_count = 0; }
     pass_list(s, &fn->captures);
     pass_count(s, &fn->clause_count);
     if (!s->to) {
@@ -304,12 +328,15 @@ typedef struct {
 } WrittenCode;
 
 typedef struct {
-    const char *name, *module_main;
+    const char *name;
+    char       *module_main;         /* our own copy, or NULL */
     size_t     *defined;             /* the pieces of code of its functions, in their order */
     size_t      defined_count;
     size_t      top;                 /* the piece with its top-level code, + 1; 0: there's none */
 } WrittenFile;
 
+/* A list of addresses. void, because the same list does for texts, cells, variables and trees. const, because most of them belong to the
+ * runtime. Only the patterns are copies of our own, and free_writer takes the const away to free them. */
 typedef struct { const void **items; size_t count; } PointerList;
 
 struct ImageWriter {
@@ -386,7 +413,7 @@ static bool find_goal(Runtime *rt, uint64_t address, Goal *goal, size_t *number)
     if (rt_kind_of((int64_t)address) == HANDED_LITERAL) FOUND(TO_TEXT, number_of(&w->texts, (const void *)(uintptr_t)address));
     const char *name = c_function_name(address);
     if (name) FOUND(TO_C_FUNCTION, number_of(&w->c_functions, name));
-    for (int i = 0; i < rt->cell_count; i++) if (IS(rt->cells[i]->trampoline)) FOUND(TO_FUNCTION, number_of(&w->cells, rt->cells[i]));
+    for (size_t i = 0; i < rt->cell_count; i++) if (IS(rt->cells[i]->trampoline)) FOUND(TO_FUNCTION, number_of(&w->cells, rt->cells[i]));
     for (size_t i = w->code_count; i > 0; i--) {
         const CodeCell *cell = w->codes[i - 1].cell;
         if (!cell || !cell->ast->is_func) continue;
@@ -394,7 +421,7 @@ static bool find_goal(Runtime *rt, uint64_t address, Goal *goal, size_t *number)
         if (IS(cell)) FOUND(TO_FUNC_CELL, i - 1);
     }
     for (size_t i = 0; i < rt->variable_count; i++) if (IS(&rt->variables[i]->value)) FOUND(TO_VARIABLE, number_of(&w->variables, rt->variables[i]));
-    for (int i = 0; i < rt->attr_count; i++) if (IS(&rt->attrs[i]->table)) FOUND(TO_ATTRIBUTE_TABLE, number_of(&w->attributes, rt->attrs[i]));
+    for (size_t i = 0; i < rt->attr_count; i++) if (IS(&rt->attrs[i]->table)) FOUND(TO_ATTRIBUTE_TABLE, number_of(&w->attributes, rt->attrs[i]));
     for (size_t i = 0; i < rt->pattern_count; i++) if (IS(rt->patterns[i])) FOUND(TO_BYTES_PATTERN, i);
     for (size_t i = 0; i < rt->list_pattern_count; i++) if (IS(rt->list_patterns[i])) FOUND(TO_LIST_PATTERN, i);
 #undef IS
@@ -413,6 +440,7 @@ void image_add_code(Runtime *rt, const MadeCode *made) {
     ImageWriter *w = rt->image;
     WrittenCode code = { .cell = made->cell, .length = made->length, .pool_start = made->pool_start, .insn_count = made->insn_count, .link_count = made->link_count };
 
+    /* static: C fills it with zeros. 16, because at most 15 are needed to get to a multiple of 16 */
     static const uint8_t ZEROS[16];
     add_bytes(&w->code, ZEROS, (16 - w->code.length % 16) % 16);
     code.offset = w->code.length;
@@ -527,7 +555,7 @@ static void name_symbol(ImageSymbol *symbol, const ImageWriter *w, size_t number
 
 static void free_writer(ImageWriter *w) {
     for (size_t i = 0; i < w->code_count; i++) { free(w->codes[i].insns); free(w->codes[i].links); free(w->codes[i].whole.bytes); free(w->codes[i].bare.bytes); }
-    for (size_t i = 0; i < w->file_count; i++) { free(w->files[i].defined); free((void *)(uintptr_t)w->files[i].module_main); }
+    for (size_t i = 0; i < w->file_count; i++) { free(w->files[i].defined); free(w->files[i].module_main); }
     for (size_t i = 0; i < w->patterns.count; i++) expr_free((Expr *)(uintptr_t)w->patterns.items[i]);
     PointerList *lists[] = { &w->texts, &w->c_functions, &w->variables, &w->attributes, &w->cells, &w->patterns };
     for (size_t i = 0; i < sizeof(lists) / sizeof(lists[0]); i++) free(lists[i]->items);
@@ -547,6 +575,7 @@ bool image_finish(Runtime *rt, bool source, bool listings, Image *out, char *err
         /* Everything but the texts comes first here, because it can still add a text. In the image, the texts are at the start. */
         Bytes rest = { 0 };
         Stream s = { .to = &rest, .writer = w };
+/* pass_text takes a char **, because it can also read. Here it writes and leaves the text alone, so taking the const away does no harm. */
 #define PASS_NAMES(list, type, field) do { \
         pass_size(&s, &(list).count); \
         for (size_t i = 0; i < (list).count; i++) { char *name = (char *)(uintptr_t)((const type *)(list).items[i])field; pass_text(&s, &name); } \
@@ -587,7 +616,7 @@ bool image_finish(Runtime *rt, bool source, bool listings, Image *out, char *err
         pass_size(&s, &w->file_count);
         for (size_t i = 0; i < w->file_count; i++) {
             WrittenFile *file = &w->files[i];
-            char *name = (char *)(uintptr_t)file->name, *module_main = (char *)(uintptr_t)file->module_main;
+            char *name = (char *)(uintptr_t)file->name, *module_main = file->module_main;
             pass_text(&s, &name);
             pass_text(&s, &module_main);
             pass_size(&s, &file->defined_count);
@@ -629,7 +658,9 @@ typedef struct {
 
 typedef struct { char *name; int arity; bool named_like_variable; } LoadedCell;
 
-/* The program that's in this file. There's at most one. */
+/* The program that's in this file. There's at most one.
+ * texts are const and the names aren't: the texts belong to the runtime (rt_intern_string), the names are new memory from take_names. All
+ * of it is needed until the program ends, so nothing of it is freed. */
 static struct {
     const uint8_t *code;
     const char   **texts;
@@ -773,7 +804,7 @@ size_t image_find_file(const char *full, const char **shown) {
 const char *image_first_file(void) { return g_image.files[0].place; }
 const char *image_module_main(void) { return g_image.files[0].module_main ? g_image.files[0].module_main : ""; }
 
-static bool place_code(Runtime *rt, LoadedCode *piece, uint8_t **code_out, InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size);
+static bool place_code(Runtime *rt, LoadedCode *piece, const uint8_t **code_out, InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size);
 
 /* The function that a piece of code belongs to, as far as the image knows it. */
 static FnDef *take_function(const LoadedCode *piece) {
@@ -795,7 +826,7 @@ static CodeCell *need_func(Runtime *rt, size_t number, char *error, size_t error
     if (!fn) { snprintf(error, error_size, DAMAGED); return NULL; }
     CodeCell *cell = rt_new_func_cell(rt, fn, error, error_size);
     if (!cell) { fndef_free(fn); return NULL; }
-    uint8_t *code = NULL;
+    const uint8_t *code = NULL;
     InsnInfo *insns = NULL;
     size_t insn_count = 0;
     CodeVersion none;
@@ -807,6 +838,9 @@ static CodeCell *need_func(Runtime *rt, size_t number, char *error, size_t error
 
 /* What does this link get, in this run? The opposite of find_goal. */
 static bool follow_link(Runtime *rt, Goal goal, size_t number, const uint8_t *executable, const uint8_t *writable, uint64_t *word, char *error, size_t error_size) {
+    /* How long the table for each goal is. It holds the addresses of the counts and not the counts: those are only known when the program
+     * has been read, and a static table has to be ready before that. A goal without a table gets NULL. The one for TO_WRITABLE is written
+     * out because the highest goal says how long the array gets. */
     static const size_t *const COUNTS[] = {
         [TO_C_FUNCTION] = &g_image.c_function_count, [TO_TEXT] = &g_image.text_count, [TO_VARIABLE] = &g_image.variable_count,
         [TO_ATTRIBUTE] = &g_image.attribute_count, [TO_ATTRIBUTE_TABLE] = &g_image.attribute_count, [TO_FUNCTION] = &g_image.cell_count, [TO_WRITABLE] = NULL,
@@ -857,8 +891,9 @@ static void show_address(InsnInfo *insn, const char *nasm, const LoadedLink *lin
 }
 
 /* Puts one piece of code in memory, where it can run, and fills in its addresses. */
-static bool place_code(Runtime *rt, LoadedCode *piece, uint8_t **code_out, InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
-    uint8_t *executable = NULL, *writable = NULL;
+static bool place_code(Runtime *rt, LoadedCode *piece, const uint8_t **code_out, InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
+    const uint8_t *executable = NULL;
+    uint8_t *writable = NULL;
     if (!arena_take(rt, &rt->code, piece->length, &executable, &writable)) { snprintf(error, error_size, "cannot map more executable memory"); return false; }
 
     /* Its instructions. The texts have to wait, because some have an address in them. */
@@ -941,7 +976,7 @@ bool image_define_functions(Runtime *rt, size_t number, char *error, size_t erro
         FnDef *fn = take_function(piece);
         if (!fn) { snprintf(error, error_size, DAMAGED); return false; }
         CodeCell *cell = rt_get_or_create_cell(rt, fn->name, fn->param_count);
-        uint8_t *code = NULL;
+        const uint8_t *code = NULL;
         InsnInfo *insns = NULL;
         size_t insn_count = 0;
         if (!cell) snprintf(error, error_size, "cannot map memory for %s", fn->name);

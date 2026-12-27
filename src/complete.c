@@ -1,4 +1,6 @@
-/* What Tab can add at the prompt: names of functions and variables, words of the language, commands, file names. */
+/* What Tab can add at the prompt: names of functions and variables, words of the language, commands, file names.
+ *
+ * This file, complete.c, is used by line_editor.c. What they use is declared in prompt.h. */
 #include "prompt.h"
 #include "builtins.h"
 
@@ -8,6 +10,8 @@
 #include <string.h>
 #include <sys/stat.h>
 
+/* What "offer" needs besides a name. help_each_name can only pass on one address, so it's all in one struct. The typed word has a length,
+ * because it's a piece in the middle of the text and has no 0 behind it. */
 typedef struct {
     Choices    *choices;
     const char *typed;       /* the word before the cursor */
@@ -15,6 +19,8 @@ typedef struct {
 } Offer;
 
 /* Adds a name to the choices if it starts with what was typed. */
+/* context is always an Offer. It's void * so that "offer" fits what help_each_name wants to call. The const below is about the Offer
+ * itself: the choices that it points to do change. */
 static void offer(void *context, const char *name) {
     const Offer *to = context;
     Choices *choices = to->choices;
@@ -37,6 +43,8 @@ void choices_free(Choices *choices) {
 }
 
 /* For qsort: alphabetical. */
+/* qsort knows nothing about what it sorts, so it gives the addresses of two items as const void *. An item is a char *, so its address is a
+ * char **, here with the const in the middle: the item isn't changed. The * in front then takes the item. */
 static int in_order(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
 /* Sorts the choices and takes out doubles. After sorting, two that are the same are neighbors. */
@@ -53,7 +61,7 @@ static void sort(Choices *choices) {
 
 /* Offers the functions of the program itself. A cell without a tree is only a name that was called before anyone wrote the function. */
 static void offer_own_functions(Runtime *rt, Offer *to) {
-    for (int i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) offer(to, rt->cells[i]->name);
+    for (size_t i = 0; i < rt->cell_count; i++) if (rt->cells[i]->ast) offer(to, rt->cells[i]->name);
 }
 
 /* edit's own functions have machine code to look at too: all but the ones that become an instruction where they're used */
@@ -77,6 +85,7 @@ static bool wants_code(const char *command, const char *text, size_t colon) {
 static void offer_files(Offer *to, bool only_code) {
     const char *slash = memrchr(to->typed, '/', to->length);
     size_t folder_length = slash ? (size_t)(slash - to->typed) + 1 : 0;
+    /* 4096 is the longest path that Linux takes. The 256 more are for a slash and a name, which has at most 255 bytes. */
     char folder[4096], path[4096 + 256], choice[4096 + 256];
     const char *home = getenv("HOME");
     bool in_home = to->length >= 2 && to->typed[0] == '~' && to->typed[1] == '/' && home;
@@ -195,7 +204,7 @@ void find_choices(Runtime *rt, const char *text, size_t cursor, Choices *choices
             else for (size_t i = 0; i < sizeof(MODES) / sizeof(MODES[0]); i++) offer(&to, MODES[i]);
             offer_own_functions(rt, &to);
         } else if (before == '@') {
-            for (int i = 0; i < rt->attr_count; i++) offer(&to, rt->attrs[i]->name);
+            for (size_t i = 0; i < rt->attr_count; i++) offer(&to, rt->attrs[i]->name);
         } else if (to.length > 0 && !isdigit((unsigned char)*to.typed)) {
             a_function = true;
             help_each_name(offer, &to);

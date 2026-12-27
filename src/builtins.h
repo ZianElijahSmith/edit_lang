@@ -1,14 +1,20 @@
-/* The builtin table, shared by every machine code backend. */
+/* The builtin table, shared by every machine code backend.
+ *
+ * This file, builtins.h, is used by arm64.c, build.c, builtins.c, codegen.c, complete.c, functions.c, help.c, image.c, main.c,
+ * own_code.h, prompt.c and runtime.c. */
 #ifndef EDIT_BUILTINS_H
 #define EDIT_BUILTINS_H
 
 #include "edit.h"
 
+/* The address of a function, whatever it takes. The builtins have many different types, and a table has one type for a whole column. C
+ * allows a cast from any pointer to a function to any other, as long as nobody calls it through the wrong one, and nobody does: the code
+ * generators only put the address into machine code. It isn't a void *, because standard C has that for data only. */
 typedef void (*AnyFunction)(void);
 
 typedef struct {
     const char *name;
-    size_t      arity;
+    int         arity;     /* the same type as in CodeCell */
     bool        pass_rt;   /* the runtime goes in as a hidden first argument */
     AnyFunction function;
     const char *label;
@@ -29,6 +35,7 @@ bool                is_builtin_name(const char *name);
 
 /* ---------- Hints for error messages (help.c) ---------- */
 
+/* "wanted" belongs to the caller. "name" is an array, so a copy: the candidate can be a variable that's gone before the hint is written. */
 typedef struct { const char *wanted; char name[EDIT_MAX_NAME]; int distance; } Closest;
 
 void closest_offer(Closest *closest, const char *candidate);   /* keeps the candidate that's the closest to "wanted" */

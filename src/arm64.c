@@ -16,7 +16,9 @@
  * changes the number. @attr values live in the same slots.
  *
  * ARM has separate instruction and data caches: after changing code, the CPU must be
- * told (arena_write_end does it, and so do the helpers below), or it may run old bytes. */
+ * told (arena_write_end does it, and so do the helpers below), or it may run old bytes.
+ *
+ * This file, arm64.c, is used by backend.c and image.c. What they use is declared in arm64.h and backend.h. */
 #include "edit.h"
 #include "builtins.h"
 #include "arm64.h"
@@ -30,6 +32,7 @@
 
 static const int ARG_REGS[EDIT_MAX_PARAMS] = { ARM64_X0, ARM64_X1, ARM64_X2, ARM64_X3, ARM64_X4, ARM64_X5 };
 
+/* LocalVar, PendingRest, Scope and Emitter are the same as in codegen.c. Why their fields have these types is explained there. */
 typedef struct {
     char name[EDIT_MAX_NAME];
     int  frame_offset;          /* the slot is at x29 - frame_offset */
@@ -42,12 +45,12 @@ typedef enum {
 } LiteralKind;
 
 typedef struct {
-    size_t      load_offset;    /* the ldr that reads it */
+    size_t      load_offset;    /* the ldr that reads it. How far from the start and not a pointer, because the code moves when it grows */
     LiteralKind kind;
-    uint64_t    value;          /* LITERAL_VALUE: the value; LITERAL_CODE_ADDRESS: the code offset */
+    uint64_t    value;          /* LITERAL_VALUE: the value; LITERAL_CODE_ADDRESS: the code offset. 64 bits that are only written down */
     AttrEntry  *attr;           /* an @attr site: registered once the code is in place */
     bool        is_address;     /* only right in this run of edit: --build has to know (load_address) */
-    char        note[EDIT_MAX_NAME + 32];
+    char        note[EDIT_MAX_NAME + 32];   /* a copy: the caller often has the text in an array that's gone when the slots are written */
 } Literal;
 
 /* [first | rest]: where its values are, and the list it's made from */
@@ -58,7 +61,7 @@ typedef struct { const ListPattern *pattern; int base, value_slot; } PendingRest
 typedef struct Scope {
     bool          is_loop;
     bool          is_try;
-    size_t       *sites;         /* a loop: the jumps of its breaks. once: every place that marks it as done */
+    size_t       *sites;         /* a loop: the jumps of its breaks. once: which of e->literals get the new branch, not of e->insns */
     size_t        site_count;
     size_t        site_capacity;
     size_t       *continues;     /* a loop: the jumps of its continues */
@@ -134,6 +137,8 @@ static void emit_reserve(Emitter *emitter, size_t extra) {
     emitter->capacity = next;
 }
 
+/* Adds bytes to the code, with a line of text for them. "args" is the "..." of a function that called this one: a function can't pass its
+ * own "..." on, but it can make a va_list of it and pass that. The answer is a number and not a pointer: emitter->insns can move. */
 static size_t emit_bytes(Emitter *emitter, const uint8_t *bytes, size_t count, bool is_prologue, bool is_epilogue,
                          const char *format, va_list args) {
     size_t start = emitter->length;
@@ -160,6 +165,8 @@ static size_t emit_bytes(Emitter *emitter, const uint8_t *bytes, size_t count, b
 static void put_u32(uint8_t *dest, uint32_t value) {
     for (int i = 0; i < 4; i++) dest[i] = (uint8_t)(value >> (8 * i));
 }
+/* And back. Each byte becomes a uint32_t before the shift: C would make an int of it, and a byte from 0x80 up, shifted by 24, doesn't fit
+ * in one. */
 static uint32_t get_u32(const uint8_t *source) {
     return (uint32_t)source[0] | (uint32_t)source[1] << 8 | (uint32_t)source[2] << 16 | (uint32_t)source[3] << 24;
 }
@@ -170,7 +177,9 @@ static void put_u64(uint8_t *dest, uint64_t value) {
     put_u32(dest + 4, (uint32_t)(value >> 32));
 }
 
-/* One instruction word. Returns its index in e->insns. */
+/* One instruction word. Returns its index in e->insns.
+ * The __attribute__ makes the compiler compare the text with the values after it, as it does for printf: "%d" with a size_t is an error
+ * then. */
 static size_t emit_word_tagged(Emitter *e, uint32_t word, bool is_prologue, bool is_epilogue, const char *format, ...)
     __attribute__((format(printf, 5, 6)));
 /* Adds one instruction. On ARM64 each one is exactly 4 bytes. The text is what inspect_asm shows for it. */
@@ -212,7 +221,7 @@ static int alloc_slots_contiguous(Emitter *emitter, int count) {
 }
 
 /* The slot of a variable, or -1. The newest one is found first. */
-static int find_local(Emitter *emitter, const char *name) {
+static int find_local(const Emitter *emitter, const char *name) {
     for (int i = emitter->local_count - 1; i >= 0; i--) {
         if (strcmp(emitter->locals[i].name, name) == 0) return emitter->locals[i].frame_offset;
     }
@@ -220,7 +229,7 @@ static int find_local(Emitter *emitter, const char *name) {
 }
 
 /* The slot kept for a variable that code which may not run (an if, a while, ...) is going to set. */
-static int find_waiting(Emitter *emitter, const char *name) {
+static int find_waiting(const Emitter *emitter, const char *name) {
     for (int i = emitter->waiting_count - 1; i >= emitter->waiting_base; i--) {
         if (strcmp(emitter->waiting[i].name, name) == 0) return emitter->waiting[i].frame_offset;
     }
@@ -252,10 +261,10 @@ static int get_or_alloc_local(Emitter *emitter, const char *name) {
 /* x17 = x29 - offset, for slots too far for ldur/stur */
 static void slot_address(Emitter *e, int reg, int offset) {
     if (offset < 4096) {
-        emit_word(e, arm64_sub_immediate(reg, ARM64_FP, (uint32_t)offset, 0), "sub x%d, x29, #%d", reg, offset);
+        emit_word(e, arm64_sub_immediate(reg, ARM64_FP, (uint32_t)offset, false), "sub x%d, x29, #%d", reg, offset);
     } else {
-        emit_word(e, arm64_sub_immediate(reg, ARM64_FP, (uint32_t)offset >> 12, 1), "sub x%d, x29, #%d, lsl #12", reg, offset >> 12);
-        emit_word(e, arm64_sub_immediate(reg, reg, (uint32_t)offset & 0xfffu, 0), "sub x%d, x%d, #%d", reg, reg, offset & 0xfff);
+        emit_word(e, arm64_sub_immediate(reg, ARM64_FP, (uint32_t)offset >> 12, true), "sub x%d, x29, #%d, lsl #12", reg, offset >> 12);
+        emit_word(e, arm64_sub_immediate(reg, reg, (uint32_t)offset & 0xfffu, false), "sub x%d, x%d, #%d", reg, reg, offset & 0xfff);
     }
 }
 
@@ -280,7 +289,8 @@ static void load_slot(Emitter *e, int reg, int offset) {
 }
 
 /* An instruction of 4 bytes can't hold a 64-bit number. So big numbers are written behind the function, and the code loads them from there. This
- * notes one, to be written at the end. */
+ * notes one, to be written at the end. The answer points into the array e->literals: it's only right until the next add_literal, which can
+ * move the array. Use it at once, and don't keep it. */
 static Literal *add_literal(Emitter *e, size_t load_offset, LiteralKind kind, uint64_t value, const char *note) {
     if (e->literal_count == e->literal_capacity) {
         size_t next = e->literal_capacity ? e->literal_capacity * 2 : 16;
@@ -341,14 +351,15 @@ static size_t emit_jump(Emitter *e)          { return emit_word(e, arm64_b(0), "
 #define ARM64_NEAR_REACH (1 << 20)
 #define ARM64_FAR_REACH  (1 << 27)
 
-/* Is a distance short enough? ARM64 jumps have room for a limited one. */
+/* Is a distance short enough? ARM64 jumps have room for a limited one. With a sign, for jumps back, and in 64 bits: a distance that's too
+ * big has to arrive here as it is. Cut to 32 bits first, it could look small. */
 static bool within(int64_t distance, int64_t reach) { return distance >= -reach && distance < reach; }
 
 /* Now the goal of a jump is known: writes the distance into the instruction. */
 static void aim_branch(Emitter *e, size_t insn_index, size_t target_offset) {
     InsnInfo *info = &e->insns[insn_index];
     uint8_t *at = e->buffer + info->offset;
-    uint32_t word = get_u32(at);
+    uint32_t word = get_u32(at);   /* the instruction as one number, so that masks can ask which one it is: its highest bits tell */
     int64_t full_distance = (int64_t)target_offset - (int64_t)info->offset;
     bool far = (word & 0xfc000000u) == 0x14000000u;
     if (!within(full_distance, far ? ARM64_FAR_REACH : ARM64_NEAR_REACH)) {
@@ -393,7 +404,7 @@ int64_t arm64_set_attribute(int64_t value, int64_t **table_address, Runtime *rt)
     int64_t *table = *table_address;
     int64_t count = table[0];
     for (int64_t site = 1; site <= count; site++) {
-        uint8_t *writable = (uint8_t *)(uintptr_t)table[site + 1];
+        uint8_t *writable = (uint8_t *)(uintptr_t)table[site + 1];   /* the table has words in it: a count, a value, and then addresses */
         uint8_t *executable = executable_of(rt, writable);
         if (!executable) { memcpy(writable, &value, sizeof(value)); continue; }   /* the stored value itself */
         arena_write_begin(rt, &rt->code, executable, sizeof(value));
@@ -428,6 +439,7 @@ static void emit_memory_builtin(Emitter *e, const Expr *expr) {
         emit_argument_count(e, expr);
         return;
     }
+    /* The size is the index: 1, 2, 4 or 8, so 9 places. The five others are NULL, and find_memory_access never gives those sizes. */
     static const char *const LOAD_TEXT[9]  = { [1] = "ldrb w0, [x0]  ; load_byte", [2] = "ldrh w0, [x0]  ; load_16",
                                                [4] = "ldr w0, [x0]  ; load_32 (clears the top half)", [8] = "ldr x0, [x0]  ; load_word" };
     static const char *const STORE_TEXT[9] = { [1] = "strb w1, [x0]  ; store_byte", [2] = "strh w1, [x0]  ; store_16",
@@ -528,7 +540,8 @@ static bool room_for_jump(Emitter *e, size_t count, size_t most) {
     return false;
 }
 
-/* rt_list_match and the others: runtime, pattern, slots, and what else they take */
+/* rt_list_match and the others: runtime, pattern, slots, and what else they take.
+ * must: 1, 0, or -1 for a function without this parameter. value_slot: 0 for none (the first slot is 8). */
 static void emit_list_call(Emitter *e, const ListPattern *pattern, int base, int value_slot, int must, void *function, const char *label) {
     load_address(e, ARM64_X0, (uint64_t)(uintptr_t)e->rt, "runtime");
     load_address(e, ARM64_X1, (uint64_t)(uintptr_t)pattern, "[...] as a pattern");
@@ -704,7 +717,6 @@ static void store_variable(Emitter *e, const char *name) {
 
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
 
-/* Every instruction remembers the source line it came from (for error messages). */
 static void add_to(size_t **sites, size_t *count, size_t *capacity, size_t site) {
     if (*count == *capacity) {
         *capacity = *capacity ? *capacity * 2 : 4;
@@ -875,7 +887,7 @@ static void emit_assert(Emitter *e, const Expr *condition) {
 }
 
 /* Code for one node of the tree. Afterwards its value is in x0: that's the rule everything here relies on. "tail" means that nothing is left to
- * do after it, so a call can be a jump. */
+ * do after it, so a call can be a jump. Every instruction remembers the source line it came from, for error messages. */
 static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
     if (!expr || e->failed) return;
     int saved_line = e->current_line;
@@ -1456,10 +1468,10 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
                 emit_word(e, arm64_add(ARM64_X0, ARM64_X0, ARM64_X1), "add x0, x0, x1");
                 store_slot(e, at, ARM64_X0);
                 load_slot(e, ARM64_X0, end);
-                emit_word(e, arm64_sub_immediate(ARM64_X0, ARM64_X0, 1, 0), "sub x0, x0, #1");
+                emit_word(e, arm64_sub_immediate(ARM64_X0, ARM64_X0, 1, false), "sub x0, x0, #1");
                 store_slot(e, end, ARM64_X0);
             } else {
-                emit_word(e, arm64_add_immediate(ARM64_X0, ARM64_X0, 1, 0), "add x0, x0, #1");
+                emit_word(e, arm64_add_immediate(ARM64_X0, ARM64_X0, 1, false), "add x0, x0, #1");
                 store_slot(e, at, ARM64_X0);
             }
             size_t back = emit_jump(e);
@@ -1571,14 +1583,15 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
 
 /* The prologue's two "sub sp" words get the frame size; the literal pool goes after the
  * code (8-byte aligned); every ldr is aimed at its slot; then it's all copied in. */
-static bool finalize_to_arena(Runtime *rt, Emitter *e, size_t frame_index, uint8_t **code_out, size_t *length_out,
+static bool finalize_to_arena(Runtime *rt, Emitter *e, size_t frame_index, const uint8_t **code_out, size_t *length_out,
                               InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
+    /* From here on it's part of two instructions, so it has no sign. Each has 12 bits for a number, together 24: that's the limit. */
     uint32_t frame = (uint32_t)((e->frame_bytes + 15) & ~15);
     if (frame >= (1u << 24)) { snprintf(error, error_size, "function needs too much stack (%u bytes)", frame); return false; }
     InsnInfo *high = &e->insns[frame_index], *low = &e->insns[frame_index + 1];
-    put_u32(e->buffer + high->offset, arm64_sub_immediate(ARM64_SP, ARM64_SP, frame >> 12, 1));
+    put_u32(e->buffer + high->offset, arm64_sub_immediate(ARM64_SP, ARM64_SP, frame >> 12, true));
     snprintf(high->nasm, sizeof(high->nasm), "sub sp, sp, #%u, lsl #12", frame >> 12);
-    put_u32(e->buffer + low->offset, arm64_sub_immediate(ARM64_SP, ARM64_SP, frame & 0xfffu, 0));
+    put_u32(e->buffer + low->offset, arm64_sub_immediate(ARM64_SP, ARM64_SP, frame & 0xfffu, false));
     snprintf(low->nasm, sizeof(low->nasm), "sub sp, sp, #%u  ; frame: %u bytes", frame & 0xfffu, frame);
 
     if (e->length % 8) emit_word(e, ARM64_NOP, "nop  ; (the literals start 8-byte aligned)");
@@ -1589,7 +1602,8 @@ static bool finalize_to_arena(Runtime *rt, Emitter *e, size_t frame_index, uint8
         return false;
     }
 
-    uint8_t *executable = NULL, *writable = NULL;
+    const uint8_t *executable = NULL;
+    uint8_t *writable = NULL;
     if (!arena_take(rt, &rt->code, total, &executable, &writable)) {
         snprintf(error, error_size, "cannot map more executable memory");
         return false;
@@ -1609,7 +1623,7 @@ static bool finalize_to_arena(Runtime *rt, Emitter *e, size_t frame_index, uint8
                   literal->load_offset, literal->note[0] ? ": " : "", literal->note);
         e->current_line = saved_line;
         /* aim the ldr at it */
-        int32_t distance = (int32_t)((int64_t)slot - (int64_t)literal->load_offset);
+        int32_t distance = (int32_t)((int64_t)slot - (int64_t)literal->load_offset);   /* it fits: "within" checked the longest one above */
         uint32_t load = get_u32(e->buffer + literal->load_offset);
         put_u32(e->buffer + literal->load_offset, arm64_ldr_literal((int)(load & 31u), distance));
     }
@@ -1671,7 +1685,7 @@ static bool block_ends_with_return(const Expr *expr) {
 }
 
 /* A trampoline: ldr x16, [pc + 8]; br x16; then the 8-byte target address. */
-static void arm64_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
+static void arm64_write_stub(Runtime *rt, const uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
     uint8_t code[EDIT_FUNC_STUB_SIZE];
     put_u32(code + 0, arm64_ldr_literal(as_argument ? ARM64_X0 : ARM64_X9, 16));
     put_u32(code + 4, arm64_ldr_literal(ARM64_X16, 20));
@@ -1730,7 +1744,7 @@ static void emit_load_captures(Emitter *e, const FnDef *fn, int *slots) {
         slots[i] = alloc_slot(e);
         emit_word(e, arm64_load(8, ARM64_X16, ARM64_X9), "ldr x16, [x9]  ; %s", fn->captures.items[i]->as.var.name);
         store_slot(e, slots[i], ARM64_X16);
-        if (i + 1 < fn->captures.count) emit_word(e, arm64_add_immediate(ARM64_X9, ARM64_X9, 8, 0), "add x9, x9, #8");
+        if (i + 1 < fn->captures.count) emit_word(e, arm64_add_immediate(ARM64_X9, ARM64_X9, 8, false), "add x9, x9, #8");
     }
 }
 
@@ -1741,7 +1755,7 @@ static void bind_captures(Emitter *e, const FnDef *fn, const int *slots) {
 
 /* Every call of a function goes through its trampoline, which only jumps to the newest code. Changing where it jumps changes the function for
  * every caller at once. Here it's two instructions and the address behind them. */
-static void arm64_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
+static void arm64_patch_trampoline(Runtime *rt, CodeCell *cell, const uint8_t *target) {
     if (cell->traced && target != cell->undefined_stub) target = cell->trace_stub;
     uint8_t stub[EDIT_TRAMPOLINE_SIZE];
     put_u32(stub, arm64_ldr_literal(ARM64_X16, 8));
@@ -1768,7 +1782,8 @@ static bool arm64_install_undefined_stub(Runtime *rt, CodeCell *cell) {
     put_u64(stub + 32, (uint64_t)(uintptr_t)cell);
     put_u64(stub + 40, (uint64_t)(uintptr_t)rt_builtin_undefined_function);
 
-    uint8_t *executable = NULL, *writable = NULL;
+    const uint8_t *executable = NULL;
+    uint8_t *writable = NULL;
     if (!arena_take(rt, &rt->code, sizeof(stub), &executable, &writable)) return false;
     arena_write_begin(rt, &rt->code, executable, sizeof(stub));
     memcpy(writable, stub, sizeof(stub));
@@ -1792,7 +1807,8 @@ static bool arm64_install_trace_stub(Runtime *rt, CodeCell *cell) {
     put_u64(stub + 32, (uint64_t)(uintptr_t)cell);
     put_u64(stub + 40, (uint64_t)(uintptr_t)rt_traced_call);
 
-    uint8_t *executable = NULL, *writable = NULL;
+    const uint8_t *executable = NULL;
+    uint8_t *writable = NULL;
     if (!arena_take(rt, &rt->code, sizeof(stub), &executable, &writable)) return false;
     arena_write_begin(rt, &rt->code, executable, sizeof(stub));
     memcpy(writable, stub, sizeof(stub));
@@ -1806,9 +1822,17 @@ static bool arm64_install_trace_stub(Runtime *rt, CodeCell *cell) {
 static size_t emit_prologue(Emitter *e) {
     emit_word_tagged(e, ARM64_PUSH_FRAME, true, false, "stp x29, x30, [sp, #-16]!");
     emit_word_tagged(e, ARM64_SET_FRAME, true, false, "mov x29, sp");
-    size_t index = emit_word_tagged(e, arm64_sub_immediate(ARM64_SP, ARM64_SP, 0, 1), true, false, "sub sp, sp, #0, lsl #12");
-    emit_word_tagged(e, arm64_sub_immediate(ARM64_SP, ARM64_SP, 0, 0), true, false, "sub sp, sp, #0");
+    size_t index = emit_word_tagged(e, arm64_sub_immediate(ARM64_SP, ARM64_SP, 0, true), true, false, "sub sp, sp, #0, lsl #12");
+    emit_word_tagged(e, arm64_sub_immediate(ARM64_SP, ARM64_SP, 0, false), true, false, "sub sp, sp, #0");
     return index;
+}
+
+/* An empty one. It's new memory and not a variable of the function that compiles, because it has about 17 KB (room for 128 names, twice), and a
+ * func in a func in a func needs one for each: on the stack, a few hundred of them were too much. */
+static Emitter *new_emitter(void) {
+    Emitter *e = calloc(1, sizeof(Emitter));
+    if (!e) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    return e;
 }
 
 /* Frees what was only needed while compiling. */
@@ -1816,80 +1840,80 @@ static void free_emitter(Emitter *e) {
     free(e->buffer);
     free(e->insns);
     free(e->literals);
+    free(e);
 }
 
 /* Compiles cell->ast into new machine code and points the trampoline at it.
  * The replaced code is handed back in *previous_out (the caller keeps or frees it). */
 static bool arm64_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size) {
     memset(previous_out, 0, sizeof(*previous_out));
-    Emitter e;
-    memset(&e, 0, sizeof(e));
-    e.rt = rt;
-    e.cell = cell;
-    e.error = error;
-    e.error_size = error_size;
+    Emitter *e = new_emitter();
+    e->rt = rt;
+    e->cell = cell;
+    e->error = error;
+    e->error_size = error_size;
 
     const FnDef *function = cell->ast;
-    e.file = function->file;
-    e.path = function->path;
-    e.function = function->name;
-    if (function->clause_count > 0 && function->clauses[0].body) e.current_line = function->clauses[0].body->line;
-    size_t frame_index = emit_prologue(&e);
+    e->file = function->file;
+    e->path = function->path;
+    e->function = function->name;
+    if (function->clause_count > 0 && function->clauses[0].body) e->current_line = function->clauses[0].body->line;
+    size_t frame_index = emit_prologue(e);
     int capture_slots[EDIT_MAX_LOCALS];
-    if (function->captures.count > EDIT_MAX_LOCALS) emit_error(&e, "too many local variables (max %d)", EDIT_MAX_LOCALS);
-    else emit_load_captures(&e, function, capture_slots);
+    if (function->captures.count > EDIT_MAX_LOCALS) emit_error(e, "too many local variables (max %d)", EDIT_MAX_LOCALS);
+    else emit_load_captures(e, function, capture_slots);
 
-    if (e.failed) {
+    if (e->failed) {
     } else if (is_simple_single_clause(function)) {
-        bind_captures(&e, function, capture_slots);
+        bind_captures(e, function, capture_slots);
         const FnClause *clause = &function->clauses[0];
         for (int i = 0; i < clause->param_count; i++) {
-            int offset = get_or_alloc_local(&e, clause->patterns[i]->as.var.name);
-            store_slot(&e, offset, ARG_REGS[i]);
+            int offset = get_or_alloc_local(e, clause->patterns[i]->as.var.name);
+            store_slot(e, offset, ARG_REGS[i]);
         }
-        emit_expr(&e, clause->body, true);
-        if (!e.failed && !block_ends_with_return(clause->body)) emit_epilogue(&e);
+        emit_expr(e, clause->body, true);
+        if (!e->failed && !block_ends_with_return(clause->body)) emit_epilogue(e);
     } else {
         /* Several clauses, or patterns: the arguments go into slots first. Then for each clause: compare, and if something doesn't fit jump to
          * the next clause. After the last one comes the error "no clause matched". */
         int param_slots[EDIT_MAX_PARAMS];
         for (int i = 0; i < function->param_count; i++) {
-            param_slots[i] = alloc_slot(&e);
-            store_slot(&e, param_slots[i], ARG_REGS[i]);
+            param_slots[i] = alloc_slot(e);
+            store_slot(e, param_slots[i], ARG_REGS[i]);
         }
-        for (size_t c = 0; c < function->clause_count && !e.failed; c++) {
+        for (size_t c = 0; c < function->clause_count && !e->failed; c++) {
             const FnClause *clause = &function->clauses[c];
-            e.local_count = e.waiting_count = e.waiting_base = 0;
-            bind_captures(&e, function, capture_slots);
+            e->local_count = e->waiting_count = e->waiting_base = 0;
+            bind_captures(e, function, capture_slots);
             size_t fail_jumps[MAX_FAILS];
             size_t fail_count = 0;
             for (int i = 0; i < clause->param_count; i++) {
-                emit_pattern_match(&e, clause->patterns[i], param_slots[i], fail_jumps, &fail_count, MAX_FAILS);
+                emit_pattern_match(e, clause->patterns[i], param_slots[i], fail_jumps, &fail_count, MAX_FAILS);
             }
-            emit_rests_and_guard(&e, clause->guard, fail_jumps, &fail_count, MAX_FAILS);
-            emit_expr(&e, clause->body, true);
-            if (!e.failed && !block_ends_with_return(clause->body)) emit_epilogue(&e);
-            for (size_t f = 0; f < fail_count; f++) aim_branch(&e, fail_jumps[f], e.length);
+            emit_rests_and_guard(e, clause->guard, fail_jumps, &fail_count, MAX_FAILS);
+            emit_expr(e, clause->body, true);
+            if (!e->failed && !block_ends_with_return(clause->body)) emit_epilogue(e);
+            for (size_t f = 0; f < fail_count; f++) aim_branch(e, fail_jumps[f], e->length);
         }
-        if (!e.failed) {
+        if (!e->failed) {
             char who[EDIT_MAX_NAME + 80];
             fndef_describe(function, who, sizeof(who));
             int64_t name_address = rt_intern_string(rt, who);
-            load_address(&e, ARM64_X0, (uint64_t)(uintptr_t)rt, "runtime");
-            load_address(&e, ARM64_X1, (uint64_t)name_address, who);
-            load_constant(&e, ARM64_X2, (uint64_t)(function->clause_count ? function->clauses[0].body->line : 0), "line");
-            call_address(&e, (void *)(uintptr_t)rt_builtin_no_match_error, "rt_builtin_no_match_error");
-            emit_epilogue(&e);
+            load_address(e, ARM64_X0, (uint64_t)(uintptr_t)rt, "runtime");
+            load_address(e, ARM64_X1, (uint64_t)name_address, who);
+            load_constant(e, ARM64_X2, (uint64_t)(function->clause_count ? function->clauses[0].body->line : 0), "line");
+            call_address(e, (void *)(uintptr_t)rt_builtin_no_match_error, "rt_builtin_no_match_error");
+            emit_epilogue(e);
         }
     }
 
     bool ok = false;
-    uint8_t *code = NULL;
+    const uint8_t *code = NULL;
     size_t code_length = 0;
     InsnInfo *insns = NULL;
     size_t insn_count = 0;
-    if (!e.failed) ok = finalize_to_arena(rt, &e, frame_index, &code, &code_length, &insns, &insn_count, error, error_size);
-    free_emitter(&e);
+    if (!e->failed) ok = finalize_to_arena(rt, e, frame_index, &code, &code_length, &insns, &insn_count, error, error_size);
+    free_emitter(e);
     if (!ok) return false;
 
     rt_set_cell_code(rt, cell, code, code_length, insns, insn_count, previous_out);
@@ -1897,25 +1921,24 @@ static bool arm64_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previou
 }
 
 /* The same for the code outside any function. It has no trampoline: it runs once, right after this. */
-static bool arm64_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
+static bool arm64_compile_thunk(Runtime *rt, Expr *body, const uint8_t **code_out, size_t *length_out,
                            InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
-    Emitter e;
-    memset(&e, 0, sizeof(e));
-    e.rt = rt;
-    e.error = error;
-    e.error_size = error_size;
-    e.top_level = true;
-    e.file = rt->source ? rt->source->shown : NULL;
-    e.path = rt->source ? rt->source->full : NULL;
+    Emitter *e = new_emitter();
+    e->rt = rt;
+    e->error = error;
+    e->error_size = error_size;
+    e->top_level = true;
+    e->file = rt->source ? rt->source->shown : NULL;
+    e->path = rt->source ? rt->source->full : NULL;
     size_t variables_before = rt->variable_count;
 
-    size_t frame_index = emit_prologue(&e);
-    emit_expr(&e, body, false);
-    if (!e.failed && !block_ends_with_return(body)) emit_epilogue(&e);
+    size_t frame_index = emit_prologue(e);
+    emit_expr(e, body, false);
+    if (!e->failed && !block_ends_with_return(body)) emit_epilogue(e);
 
     bool ok = false;
-    if (!e.failed) ok = finalize_to_arena(rt, &e, frame_index, code_out, length_out, insns_out, insn_count_out, error, error_size);
-    free_emitter(&e);
+    if (!e->failed) ok = finalize_to_arena(rt, e, frame_index, code_out, length_out, insns_out, insn_count_out, error, error_size);
+    free_emitter(e);
     /* code that never runs must not leave new variables behind */
     if (!ok) rt_drop_variables_after(rt, variables_before);
     return ok;

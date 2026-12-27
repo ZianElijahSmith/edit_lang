@@ -1,5 +1,8 @@
 /* Colors for the prompt: the themes, and which part of the code gets which color. The themes are the ones of Eli
- * (github.com/ZianElijahSmith/Eli). */
+ * (github.com/ZianElijahSmith/Eli).
+ *
+ * This file, colors.c, is used by complete.c, disassemble.c, elf.c, functions.c, hardware.c, help.c, line_editor.c, own_code.c,
+ * processes.c, prompt.c, runtime.c, table.c and trace.c. What they use is declared in colors.h. */
 #include "colors.h"
 #include "edit.h"
 
@@ -8,6 +11,8 @@
 #include <string.h>
 #include <unistd.h>
 
+/* A theme is an array with a text for each Color. The type has a name because the pointer to one, g_theme, would be hard to read without
+ * it: const char *const (*g_theme)[COLOR_COUNT]. For the same reason (*g_theme)[which] first goes to the array, and then into it. */
 typedef const char *Theme[COLOR_COUNT];
 
 static const Theme DARK = {
@@ -80,6 +85,8 @@ const char *language_word(size_t index) {
 }
 
 /* Can a name start with this character? The next one says which can follow. */
+/* (unsigned char): isalpha and the others look the character up in a table, and take an int from 0 to 255. Where char has a sign, the bytes
+ * of "é" are negative, and the lookup would be in front of the table. */
 static bool starts_name(char c) { return isalpha((unsigned char)c) || c == '_'; }
 static bool in_name(char c)     { return isalnum((unsigned char)c) || c == '_'; }
 
@@ -220,6 +227,7 @@ void show_code(FILE *out, const char *code) {
 
 /* How far to indent the next line at the prompt: it counts the do and fn ... that have no end yet. */
 size_t block_indent(const char *code, size_t length) {
+    /* A fixed array: nobody nests 256 blocks, and there's nothing to free. Deeper ones are only counted. */
     size_t indents[256], depth = 0, line = 0;
     unsigned char *colors = malloc(length + 1);
     if (!colors) return 0;

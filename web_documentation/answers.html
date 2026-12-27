@@ -43,7 +43,7 @@
 
 <p>One answer to each of the <a href="challenges.html">challenges</a>, with the reason why it works. All of them were run for this page, and they print what the question asks for.</p>
 
-<p>There's never only one right program. If yours prints the same and you can read it next month, it's a good one.</p>
+<p>There is more than one way to do it. If yours prints the same and you can read it next month, it's a good one. Some questions have an alternate solution below the first one.</p>
 
 <h2 id="the-basics"><span class="number">20.1</span> The basics</h2>
 
@@ -94,6 +94,40 @@ fizz
 fizzbuzz</samp></pre>
 
 <p>It makes a new list in every round, so the first way is the better one when there are many rounds.</p>
+
+<h3>An alternate solution</h3>
+
+<p>This one is by Zian, who made edit. It's a function, so other code can use it, and it asks about 5 and 3 one by one:</p>
+
+<pre><code class="edit">def fizz_buzz() do
+    for iter in range(1,16) do
+        cond do
+            iter % 5 == 0 and iter % 3 == 0 -&gt; print_string("fizzbuzz")
+            iter % 3 == 0 -&gt;  print_string("fizz")
+            iter % 5 == 0 -&gt; print_string("buzz")
+            true -&gt; print(iter)
+        end
+    end
+end
+
+fizz_buzz()</code></pre>
+<pre class="output"><samp>1
+2
+fizz
+4
+buzz
+fizz
+7
+8
+fizz
+buzz
+11
+fizz
+13
+14
+fizzbuzz</samp></pre>
+
+<p><code>iter % 5 == 0 and iter % 3 == 0</code> says the same as the question does, word for word. Nobody has to know that 15 is the number that stands for both.</p>
 
 <p><a href="challenges.html#fizz">Back to question 1</a></p>
 

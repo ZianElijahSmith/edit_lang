@@ -12,7 +12,9 @@
  *   - Calls follow the rules of Linux (System V): the first six arguments are in ARG_REGS, the result in rax, and any call may
  *     change the other registers. So nothing that's still needed may be only in a register when something is called.
  *   - A jump forward is written before its goal is known. It gets a 0, and x64_patch_rel32 fills it in later.
- *   - Nothing here runs the code. That's call_native_guarded in runtime.c. */
+ *   - Nothing here runs the code. That's call_native_guarded in runtime.c.
+ *
+ * This file, codegen.c, is used by backend.c. What they use is declared in backend.h. */
 #include "edit.h"
 #include "builtins.h"
 #include "backend.h"
@@ -24,6 +26,8 @@
 #include <string.h>
 #include <sys/mman.h>
 
+/* These numbers are the processor's own: it has 16 registers, so a number has 4 bits. The lowest 3 go into one byte of an instruction
+ * (reg & 7), and the 4th into another (reg >= 8). An enum without a name, because they are used as plain ints, to calculate with. */
 enum {
     REG_RAX = 0,
     REG_RCX = 1,
@@ -55,15 +59,18 @@ static const char *reg_name(int reg) {
 }
 
 typedef struct {
-    char name[EDIT_MAX_NAME];
-    int  rbp_offset;
+    char name[EDIT_MAX_NAME];   /* the text itself and not a pointer: nothing to free. The tokenizer refuses names that don't fit */
+    int  rbp_offset;            /* 8, 16, 24, ...: how far below rbp. The minus only comes in when it's written into an instruction */
 } LocalVar;
 
 /* [first | rest]: where its values are, and the list it's made from */
 typedef struct { const ListPattern *pattern; int base, value_slot; } PendingRest;
 #define MAX_FAILS 64   /* the places where the patterns of one clause can say no */
 
-/* The while, once and try blocks around the code being compiled. break and return jump out of them. */
+/* The while, once and try blocks around the code being compiled. break and return jump out of them.
+ * The jumps are kept as numbers (which one of e->insns), not as pointers: that array moves when it grows, and a pointer into it would then
+ * be wrong. A Scope is a variable of the C function that compiles the block, so it's gone when that one returns. "outer" makes a chain of
+ * them, from the innermost to the outermost. */
 typedef struct Scope {
     bool          is_loop;
     bool          is_try;
@@ -80,7 +87,7 @@ typedef struct Scope {
 typedef struct {
     Runtime   *rt;
     CodeCell  *cell;         /* the function; NULL for top-level code */
-    uint8_t   *buffer;
+    uint8_t   *buffer;       /* the machine code so far, in ordinary memory: it can grow and move, because nothing runs it here */
     size_t     length;
     size_t     capacity;
 
@@ -88,7 +95,7 @@ typedef struct {
     size_t     insn_count;
     size_t     insn_capacity;
 
-    LocalVar   locals[EDIT_MAX_LOCALS];
+    LocalVar   locals[EDIT_MAX_LOCALS];  /* a fixed array: nothing to free, and forgetting variables is only setting the count back */
     int        local_count;
     LocalVar   waiting[EDIT_MAX_LOCALS]; /* slots already set to 0, for variables first set in code that may not run */
     int        waiting_count;
@@ -141,6 +148,11 @@ static void emit_reserve(Emitter *emitter, size_t extra) {
     emitter->capacity = next;
 }
 
+/* Adds one instruction: its bytes, and a line of text for inspect_asm.
+ *
+ *   size_t (the answer)   which instruction it is, for a jump that's filled in later. Not a pointer: e->insns can move
+ *   bytes, count          bytes don't say where they end (0 is an ordinary one), so their number has to be passed too
+ *   format, ...           as for printf */
 static size_t emit_insn_tagged(Emitter *emitter, const uint8_t *bytes, size_t count,
                                bool is_prologue, bool is_epilogue, const char *format, ...) {
     size_t start = emitter->length;
@@ -169,7 +181,9 @@ static size_t emit_insn_tagged(Emitter *emitter, const uint8_t *bytes, size_t co
 
 #define emit_insn(e, b, n, ...) emit_insn_tagged((e), (b), (n), false, false, __VA_ARGS__)
 
-/* Writes a number as 4 bytes, the lowest first: that's how x86-64 stores numbers ("little-endian"). */
+/* Writes a number as 4 bytes, the lowest first: that's how x86-64 stores numbers ("little-endian").
+ * *(uint32_t *)dest = value looks shorter, but C only allows it where a uint32_t could be: at an address that's a multiple of 4. The number
+ * in an instruction can start at any byte. And this way the order is right on every computer that edit is compiled for. */
 static void put_u32(uint8_t *dest, uint32_t value) {
     dest[0] = (uint8_t)(value & 0xff);
     dest[1] = (uint8_t)((value >> 8) & 0xff);
@@ -198,7 +212,7 @@ static int alloc_slots_contiguous(Emitter *emitter, int count) {
 }
 
 /* The slot of a variable, or -1. It looks from the newest to the oldest: an inner one with the same name is found first. */
-static int find_local(Emitter *emitter, const char *name) {
+static int find_local(const Emitter *emitter, const char *name) {
     for (int i = emitter->local_count - 1; i >= 0; i--) {
         if (strcmp(emitter->locals[i].name, name) == 0) return emitter->locals[i].rbp_offset;
     }
@@ -206,7 +220,7 @@ static int find_local(Emitter *emitter, const char *name) {
 }
 
 /* The slot kept for a variable that code which may not run (an if, a while, ...) is going to set. */
-static int find_waiting(Emitter *emitter, const char *name) {
+static int find_waiting(const Emitter *emitter, const char *name) {
     for (int i = emitter->waiting_count - 1; i >= emitter->waiting_base; i--) {
         if (strcmp(emitter->waiting[i].name, name) == 0) return emitter->waiting[i].rbp_offset;
     }
@@ -241,8 +255,8 @@ static void x64_mov_rbp_from_reg(Emitter *e, int rbp_offset, int reg) {
     uint8_t b[7];
     b[0] = (reg >= 8) ? 0x4c : 0x48;
     b[1] = 0x89;
-    b[2] = (uint8_t)(0x85 | ((reg & 7) << 3));
-    put_u32(b + 3, (uint32_t)(int32_t)(-rbp_offset));
+    b[2] = (uint8_t)(0x85 | ((reg & 7) << 3));          /* C calculates with ints, also with bytes. The cast: only the lowest 8 bits */
+    put_u32(b + 3, (uint32_t)(int32_t)(-rbp_offset));   /* the same 32 bits without the sign, to take them apart: -8 is f8 ff ff ff */
     emit_insn(e, b, 7, "mov [rbp - %d], %s", rbp_offset, reg_name(reg));
 }
 
@@ -264,7 +278,9 @@ static void x64_lea_rdx_rbp(Emitter *e, int rbp_offset) {
     emit_insn(e, b, 7, "lea rdx, [rbp - %d]", rbp_offset);
 }
 
-/* Puts a number into rax, where every result goes. If it fits into 32 bits there's a shorter instruction. */
+/* Puts a number into rax, where every result goes. If it fits into 32 bits there's a shorter instruction. That one repeats the sign in the
+ * upper 32 bits, so the test has to be with a sign too: INT32_MIN to INT32_MAX, and not 0 to UINT32_MAX.
+ * (long long)value: int64_t is a "long" on Linux, and %lld is for a "long long". Both have 64 bits, but the compiler warns about it. */
 static void x64_mov_rax_imm(Emitter *e, int64_t value) {
     if (value >= INT32_MIN && value <= INT32_MAX) {
         uint8_t b[7];
@@ -280,7 +296,7 @@ static void x64_mov_rax_imm(Emitter *e, int64_t value) {
 }
 
 /* Puts any 64-bit number into any register: 10 bytes, 8 of them the number itself. It gives the number of the instruction, for code that changes
- * the value later. */
+ * the value later. uint64_t, because it can be anything: a number, an address, the bits of a decimal. Here it's only 8 bytes to write. */
 static size_t x64_mov_reg_imm64(Emitter *e, int reg, uint64_t value, const char *comment) {
     uint8_t b[10];
     b[0] = (reg >= 8) ? 0x49 : 0x48;
@@ -310,8 +326,11 @@ static void x64_mov_reg_address(Emitter *e, int reg, uint64_t address, const cha
     note_link(e, x64_mov_reg_imm64(e, reg, address, comment), LINK_ADDRESS, address);
 }
 
-/* Calls a C function. Its address goes into r10 first: a direct call only reaches 2 GB far, and edit's own code can be further away. */
-static void x64_call_abs(Emitter *e, void *target, const char *label) {
+/* Calls a C function. Its address goes into r10 first: a direct call only reaches 2 GB far, and edit's own code can be further away.
+ * void *target: these functions all have different parameters, and only the address matters here. The callers write
+ * (void *)(uintptr_t)rt_try_end, because C itself doesn't promise that the address of a function fits in a void *. On Linux it does, and
+ * the way through a number says that it's meant. */
+static void x64_call_abs(Emitter *e, const void *target, const char *label) {
     x64_mov_reg_address(e, REG_R10, (uint64_t)(uintptr_t)target, label);
     uint8_t b[3] = { 0x41, 0xff, 0xd2 };
     emit_insn(e, b, 3, "call r10  ; %s", label);
@@ -328,7 +347,8 @@ static void x64_epilogue(Emitter *e) {
 }
 
 /* A jump whose goal isn't known yet, because the code there hasn't been made. It has zeros in it for now. x64_patch_rel32 fills in the distance
- * later. */
+ * later. cc is a uint8_t because it's a byte of the instruction, the second one: 0x84 jumps if zero, 0x85 if not, 0x8d if greater or
+ * equal. */
 static size_t x64_emit_jcc_placeholder(Emitter *e, uint8_t cc, const char *mnem) {
     uint8_t b[6] = { 0x0f, cc, 0, 0, 0, 0 };
     return emit_insn(e, b, 6, "%s <pending>", mnem);
@@ -344,6 +364,8 @@ static size_t x64_emit_jump_placeholder(Emitter *e) {
 static void x64_patch_rel32(Emitter *e, size_t insn_index, size_t target_offset, const char *mnem) {
     InsnInfo *info = &e->insns[insn_index];
     size_t disp_pos = info->offset + info->length - 4;
+    /* A loop jumps back, so the distance can be negative, and with two size_t it would be a huge number. So: first a type with a sign, then
+     * subtract. int32_t, because the instruction has 4 bytes for it. */
     int32_t rel = (int32_t)((int64_t)target_offset - (int64_t)(info->offset + info->length));
     put_u32(e->buffer + disp_pos, (uint32_t)rel);
     snprintf(info->nasm, sizeof(info->nasm), "%s +0x%zx", mnem, target_offset);
@@ -495,7 +517,9 @@ static bool room_for_jump(Emitter *e, size_t count, size_t most) {
     return false;
 }
 
-/* rt_list_match and the others: runtime, pattern, slots, and what else they take */
+/* rt_list_match and the others: runtime, pattern, slots, and what else they take.
+ * int must, and not bool, because there are three answers: 1, 0, and -1 for a function that doesn't have this parameter. value_slot is 0
+ * for "none": the first slot is 8, so 0 can't be one. */
 static void emit_list_call(Emitter *e, const ListPattern *pattern, int base, int value_slot, int must, void *function, const char *label) {
     x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)e->rt, "runtime");
     x64_mov_reg_address(e, REG_RSI, (uint64_t)(uintptr_t)pattern, "[...] as a pattern");
@@ -512,7 +536,9 @@ static size_t emit_jump_if_zero(Emitter *e) {
     return x64_emit_jz_placeholder(e);
 }
 
-/* The values are in their slots if it fits. The rests aren't made yet: emit_rests_and_guard does that when all the patterns fit. */
+/* The values are in their slots if it fits. The rests aren't made yet: emit_rests_and_guard does that when all the patterns fit.
+ * fail_jumps is an array of the caller, with room for max_fails. fail_count is an address, because all the patterns of a clause add their
+ * jumps to the same array, one after the other: each goes on where the one before it stopped. */
 static void emit_list_pattern(Emitter *e, const Expr *pattern, int value_slot, size_t *fail_jumps, size_t *fail_count, size_t max_fails) {
     const ListPattern *made = rt_make_list_pattern(e->rt, pattern);
     size_t count = rt_list_pattern_count(made);
@@ -638,7 +664,8 @@ static void emit_pattern_match(Emitter *e, const Expr *pat, int value_slot, size
 }
 
 /* Before code that may not run: a variable it's the first to set starts as 0 (nil), the same as
- * a top-level variable. Without this, reading it later would give whatever was on the stack. */
+ * a top-level variable. Without this, reading it later would give whatever was on the stack.
+ * void *context is the Emitter: expr_visit_assigns calls this function, and ast.c doesn't know what an Emitter is. */
 static void start_at_zero(void *context, const char *name) {
     Emitter *e = context;
     if (e->failed || e->top_level || find_local(e, name) >= 0 || find_waiting(e, name) >= 0) return;
@@ -672,7 +699,8 @@ static void store_variable(Emitter *e, const char *name) {
 
 static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail);
 
-/* Every instruction remembers the source line it came from (for error messages). */
+/* Adds a number to a list that grows. The list, its count and its capacity belong to the caller, and all three can change: the list too,
+ * because realloc can move it. So this gets the address of each, and the address of a "size_t *" is a "size_t **". */
 static void add_to(size_t **sites, size_t *count, size_t *capacity, size_t site) {
     if (*count == *capacity) {
         *capacity = *capacity ? *capacity * 2 : 4;
@@ -799,6 +827,8 @@ static int emit_bytes_match(Emitter *e, const Expr *pattern, int value_slot, boo
 
 /* assert(x == 5): the two sides are worked out first, so that a failed one can show them */
 static void emit_assert(Emitter *e, const Expr *condition) {
+    /* Arrays without const, although nobody changes them: a name in the tree is a "char *", because all other nodes have it in memory of
+     * their own. The nodes for these two are made by hand below, on the stack, and never freed. */
     static char left_name[] = "the left side", right_name[] = "the right side";   /* no program can have variables called that */
     OpKind op = condition->kind == EXPR_BINARY ? condition->as.binary.op : OP_NONE;
     bool floats = op >= OP_FLOAT_EQ && op <= OP_FLOAT_GE, words = op >= OP_EQ && op <= OP_GE;
@@ -841,7 +871,7 @@ static void emit_assert(Emitter *e, const Expr *condition) {
 }
 
 /* Code for one node of the tree. Afterwards its value is in rax: that's the rule everything here relies on. "tail" means that nothing is left to
- * do after it, so a call can be a jump and takes no stack. */
+ * do after it, so a call can be a jump and takes no stack. Every instruction remembers the source line it came from, for error messages. */
 static void emit_expr(Emitter *e, const Expr *expr, bool tail) {
     if (!expr || e->failed) return;
     int saved_line = e->current_line;
@@ -1118,7 +1148,7 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
             size_t jump_done = x64_emit_jump_placeholder(e);
 
             size_t skip_offset = e->length;
-            int32_t skip_disp = (int32_t)((int64_t)skip_offset - (int64_t)body_offset);
+            int32_t skip_disp = (int32_t)((int64_t)skip_offset - (int64_t)body_offset);   /* as in x64_patch_rel32 */
             for (size_t i = 0; i < scope.site_count; i++) {
                 InsnInfo *patch = &e->insns[scope.sites[i]];
                 put_u32(e->buffer + patch->offset + 3, (uint32_t)skip_disp);
@@ -1651,12 +1681,18 @@ static void emit_expr_inner(Emitter *e, const Expr *expr, bool tail) {
 
 /* ---------- Placing code in executable memory ---------- */
 
-/* The code is done: it gets its place in memory, and the values that depend on that place are written into it. */
+/* The code is done: it gets its place in memory, and the values that depend on that place are written into it.
+ *
+ *   const uint8_t **code_out         where it runs. An address as an answer, so it takes the address of a pointer. The memory belongs to the
+ *                              arena, and nobody frees it
+ *   InsnInfo **insns_out       the list of instructions. This one changes hands: e->insns becomes NULL below, so free_emitter leaves it
+ *                              alone, and the caller has to free it
+ *   executable and writable    two addresses for the same bytes: at one they can run, at the other they can be changed (see Arena) */
 static bool finalize_to_arena(
     Runtime *rt,
     Emitter *e,
     size_t sub_index,
-    uint8_t **code_out,
+    const uint8_t **code_out,
     size_t *length_out,
     InsnInfo **insns_out,
     size_t *insn_count_out,
@@ -1668,7 +1704,8 @@ static bool finalize_to_arena(
     put_u32(e->buffer + sub_info->offset + 3, (uint32_t)aligned);
     snprintf(sub_info->nasm, sizeof(sub_info->nasm), "sub rsp, %d", aligned);
 
-    uint8_t *executable = NULL, *writable = NULL;
+    const uint8_t *executable = NULL;
+    uint8_t *writable = NULL;
     if (!arena_take(rt, &rt->code, e->length, &executable, &writable)) {
         snprintf(error, error_size, "cannot map more executable memory");
         return false;
@@ -1722,8 +1759,9 @@ static bool block_ends_with_return(const Expr *expr) {
 }
 
 /* The small piece of code that a func value points to: it puts the address of its outside variables into a register, and jumps to the code. So a
- * func can be called like any other address. */
-static void x64_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
+ * func can be called like any other address. "word" is a uint64_t and not a pointer, because the stub only carries it. For a func it's the
+ * address of its values, and after free(func) the runtime, for the error message. */
+static void x64_write_stub(Runtime *rt, const uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument) {
     uint8_t code[EDIT_FUNC_STUB_SIZE];
     memset(code, 0x90, sizeof(code));
     code[0] = 0x48; code[1] = as_argument ? 0xbf : 0xb8;   /* mov rdi, word or mov rax, word */
@@ -1740,6 +1778,7 @@ static void x64_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64
  * puts every value in the ordinary registers. C wants its decimals in xmm0, xmm1, ..., and the rest in the ordinary ones,
  * without gaps. Gives the length. */
 static size_t x64_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target) {
+    /* The same registers as ARG_REGS, but as bytes: here they're put straight into the bytes of instructions. */
     static const uint8_t NUMBER[EDIT_MAX_ARGS] = { 7, 6, 2, 1, 8, 9 };   /* rdi, rsi, rdx, rcx, r8, r9 */
     size_t n = 0;
     int words = 0, floats = 0;
@@ -1794,7 +1833,7 @@ static void bind_captures(Emitter *e, const FnDef *fn, const int *slots) {
 
 /* Every call of a function goes through its trampoline: 16 bytes that only jump to the newest code. Changing where it jumps changes the function
  * for every caller at once. That's how a program can rewrite itself while it runs. */
-static void x64_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target) {
+static void x64_patch_trampoline(Runtime *rt, CodeCell *cell, const uint8_t *target) {
     if (cell->traced && target != cell->undefined_stub) target = cell->trace_stub;
     uint8_t stub[EDIT_TRAMPOLINE_SIZE];
     stub[0] = 0x49; stub[1] = 0xbb;                     /* mov r11, target */
@@ -1822,7 +1861,8 @@ static bool x64_install_undefined_stub(Runtime *rt, CodeCell *cell) {
     stub[at++] = 0x41; stub[at++] = 0xff; stub[at++] = 0xd2;                                         /* call r10 */
     stub[at++] = 0x0f; stub[at++] = 0x0b;                                                            /* ud2 (never reached) */
 
-    uint8_t *executable = NULL, *writable = NULL;
+    const uint8_t *executable = NULL;
+    uint8_t *writable = NULL;
     if (!arena_take(rt, &rt->code, at, &executable, &writable)) return false;
     arena_write_begin(rt, &rt->code, executable, at);
     memcpy(writable, stub, at);
@@ -1846,7 +1886,8 @@ static bool x64_install_trace_stub(Runtime *rt, CodeCell *cell) {
     stub[at++] = 0x41; stub[at++] = 0xff; stub[at++] = 0xd2;                                         /* call r10 */
     stub[at++] = 0xc9; stub[at++] = 0xc3;                                                            /* leave; ret */
 
-    uint8_t *executable = NULL, *writable = NULL;
+    const uint8_t *executable = NULL;
+    uint8_t *writable = NULL;
     if (!arena_take(rt, &rt->code, at, &executable, &writable)) return false;
     arena_write_begin(rt, &rt->code, executable, at);
     memcpy(writable, stub, at);
@@ -1865,92 +1906,100 @@ static void emit_prologue(Emitter *e, size_t *sub_index_out) {
     *sub_index_out = emit_insn_tagged(e, sub_sp, 7, true, false, "sub rsp, 0");
 }
 
+/* An empty one. It's new memory and not a variable of the function that compiles, because it has about 17 KB (room for 128 names, twice), and a
+ * func in a func in a func needs one for each: on the stack, a few hundred of them were too much. */
+static Emitter *new_emitter(void) {
+    Emitter *e = calloc(1, sizeof(Emitter));
+    if (!e) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+    return e;
+}
+
 /* Frees what was only needed while compiling. */
 static void free_emitter(Emitter *e) {
     free(e->buffer);
     free(e->insns);
     free(e->links);
+    free(e);
 }
 
 /* Compiles cell->ast into new machine code and points the trampoline at it.
  * The replaced code is handed back in *previous_out (the caller keeps or frees it). */
 static bool x64_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size) {
     memset(previous_out, 0, sizeof(*previous_out));
-    Emitter e;
-    memset(&e, 0, sizeof(e));
-    e.rt = rt;
-    e.cell = cell;
-    e.error = error;
-    e.error_size = error_size;
+    Emitter *e = new_emitter();
+    e->rt = rt;
+    e->cell = cell;
+    e->error = error;
+    e->error_size = error_size;
 
     const FnDef *fn = cell->ast;
-    e.file = fn->file;
-    e.path = fn->path;
-    e.function = fn->name;
-    if (fn->clause_count > 0 && fn->clauses[0].body) e.current_line = fn->clauses[0].body->line;
+    e->file = fn->file;
+    e->path = fn->path;
+    e->function = fn->name;
+    if (fn->clause_count > 0 && fn->clauses[0].body) e->current_line = fn->clauses[0].body->line;
     size_t sub_index = 0;
-    emit_prologue(&e, &sub_index);
+    emit_prologue(e, &sub_index);
     int capture_slots[EDIT_MAX_LOCALS];
-    if (fn->captures.count > EDIT_MAX_LOCALS) emit_error(&e, "too many local variables (max %d)", EDIT_MAX_LOCALS);
-    else emit_load_captures(&e, fn, capture_slots);
+    if (fn->captures.count > EDIT_MAX_LOCALS) emit_error(e, "too many local variables (max %d)", EDIT_MAX_LOCALS);
+    else emit_load_captures(e, fn, capture_slots);
 
-    if (e.failed) {
+    if (e->failed) {
     } else if (is_simple_single_clause(fn)) {
-        bind_captures(&e, fn, capture_slots);
+        bind_captures(e, fn, capture_slots);
         const FnClause *clause = &fn->clauses[0];
         for (int i = 0; i < clause->param_count; i++) {
-            int offset = get_or_alloc_local(&e, clause->patterns[i]->as.var.name);
-            x64_mov_rbp_from_reg(&e, offset, ARG_REGS[i]);
+            int offset = get_or_alloc_local(e, clause->patterns[i]->as.var.name);
+            x64_mov_rbp_from_reg(e, offset, ARG_REGS[i]);
         }
-        emit_expr(&e, clause->body, true);
-        if (!e.failed && !block_ends_with_return(clause->body)) x64_epilogue(&e);
+        emit_expr(e, clause->body, true);
+        if (!e->failed && !block_ends_with_return(clause->body)) x64_epilogue(e);
     } else {
         /* Several clauses, or patterns: the arguments go into slots first. Then for each clause: compare, and if something doesn't fit jump to
          * the next clause. After the last one comes the error "no clause matched". */
         int param_slots[EDIT_MAX_PARAMS];
         for (int i = 0; i < fn->param_count; i++) {
-            param_slots[i] = alloc_slot(&e);
-            x64_mov_rbp_from_reg(&e, param_slots[i], ARG_REGS[i]);
+            param_slots[i] = alloc_slot(e);
+            x64_mov_rbp_from_reg(e, param_slots[i], ARG_REGS[i]);
         }
-        for (size_t c = 0; c < fn->clause_count && !e.failed; c++) {
+        for (size_t c = 0; c < fn->clause_count && !e->failed; c++) {
             const FnClause *clause = &fn->clauses[c];
-            e.local_count = e.waiting_count = e.waiting_base = 0;
-            bind_captures(&e, fn, capture_slots);
+            e->local_count = e->waiting_count = e->waiting_base = 0;
+            bind_captures(e, fn, capture_slots);
             size_t fail_jumps[MAX_FAILS];
             size_t fail_count = 0;
             for (int i = 0; i < clause->param_count; i++) {
-                emit_pattern_match(&e, clause->patterns[i], param_slots[i], fail_jumps, &fail_count, MAX_FAILS);
+                emit_pattern_match(e, clause->patterns[i], param_slots[i], fail_jumps, &fail_count, MAX_FAILS);
             }
-            emit_rests_and_guard(&e, clause->guard, fail_jumps, &fail_count, MAX_FAILS);
-            emit_expr(&e, clause->body, true);
-            if (!e.failed && !block_ends_with_return(clause->body)) x64_epilogue(&e);
+            emit_rests_and_guard(e, clause->guard, fail_jumps, &fail_count, MAX_FAILS);
+            emit_expr(e, clause->body, true);
+            if (!e->failed && !block_ends_with_return(clause->body)) x64_epilogue(e);
 
             for (size_t f = 0; f < fail_count; f++) {
-                const char *mnemonic = (e.buffer[e.insns[fail_jumps[f]].offset + 1] == 0x85) ? "jnz" : "jz";
-                x64_patch_rel32(&e, fail_jumps[f], e.length, mnemonic);
+                const char *mnemonic = (e->buffer[e->insns[fail_jumps[f]].offset + 1] == 0x85) ? "jnz" : "jz";
+                x64_patch_rel32(e, fail_jumps[f], e->length, mnemonic);
             }
         }
-        if (!e.failed) {
+        if (!e->failed) {
             char who[EDIT_MAX_NAME + 80];
             fndef_describe(fn, who, sizeof(who));
             int64_t name_address = rt_intern_string(rt, who);
-            x64_mov_reg_address(&e, REG_RDI, (uint64_t)(uintptr_t)rt, "runtime");
-            x64_mov_reg_address(&e, REG_RSI, (uint64_t)name_address, who);
-            x64_mov_reg_imm64(&e, REG_RDX, (uint64_t)(fn->clause_count ? fn->clauses[0].body->line : 0), "line");
-            x64_call_abs(&e, (void *)(uintptr_t)rt_builtin_no_match_error, "rt_builtin_no_match_error");
-            x64_epilogue(&e);
+            x64_mov_reg_address(e, REG_RDI, (uint64_t)(uintptr_t)rt, "runtime");
+            x64_mov_reg_address(e, REG_RSI, (uint64_t)name_address, who);
+            x64_mov_reg_imm64(e, REG_RDX, (uint64_t)(fn->clause_count ? fn->clauses[0].body->line : 0), "line");
+            x64_call_abs(e, (void *)(uintptr_t)rt_builtin_no_match_error, "rt_builtin_no_match_error");
+            x64_epilogue(e);
         }
     }
 
     bool ok = false;
-    uint8_t *code = NULL;
+    const uint8_t *code = NULL;
     size_t code_length = 0;
     InsnInfo *insns = NULL;
     size_t insn_count = 0;
-    if (!e.failed) {
-        ok = finalize_to_arena(rt, &e, sub_index, &code, &code_length, &insns, &insn_count, error, error_size);
+    if (!e->failed) {
+        ok = finalize_to_arena(rt, e, sub_index, &code, &code_length, &insns, &insn_count, error, error_size);
     }
-    free_emitter(&e);
+    free_emitter(e);
     if (!ok) return false;
 
     rt_set_cell_code(rt, cell, code, code_length, insns, insn_count, previous_out);
@@ -1958,28 +2007,27 @@ static bool x64_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_
 }
 
 /* The same for the code outside any function. It has no trampoline: it runs once, right after this. */
-static bool x64_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
+static bool x64_compile_thunk(Runtime *rt, Expr *body, const uint8_t **code_out, size_t *length_out,
                            InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size) {
-    Emitter e;
-    memset(&e, 0, sizeof(e));
-    e.rt = rt;
-    e.error = error;
-    e.error_size = error_size;
-    e.top_level = true;
-    e.file = rt->source ? rt->source->shown : NULL;
-    e.path = rt->source ? rt->source->full : NULL;
+    Emitter *e = new_emitter();
+    e->rt = rt;
+    e->error = error;
+    e->error_size = error_size;
+    e->top_level = true;
+    e->file = rt->source ? rt->source->shown : NULL;
+    e->path = rt->source ? rt->source->full : NULL;
     size_t variables_before = rt->variable_count;
 
     size_t sub_index = 0;
-    emit_prologue(&e, &sub_index);
-    emit_expr(&e, body, false);
-    if (!e.failed && !block_ends_with_return(body)) x64_epilogue(&e);
+    emit_prologue(e, &sub_index);
+    emit_expr(e, body, false);
+    if (!e->failed && !block_ends_with_return(body)) x64_epilogue(e);
 
     bool ok = false;
-    if (!e.failed) {
-        ok = finalize_to_arena(rt, &e, sub_index, code_out, length_out, insns_out, insn_count_out, error, error_size);
+    if (!e->failed) {
+        ok = finalize_to_arena(rt, e, sub_index, code_out, length_out, insns_out, insn_count_out, error, error_size);
     }
-    free_emitter(&e);
+    free_emitter(e);
     /* code that never runs must not leave new variables behind */
     if (!ok) rt_drop_variables_after(rt, variables_before);
     return ok;

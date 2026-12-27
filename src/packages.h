@@ -1,4 +1,6 @@
-/* Finding the file that "import money" means. See packages.c. */
+/* Finding the file that "import money" means. See packages.c.
+ *
+ * This file, packages.h, is used by build.c, packages.c and runtime.c. */
 #ifndef EDIT_PACKAGES_H
 #define EDIT_PACKAGES_H
 
@@ -6,7 +8,9 @@
 
 #define PACKAGE_PATH_MOST 4096
 
-/* Where a package was found. */
+/* Where a package was found.
+ * The texts are arrays in the struct, and not pointers. So the caller makes room for everything with one variable, nothing has to be freed,
+ * and the search can write each place that it tries over the one before. */
 typedef struct {
     char path[PACKAGE_PATH_MOST];   /* its file, to open */
     char tail[PACKAGE_PATH_MOST];   /* the end of that path: "money.edit" or "money/money.edit" */

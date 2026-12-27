@@ -1023,8 +1023,8 @@ tests now
   Not run on the phone or on another ARM64 computer yet.
 
 
-2026-12-27: more examples, and challenges with answers
-------------------------------------------------------
+2026-12-27: more examples, and challenges with answers  [2e9e214]
+-----------------------------------------------------------------
 
 new in web_documentation
 - Two chapters near the end: 30 challenges, from fizz and buzz to a program built for two
@@ -1055,3 +1055,50 @@ new in edit_lang
 tests now
 - edit: 376 (3 new). melbox: 124. prompt at a terminal: 46. Not run on ARM64 this time: the changes
   are the same for both processors.
+
+
+2026-12-27: source files that say who uses them, and why their types
+---------------------------------------------------------------------
+
+source code (these comments didn't change the machine code of the C files)
+- Near the top of each file: which other files use it, and where that's declared. So you know which
+  files to open next to it. tests/used_by.py makes these lines from the compiled files.
+- "make used-by" writes them again, and a new test says when one isn't right any more.
+- edit.h explains why the values have the types they have (int64_t, uint8_t *, size_t, const, X **),
+  and comments at structs and functions say what's special there.
+
+web_documentation
+- An alternate solution for fizz and buzz in the answers, by Zian.
+- There is more than one way to do it: said in the introduction, the challenges, the answers and the
+  README.
+
+2026-12-27: the mistakes that the types showed
+----------------------------------------------
+
+Explaining why each value has its type showed where one was wrong. All of these are fixed, and 14 new
+tests check the ones that a program could notice.
+
+wrong answers
+- A file number that's too big for one was cut to 32 bits: write(4294967297, ...) wrote on the screen,
+  because the rest of that number is 1. The same for read, close, seek, ioctl, the tcp functions and
+  error_text. Now it's the same as with any other file that isn't open.
+- Addresses above 0x7fffffffffffffff, where a Linux kernel is, were cut to 48 bits. disassemble,
+  code_blocks and :elf now show them whole, with the names of what they lead to.
+- time_from gave a wrong time if a number was too big for that system. Now it's an error.
+- hex_to_bytes and base64_to_bytes stopped at a 0 byte, without a word. Now it's an error with its place.
+- disk_partitions: a damaged table can say an impossible start. That's -1 now, and the length 0.
+- A pattern with a number of 63 bits (<<5::63, ...>> = x) said that the number doesn't fit.
+
+crashes, and programs that never ended
+- string_pad and string_pad_left never came back when the width was the smallest number of all.
+- A func in a func in a func, more than about 400 deep. The compiler's notes for each were on the stack.
+- Programs with a module and very many lines, and <<...>> patterns with very many parts: also the stack.
+- --build with a damaged edit_lang for the other processor, and a damaged built program: every place in
+  the file is checked before it's read.
+- melbox check with a pipe instead of a file: an error that says so.
+
+in the source, for whoever reads it
+- Machine code is const uint8_t * wherever nobody may write to it. The one address that can be written
+  is called "writable".
+- What the signal handler reads is volatile. Counts are size_t, and what's only true or false is bool.
+- program_add_clause can't fail, so it doesn't say that it could.

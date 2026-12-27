@@ -1,4 +1,7 @@
-/* Colors for the prompt. They are off until the prompt turns them on, so files and pipes never get any. */
+/* Colors for the prompt. They are off until the prompt turns them on, so files and pipes never get any.
+ *
+ * This file, colors.h, is used by colors.c, disassemble.c, elf.c, functions.c, hardware.c, own_code.c, processes.c, prompt.h,
+ * runtime.c, table.c and trace.c. */
 #ifndef EDIT_COLORS_H
 #define EDIT_COLORS_H
 
@@ -35,6 +38,8 @@ const char *error_color_end(void);
 
 /* Finds the color of each byte of code. It takes unfinished and wrong code too. Gives the place of the quote
  * that starts a text without an end, or length if there's none. */
+/* unsigned char *colors: room for "length" colors, made by the caller. A color fits in one byte, because there are only 16 (COLOR_COUNT).
+ * An array of Color would take 4 bytes for each, and memset, which gives a whole word its color at once, can only fill bytes. */
 size_t      color_code(const char *code, size_t length, unsigned char *colors);
 void        show_code(FILE *out, const char *code);
 void        show_instruction(FILE *out, const char *nasm);

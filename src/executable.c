@@ -18,7 +18,9 @@
  *     list of sections          list of sections, with two more
  *
  * The list of segments has no room for another line, so one is given up: a "note", which only tells other programs something about the file.
- * Linux doesn't need the sections and the names. They're for people: with them, "objdump -d hello" shows the machine code of each function. */
+ * Linux doesn't need the sections and the names. They're for people: with them, "objdump -d hello" shows the machine code of each function.
+ *
+ * This file, executable.c, is used by build.c. What they use is declared in executable.h and image.h. */
 #include "executable.h"
 
 #include <dlfcn.h>
@@ -39,13 +41,16 @@
 #endif
 
 /* In edit_lang itself, the lengths are 0. --build looks for the mark in the file, and fills in what comes behind it. The mark may be in the
- * file only once, so nothing else may write it out. volatile: the C compiler mustn't believe that these stay 0. */
+ * file only once, so nothing else may write it out. volatile: the C compiler mustn't believe that these stay 0.
+ * The widths are written out (uint64_t, not size_t or long), because this struct lies in a file: with --target, the edit_lang that
+ * reads it was made by another compiler than the one that wrote it, and both have to find each field at the same place. The texts are
+ * arrays and not pointers for the same reason: an address would mean nothing in the file. */
 typedef struct {
     char     mark[32];
     char     engine[64];           /* "ARM64 0.9.0 1234567-890": for which processor, and made from which source */
-    int64_t  tables_distance;      /* from here to the tables, in memory. Linux puts the program somewhere else each time, but all of it together */
+    uint64_t tables_distance;      /* from here to the tables, in memory. Linux puts the program somewhere else each time, but all of it together */
     uint64_t tables_length;
-    int64_t  code_distance;
+    uint64_t code_distance;
     uint64_t code_length;
     uint64_t place;                /* where this struct is in the file */
 } Built;
@@ -87,12 +92,14 @@ static bool is_own_file(const char *path) {
     char there[sizeof(Built)];
     int file = open(path, O_RDONLY | O_CLOEXEC);
     if (file < 0) return false;
+    /* memcmp takes no volatile, so the cast takes it away. That's safe here: the values are only compared. */
     bool same = read_part(file, there, sizeof(there), g_built.place) && memcmp(there, (const void *)(uintptr_t)&g_built, sizeof(there)) == 0;
     close(file);
     return same;
 }
 
 const char *executable_folder(void) {
+    /* static: the caller gets the address of this text, so it has to be there after the function is left */
     static char folder[PATH_MAX];
     const char *path = NULL, *known = NULL;
     for (int which = 0; (path = executable_own_path(which)); which++) if (is_own_file(path)) { known = path; break; }
@@ -109,6 +116,7 @@ const char *executable_folder(void) {
 /* Where g_built is in these bytes; 0 if it isn't there, or more than once. */
 static size_t find_mark(const uint8_t *bytes, size_t length) {
     char needle[sizeof(g_built.mark)];
+    /* byte by byte, because g_built is volatile and memcpy takes only ordinary memory */
     for (size_t i = 0; i < sizeof(needle); i++) needle[i] = g_built.mark[i];
     const uint8_t *found = memmem(bytes, length, needle, sizeof(needle));
     if (!found || length - (size_t)(found - bytes) < sizeof(Built)) return 0;
@@ -180,7 +188,10 @@ static size_t add(File *file, const void *bytes, size_t count) {
 static void align(File *file, size_t step) { add(file, NULL, (step - file->length % step) % step); }
 static uint64_t round_up(uint64_t number, uint64_t step) { return (number + step - 1) / step * step; }
 
-/* The parts of the engine's file */
+/* The parts of the engine's file.
+ * The Elf64_ types are structs from elf.h, with fields as wide as the ELF format says. They're addresses inside "bytes": nothing is copied
+ * and nothing has to be freed. In take_engine the bytes go through uintptr_t on their way to such a struct. That says that it's meant:
+ * bytes can begin anywhere, and these structs should begin at a multiple of 8. */
 typedef struct {
     const uint8_t    *bytes;
     size_t            length;
@@ -193,13 +204,23 @@ typedef struct {
 /* Is this part of the file really in the file? */
 static bool inside(const Engine *engine, uint64_t offset, uint64_t size) { return offset <= engine->length && size <= engine->length - offset; }
 
+/* The name of a section. "" if the file is damaged, and the name isn't in it, or has no 0 at its end. */
+static const char *section_name(const Engine *engine, const Elf64_Shdr *section) {
+    const Elf64_Shdr *names = &engine->sections[engine->head->e_shstrndx];
+    if (!inside(engine, names->sh_offset, names->sh_size) || section->sh_name >= names->sh_size) return "";
+    const char *name = (const char *)engine->bytes + names->sh_offset + section->sh_name;
+    return memchr(name, '\0', names->sh_size - section->sh_name) ? name : "";
+}
+
+/* Finds the parts in the file. False: it isn't a program for a 64-bit Linux, or it's damaged. A table that doesn't begin at a multiple of 8 counts
+ * as damaged too: C doesn't define reading these structs from other places. */
 static bool take_engine(Engine *engine, const uint8_t *bytes, size_t length) {
     *engine = (Engine){ .bytes = bytes, .length = length, .head = (const Elf64_Ehdr *)(uintptr_t)bytes };
     const Elf64_Ehdr *head = engine->head;
     if (length < sizeof(*head) || memcmp(head->e_ident, ELFMAG, SELFMAG) != 0 || head->e_ident[EI_CLASS] != ELFCLASS64 || head->e_ident[EI_DATA] != ELFDATA2LSB) return false;
-    if (head->e_phentsize != sizeof(Elf64_Phdr) || !inside(engine, head->e_phoff, (uint64_t)head->e_phnum * sizeof(Elf64_Phdr))) return false;
+    if (head->e_phentsize != sizeof(Elf64_Phdr) || head->e_phoff % 8 || !inside(engine, head->e_phoff, (uint64_t)head->e_phnum * sizeof(Elf64_Phdr))) return false;
     engine->segments = (const Elf64_Phdr *)(uintptr_t)(bytes + head->e_phoff);
-    if (head->e_shnum && head->e_shentsize == sizeof(Elf64_Shdr) && head->e_shstrndx < head->e_shnum && inside(engine, head->e_shoff, (uint64_t)head->e_shnum * sizeof(Elf64_Shdr))) {
+    if (head->e_shnum && head->e_shoff % 8 == 0 && head->e_shentsize == sizeof(Elf64_Shdr) && head->e_shstrndx < head->e_shnum && inside(engine, head->e_shoff, (uint64_t)head->e_shnum * sizeof(Elf64_Shdr))) {
         engine->sections = (const Elf64_Shdr *)(uintptr_t)(bytes + head->e_shoff);
         engine->section_count = head->e_shnum;
     }
@@ -213,7 +234,8 @@ typedef struct {
     File        names;
 } Sections;
 
-/* Adds a section and gives its number. */
+/* Adds a section and gives its number.
+ * The section comes in as a copy, and not as an address: it gets another name here, and the one in the engine has to stay as it is. */
 static size_t add_section(Sections *to, const char *name, Elf64_Shdr section) {
     section.sh_name = (Elf64_Word)add(&to->names, name, strlen(name) + 1);
     Elf64_Shdr *grown = realloc(to->list, (to->count + 1) * sizeof(Elf64_Shdr));
@@ -236,15 +258,15 @@ static void add_lists(File *file, const Engine *engine, const Image *image, uint
     add_section(&sections, "", (Elf64_Shdr){ 0 });   /* number 0 always means "none" */
 
     /* The engine's sections that are in memory when it runs. The others are debugging information, and that's more than half of the file.
-     * Sections call each other by number, and these numbers change. */
+     * Sections call each other by number, and these numbers change.
+     * moved[old number] = new number; 0 for a section that's left out */
     size_t *moved = calloc(engine->section_count + 1, sizeof(size_t));
     if (!moved) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     const Elf64_Shdr *old_symbols = NULL;
-    const char *names = engine->sections ? (const char *)engine->bytes + engine->sections[engine->head->e_shstrndx].sh_offset : NULL;
     for (size_t i = 1; i < engine->section_count; i++) {
         const Elf64_Shdr *section = &engine->sections[i];
-        if (section->sh_type == SHT_SYMTAB && section->sh_link < engine->section_count && inside(engine, section->sh_offset, section->sh_size)) old_symbols = section;
-        if (section->sh_flags & SHF_ALLOC) moved[i] = add_section(&sections, names + section->sh_name, *section);
+        if (section->sh_type == SHT_SYMTAB && section->sh_link < engine->section_count && section->sh_offset % 8 == 0 && inside(engine, section->sh_offset, section->sh_size)) old_symbols = section;
+        if (section->sh_flags & SHF_ALLOC) moved[i] = add_section(&sections, section_name(engine, section), *section);
     }
     for (size_t i = 1; i < sections.count; i++) {
         Elf64_Shdr *section = &sections.list[i];
@@ -318,6 +340,7 @@ uint8_t *executable_make(const uint8_t *bytes, size_t length, const Image *image
 
     /* Where do the engine's segments end, in the file and in memory? And which is the last note? */
     uint64_t file_end = 0, memory_end = 0, step = 4096, mark_address = 0;
+    /* int and not size_t: -1 means that none was found */
     int last_load = -1, note = -1;
     for (int i = 0; i < engine.head->e_phnum; i++) {
         const Elf64_Phdr *segment = &engine.segments[i];
@@ -358,9 +381,9 @@ uint8_t *executable_make(const uint8_t *bytes, size_t length, const Image *image
 
     Built built;
     memcpy(&built, file.bytes + mark, sizeof(built));
-    built.tables_distance = (int64_t)(tables_address - mark_address);
+    built.tables_distance = tables_address - mark_address;
     built.tables_length = image->tables_length;
-    built.code_distance = (int64_t)(code_address - mark_address);
+    built.code_distance = code_address - mark_address;
     built.code_length = image->code_length;
     built.place = mark;
     memcpy(file.bytes + mark, &built, sizeof(built));

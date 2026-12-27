@@ -1,10 +1,14 @@
-/* The machine code of edit's own functions: what inspect_asm(:print) shows. */
+/* The machine code of edit's own functions: what inspect_asm(:print) shows.
+ *
+ * This file, own_code.h, is used by own_code.c, prompt.c and runtime.c. */
 #ifndef EDIT_OWN_CODE_H
 #define EDIT_OWN_CODE_H
 
 #include "edit.h"
 #include "builtins.h"
 
+/* Both addresses lead into edit_lang itself: its table of builtins, and its own machine code while it runs. So they're const, and nobody
+ * frees them. */
 typedef struct {
     const Builtin *builtin;
     const uint8_t *code;     /* where it is in edit itself, */

@@ -1,7 +1,9 @@
 /* https: encrypted connections (TLS), and asking a web server for something.
  *
  * The encryption is OpenSSL's, which nearly every Linux system and Termux have. It's opened when a program first
- * needs it, so building edit takes no more than before, and a computer without it runs everything else. */
+ * needs it, so building edit takes no more than before, and a computer without it runs everything else.
+ *
+ * This file, web.c, is used by builtins.c and runtime.c. What they use is declared in edit.h and web.h. */
 #include "edit.h"
 #include "web.h"
 
@@ -21,9 +23,15 @@
 
 /* ---------- OpenSSL ---------- */
 
+/* The two structs of OpenSSL are only named here, and never described: edit gets their addresses and hands them back, and only OpenSSL
+ * looks inside. That's enough for a pointer, and two names instead of void * let the compiler notice when they're mixed up. */
 typedef struct SSL SSL;
 typedef struct SSL_CTX SSL_CTX;
 
+/* A pointer to each function that's used. The library is opened while edit runs, so the linker can't fill them in; open_library does.
+ * Without OpenSSL's headers the compiler can't check these types either: they have to fit OpenSSL's manual, also where int64_t or size_t
+ * would seem better (long, int size). void * stands for the pointers that are only passed on. A wrong one would put an argument where
+ * OpenSSL doesn't look for it. */
 static struct {
     bool ready;
     const void *(*TLS_method)(void);
@@ -31,7 +39,7 @@ static struct {
     void (*SSL_CTX_free)(SSL_CTX *context);
     long (*SSL_CTX_ctrl)(SSL_CTX *context, int command, long number, void *pointer);
     int  (*SSL_CTX_set_default_verify_paths)(SSL_CTX *context);
-    void (*SSL_CTX_set_verify)(SSL_CTX *context, int mode, void *callback);
+    void (*SSL_CTX_set_verify)(SSL_CTX *context, int mode, int (*callback)(int worked, void *certificates));
     int  (*SSL_CTX_use_certificate_chain_file)(SSL_CTX *context, const char *path);
     int  (*SSL_CTX_use_PrivateKey_file)(SSL_CTX *context, const char *path, int type);
     int  (*SSL_CTX_check_private_key)(const SSL_CTX *context);
@@ -68,6 +76,7 @@ static bool open_library(char *why, size_t size) {
         snprintf(why, size, "https needs OpenSSL, and libssl isn't on this computer (Debian: apt install libssl3, Termux: pkg install openssl)");
         return false;
     }
+    /* "place" is where the pointer in "ssl" is. They all have different types, and void * takes the address of any of them. */
     struct { const char *name; void *place; } functions[] = {
 #define FIND(name) { #name, &ssl.name }
         FIND(TLS_method), FIND(SSL_CTX_new), FIND(SSL_CTX_free), FIND(SSL_CTX_ctrl), FIND(SSL_CTX_set_default_verify_paths), FIND(SSL_CTX_set_verify),
@@ -84,12 +93,13 @@ static bool open_library(char *why, size_t size) {
             dlclose(library);
             return false;
         }
-        memcpy(functions[i].place, &found, sizeof(found));
+        memcpy(functions[i].place, &found, sizeof(found));   /* standard C has no cast from void * to a function; the bytes are the same */
     }
     ssl.ready = true;
     return true;
 }
 
+/* An encrypted connection. The program only holds its number, fd, so what belongs to it is kept in this list, with g_link_count items. */
 typedef struct { int fd; SSL *ssl; SSL_CTX *context; } Link;
 static Link  *g_links;
 static size_t g_link_count;
@@ -113,7 +123,8 @@ static void quiet_start(Quiet *quiet) {
 }
 static void quiet_end(const Quiet *quiet) { sigaction(SIGPIPE, &quiet->before, NULL); }
 
-/* Calls again as long as OpenSSL only wants to wait. More than 0 if it worked. */
+/* Calls again as long as OpenSSL only wants to wait. More than 0 if it worked. "step" is the function to call: SSL_connect for a client,
+ * SSL_accept for a server. */
 static int keep_trying(SSL *link, int (*step)(SSL *ssl)) {
     for (;;) {
         ssl.ERR_clear_error();
@@ -125,7 +136,8 @@ static int keep_trying(SSL *link, int (*step)(SSL *ssl)) {
     }
 }
 
-/* Sends everything, encrypted. */
+/* Sends everything, encrypted. SSL_write takes its length as an int, at most 2 GB, and "length" is a size_t. So it goes in parts of 1 MB
+ * (1 << 20), and the cast to int can't cut anything off. */
 bool tls_write(int64_t fd, const char *data, size_t length) {
     const Link *link = find_link(fd);
     Quiet quiet;
@@ -184,7 +196,13 @@ static const char *openssl_reason(void) {
     return reason ? reason : errno ? strerror(errno) : "the other side closed the connection";
 }
 
-/* Encrypts an open connection. For a client "host" is the name the certificate has to be for; for a server it's NULL. */
+/* Encrypts an open connection. For a client "host" is the name the certificate has to be for; for a server it's NULL.
+ *
+ *   int fd               here it's surely a connection of Linux, no longer any word of the program: so it's an int, like in SSL_set_fd
+ *   certificate, key     paths of files, for a server; NULL for a client
+ *   bool *their_fault    a second answer: did it fail because of the other side? Then a server goes on with the next client. NULL if the
+ *                        caller doesn't ask
+ *   char *why, size      the caller's room for a message */
 static bool encrypt(int fd, const char *host, const char *certificate, const char *key, bool *their_fault, char *why, size_t size) {
     if (their_fault) *their_fault = false;
     if (!open_library(why, size)) return false;
@@ -282,6 +300,8 @@ int64_t rt_builtin_tls_accept(Runtime *rt, int64_t server, const char *certifica
 
 /* ---------- http ---------- */
 
+/* The parts of a web address. A computer's name has at most 253 letters (a rule of the DNS), so it fits in the struct. A path can have
+ * any length: it gets its own memory, and who has the Address frees it. */
 typedef struct { bool secure; char host[256]; int port; char *path; } Address;
 
 /* Reads "https://example.com:8443/a/b?c=d". What a web server never gets to see (#part) is left out. */
@@ -309,10 +329,15 @@ static bool read_address(const char *url, Address *address, char *why, size_t si
     size_t rest = strcspn(url + length, "#");
     address->path = malloc(rest + 2);
     if (!address->path) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
-    snprintf(address->path, rest + 2, "%s%.*s", url[length] == '/' ? "" : "/", (int)rest, url + length);
+    size_t slash = url[length] == '/' ? 0 : 1;   /* a path always starts with one */
+    address->path[0] = '/';
+    memcpy(address->path + slash, url + length, rest);
+    address->path[slash + rest] = '\0';
     return true;
 }
 
+/* char * and not uint8_t *, although an answer can be a picture: most of it is lines of text, for strchr and strncmp, and there's always
+ * a 0 behind the last byte. The length counts, not that 0. */
 typedef struct { char *bytes; size_t length, capacity; } Bytes;
 
 /* Adds bytes to a buffer that grows by itself. */
@@ -339,6 +364,8 @@ static void add_format(Bytes *to, const char *format, ...) {
     free(made);
 }
 
+/* What has arrived from the server, and how much of it has been used. "at" is a number and not an address, because held.bytes moves when
+ * it grows, and an address into the old memory would be wrong then. */
 typedef struct { int64_t fd; Bytes held; size_t at; bool ended, broken; } Reader;
 
 /* Gets some more of the answer. False at its end. */
@@ -377,7 +404,8 @@ static bool read_line(Reader *reader, Bytes *line) {
     }
 }
 
-/* Reads this many bytes of the answer: first what's already here, then from the connection. */
+/* Reads this many bytes of the answer: first what's already here, then from the connection. "length" is what the server says, up to 64
+ * bits from strtoull. No memory is taken for it beforehand; only what really arrives is stored. */
 static bool read_exactly(Reader *reader, uint64_t length, Bytes *body) {
     while (length > 0) {
         size_t left = reader->held.length - reader->at, part = left < length ? left : (size_t)length;
@@ -389,7 +417,8 @@ static bool read_exactly(Reader *reader, uint64_t length, Bytes *body) {
     return true;
 }
 
-/* What came back. The headers are a map with their names in small letters. */
+/* What came back. The headers are a map with their names in small letters: a map of edit, and so a word, because the program gets it in
+ * the end. */
 typedef struct { int status; int64_t headers; Bytes body; } Answer;
 
 /* One header of the answer, like "content-type", or NULL. */
@@ -400,9 +429,10 @@ static const char *header(Runtime *rt, const Answer *answer, const char *name) {
 
 /* Takes the line "Name: value" apart and keeps it. Names in small letters, because servers write them in every way. */
 static void keep_header(Runtime *rt, Answer *answer, const Bytes *line) {
-    char *colon = memchr(line->bytes, ':', line->length);
+    const char *colon = memchr(line->bytes, ':', line->length);
     if (!colon) return;
-    char *name = copy_string_part(line->bytes, (size_t)(colon - line->bytes)), *value = colon + 1 + strspn(colon + 1, " \t");
+    char *name = copy_string_part(line->bytes, (size_t)(colon - line->bytes));
+    const char *value = colon + 1 + strspn(colon + 1, " \t");
     size_t length = strlen(value);
     while (length > 0 && isspace((unsigned char)value[length - 1])) length--;
     for (char *c = name; *c; c++) *c = (char)tolower((unsigned char)*c);
@@ -425,7 +455,9 @@ static bool read_answer(Runtime *rt, Reader *reader, const char *method, Answer 
         if (!read_line(reader, &line)) { snprintf(why, size, "the server closed the connection without an answer"); goto done; }
         number = strchr(line.bytes, ' ');
         if (strncmp(line.bytes, "HTTP/1.", 7) != 0 || !number) { snprintf(why, size, "what came back isn't http"); goto done; }
-        answer->status = atoi(number + 1);
+        long status = strtol(number + 1, NULL, 10);   /* a long, because a server can send anything, and this one always ends in a number */
+        if (status < 100 || status > 999) { snprintf(why, size, "what came back isn't http: its number has to be 100 to 999"); goto done; }
+        answer->status = (int)status;
         if (answer->headers) rt_builtin_free_all(rt, answer->headers);
         answer->headers = rt_map_new();
         for (;;) {
@@ -586,7 +618,8 @@ int64_t rt_builtin_http_get(Runtime *rt, const char *url) {
     return 0;
 }
 
-/* http_request(method, url, headers, body): gives a map with everything, and doesn't follow. */
+/* http_request(method, url, headers, body): gives a map with everything, and doesn't follow. The last two are int64_t, because both can
+ * be nil, which is 0, and what else they are has to be checked first (rt_kind_of, rt_is_text). */
 int64_t rt_builtin_http_request(Runtime *rt, const char *method, const char *url, int64_t headers, int64_t body) {
     char why[400];
     Address address = { 0 };

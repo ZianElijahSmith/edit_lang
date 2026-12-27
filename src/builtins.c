@@ -1,5 +1,8 @@
 /* The builtin table: every name edit compiles to a call (or to one instruction),
- * shared by every machine code backend (codegen.c for x86-64, arm64.c for ARM64). */
+ * shared by every machine code backend (codegen.c for x86-64, arm64.c for ARM64).
+ *
+ * This file, builtins.c, is used by arm64.c, build.c, codegen.c, complete.c, functions.c, help.c, image.c, main.c, own_code.c,
+ * prompt.c and runtime.c. What they use is declared in builtins.h and edit.h. */
 #include "edit.h"
 #include "builtins.h"
 
@@ -8,7 +11,10 @@
 /* ---------- Builtins (every name follows the six-letter rule) ---------- */
 
 /* One line for each builtin: its name in the language, how many values it takes, whether the C function wants the Runtime first ("pass_rt"),
- * and the C function. The same name can be there more than once, with other numbers of values. */
+ * and the C function. The same name can be there more than once, with other numbers of values.
+ *
+ * (AnyFunction) is there because the functions have different types and the column has one (builtins.h). #function makes a text of the
+ * name, for the label. The table is const and has its values from the compiler, so nothing has to fill it when edit starts. */
 #define BUILTIN(name, arity, pass_rt, function) { name, arity, pass_rt, (AnyFunction)function, #function }
 
 static const Builtin BUILTINS[] = {
@@ -272,7 +278,7 @@ const Builtin *find_builtin(const char *name) {
 /* Finds the row for exactly this many arguments. NULL if the name is wrong or the count is. */
 const Builtin *find_builtin_call(const char *name, size_t argument_count) {
     for (size_t i = 0; i < sizeof(BUILTINS) / sizeof(BUILTINS[0]); i++) {
-        if (BUILTINS[i].arity == argument_count && strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
+        if ((size_t)BUILTINS[i].arity == argument_count && strcmp(name, BUILTINS[i].name) == 0) return &BUILTINS[i];
     }
     return NULL;
 }

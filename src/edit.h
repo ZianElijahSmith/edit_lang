@@ -56,7 +56,12 @@
  *   Always             a test in tests/run_tests.sh, "make test", and "make test-memory" if C code changed
  *
  * The code keeps to a few habits: words of up to 6 letters are written out (length, not len), messages say what to do instead,
- * and comments say why. */
+ * and comments say why.
+ *
+ * This file, edit.h, is used by arm64.c, arm64.h, ast.c, backend.h, build.h, builtins.c, builtins.h, codegen.c, colors.c,
+ * decimals.c, disassemble.c, elf.c, forensics.c, functions.c, hardware.c, help.c, image.h, json.c, library.c, locations.c, main.c,
+ * own_code.h, packages.h, processes.c, prompt.h, runtime.c, sandbox/src/check.c, sandbox/src/main.c, syntax_elixir.c, table.c,
+ * trace.c and web.c. */
 #ifndef EDIT_H
 #define EDIT_H
 
@@ -111,6 +116,50 @@
 #else
 #define EDIT_MACHINE_NAME        "x86-64"
 #endif
+
+/* ---------- Why the values have the types they have ----------
+ *
+ * The same few types come back in every file, always for the same reasons. Comments at the declarations only say what's special there.
+ *
+ *   int64_t         a word of edit: every value that a program works with. It has a sign, because print(0 - 1) has to show -1. An address
+ *                   fits in it too: (int64_t)(uintptr_t)pointer makes a word of it, and (char *)(uintptr_t)word an address again. uintptr_t
+ *                   is the step in between because it's the number type that's made to be as wide as an address
+ *   uint64_t        64 bits that aren't a number of the program: hashes, flags, addresses in another program, version numbers. Without a
+ *                   sign, >> shifts in zeros, and a sum that gets too big starts again at 0. With a sign C calls such a sum undefined, and
+ *                   the compiler may do anything
+ *   uint8_t *       bytes that can have any value: machine code, programs, what's on a disk. It's 0 to 255 everywhere. On Linux char has a
+ *                   sign on x86-64 and none on ARM64, so (char)0x90 is -112 on one and 144 on the other
+ *   uint32_t        one ARM64 instruction (always 4 bytes), or a field that's 32 bits wide in a file format. The same for uint16_t
+ *   char *          text, with a 0 at its end. The functions of C (strcmp, printf) want it this way. A <<...>> of a program is one
+ *                   too, because the same builtins take it, but its length is written down (rt_text_length). Before a char is
+ *                   used as a number it becomes (unsigned char)c, so that it's 0 to 255: isalpha(-112) would look in front of its table
+ *   size_t          how many bytes or items, or where in them. It's what sizeof and strlen give, it's as wide as an address, so everything
+ *                   that fits in memory can be counted, and it's never negative. Careful: if count is 0, count - 1 is the biggest number
+ *                   there is, so write "i + 1 < count", and not "i < count - 1"
+ *   ssize_t         the same, but it can be -1: what read() and write() give
+ *   int             small numbers: a line, a count of at most 6 parameters, an exit code, a file that's open. -1 often means "none"
+ *   bool            yes or no; for most functions: whether it worked
+ *   enum            one of a few things that have names. The compiler warns when a switch without a "default" forgets one
+ *   uintptr_t       an address as a number, to calculate with it
+ *
+ * And the signs around them:
+ *
+ *   const X *x      the function only reads what's there. Without const it changes it, keeps it to change it later, or gives an address in
+ *                   it to somebody who may. "Runtime *rt" never has a const, also where a function only looks something up
+ *   X *out          an answer that's written to where the caller says. C functions give back one value, so the second one goes this way
+ *   X **x           the same for an answer that's an address itself, or a list of addresses
+ *   char *error,    room for a message, made by the caller (often char error[512]), and how big it is. The function never writes past
+ *     size_t error_size    that. Nobody has to free it, and it works when there's no memory left
+ *   void *caller    where in the machine code of the program this was called from (CALLER). An error finds the line with it. It only gets
+ *                   compared and looked up, so it needs no type of what's there
+ *   (long long)x    only for printf: %lld is for a long long, and an int64_t is a long on Linux. Both have 64 bits, but the C compiler wants
+ *                   the same type. (unsigned long long)x with %llu or %llx is the same for uint64_t
+ *   static          only this file uses it. Without static it's for other files, and declared in a .h file. In front of a variable inside a
+ *                   function it means something else: there's one of it, which stays when the function ends. Tables that never change are
+ *                   "static const", so they aren't made again at each call
+ *
+ * Who frees it? "char *" and "uint8_t *" as an answer are new memory, and the caller frees it. "const char *" as an answer belongs to
+ * somebody else: read it, don't free it. Where it's different, the declaration says so. */
 
 /* ---------- Operators ---------- */
 
@@ -192,7 +241,9 @@ typedef enum {
 
 typedef struct Expr Expr;
 
-/* How an item of <<...>> is written down */
+/* How an item of <<...>> is written down: a number and some yes-or-no answers together in one uint16_t. The lowest 8 bits are the number
+ * (at most 64), and each answer has a bit of its own above them, so | puts them together and & takes one out. The highest one is 0x1000,
+ * which needs 13 bits: that's why it's 16 bits and not 8. */
 #define BYTES_BITS   0x00ff   /* x::12 */
 #define BYTES_LITTLE 0x0100   /* x::32-little: the lowest byte comes first */
 #define BYTES_BINARY 0x0200   /* x::binary: the bytes at this address, all of them */
@@ -202,7 +253,8 @@ typedef struct Expr Expr;
 #define BYTES_SIZED  0x0800   /* x::binary-size(n): the next n bytes */
 
 /* A list that grows. "count" is how many are in it, "capacity" how many fit before it has to be made bigger. Many structs here
- * have such a pair. */
+ * have such a pair. "items" is a list of addresses and not of nodes (Expr *): when the list grows, realloc may move it, and the nodes
+ * themselves stay where they are. */
 typedef struct {
     Expr **items;
     size_t count;
@@ -311,7 +363,8 @@ struct Expr {
         } block;
         struct {
             char  *target_name;
-            Expr  *patterns[EDIT_MAX_PARAMS];
+            Expr  *patterns[EDIT_MAX_PARAMS];   /* room for all 6, right in the node: no memory of its own to get and to free. This is
+                                                 * the biggest part of the union, so it decides how big every node is: 88 bytes */
             int    param_count;
             Expr  *guard;
             Expr  *body; /* template containing optional EXPR_BAKE */
@@ -345,7 +398,9 @@ typedef struct {
     bool       source_missing; /* from a program made with --build: guard and body are NULL, only the name and the parameters are there */
 } FnDef;
 
-/* What parsing a file gives: its functions, and the lines outside of them, which run from top to bottom */
+/* What parsing a file gives: its functions, and the lines outside of them, which run from top to bottom. "defs" is a list of addresses,
+ * because a function is taken out of it when it's compiled: its CodeCell gets the address and NULL stays behind, so program_free doesn't
+ * free it. */
 typedef struct {
     FnDef   **defs;
     size_t    def_count;
@@ -378,6 +433,7 @@ bool    is_settable_special_name(const char *name);   /* __debug__length__ */
 
 /* ---------- Where Linux tells about the hardware (locations.c) ---------- */
 
+/* Each one is a bit of its own (1, 2, then 4, 8), so "flags" can hold both in one int. An enum would need a name for 3. */
 enum { LOCATION_NUMBERED = 1,   /* there can be several: the path needs a number behind it */
        LOCATION_ROOT = 2 };     /* only for root, whatever the file itself says */
 typedef struct {
@@ -401,7 +457,11 @@ Expr   *expr_clone(const Expr *expr);
 void    expr_bytes_push(Expr *bytes, Expr *item, uint16_t format, Expr *size);
 int     bytes_name_index(const Expr *pattern, size_t before, const char *name);   /* the item with this name, or -1 */
 FnDef  *fndef_from_func(const Expr *func, const char *file, const char *path);
-/* Calls visit(context, name) for every variable a func uses that it doesn't make itself. */
+/* Calls visit(context, name) for every variable a func uses that it doesn't make itself.
+ *
+ * void (*visit)(...) is a pointer to a function: the caller says what has to be done with each name. "context" is whatever that function
+ * needs for it, a list to add to or a code generator. The code in between only passes it on and doesn't know what it is, and void * is an
+ * address that says so. Everything here with a "visit" works like this. */
 void    expr_visit_outside_names(const Expr *func, void (*visit)(void *context, const char *name), void *context);
 void    expr_each_child(const Expr *expr, void (*visit)(void *context, const Expr *child), void *context);
 bool    expr_is_text(const Expr *expr);      /* "a", "a" <> b, <<1>>: inside <<...>> it needs no ::binary */
@@ -409,11 +469,16 @@ void    expr_free(Expr *expr);
 FnDef  *fndef_clone(const FnDef *fn);
 void    fndef_describe(const FnDef *fn, char *buffer, size_t size);   /* "f/1", or "f/1 (lists.edit)" from a loaded file */
 void    fndef_free(FnDef *fn);
-bool    program_add_clause(Program *program, const char *name, bool is_cell, FnClause clause, char *error, size_t error_size);
+/* clause comes by value: the program takes over the trees in it, and the caller doesn't free them. */
+void    program_add_clause(Program *program, const char *name, bool is_cell, FnClause clause);
 void    program_free(Program *program);
 
+/* "out" is the caller's own array (Expr *bakes[EDIT_MAX_BAKES]), and max_out how many fit in it. count and index are addresses because an
+ * alter has several trees, its patterns, guard and body: each call goes on counting where the one before stopped. */
 int     expr_count_bakes(const Expr *tmpl);
+/* Notes every bake(...) of the tree in "out", from left to right: those are worked out first, while alter runs. */
 void    expr_collect_bakes(const Expr *tmpl, Expr **out, int *count, int max_out);
+/* A copy of the tree in which each bake(...) is the number that it gave: values[0] for the first one, and so on. The caller frees the copy. */
 Expr   *expr_instantiate_bakes(const Expr *tmpl, const int64_t *values, int count, int *index);
 int     expr_rename_var(Expr *expr, const char *old_name, const char *new_name);
 int     fndef_rename_var(FnDef *fn, const char *old_name, const char *new_name, bool *was_alterable_out);
@@ -436,6 +501,7 @@ bool    expr_is_float(const Expr *expr);     /* surely a decimal, as far as the 
 bool    expr_is_whole(const Expr *expr);     /* surely a whole number: 5, a + b, list_length(x) */
 char    number_kind(const char *builtin, int argument);   /* 'f' if it takes a decimal there, 'w' a whole number, 0: anything; -1 is what it gives */
 bool    op_is_float(OpKind op);              /* +. and the others with a point */
+/* These two change the type and leave all 64 bits as they are. A cast does the opposite: (double)5 keeps the number. */
 double  float_of(int64_t word);              /* the decimal that a word holds, and the word that holds a decimal */
 int64_t word_of(double number);
 bool    looks_like_float(int64_t value);     /* for showing a word whose meaning only the program knows */
@@ -447,7 +513,8 @@ char   *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn);
 /* ---------- Machine code records ---------- */
 
 /* One instruction that the code generator made. The processor needs none of this. It's for people: error messages find the line
- * with it, and inspect_asm the text ("nasm"). */
+ * with it, and inspect_asm the text ("nasm"). The text is an array in the struct and not a char *: a record is then one piece, that memcpy
+ * can copy, and one free gives back the whole list. A longer text is cut off, which does no harm here. */
 typedef struct {
     size_t offset;
     size_t length;
@@ -467,9 +534,9 @@ typedef struct {
 
 /* An older version of a function, kept for revert */
 typedef struct {
-    uint64_t  version;
+    uint64_t  version;    /* only counts up. With 32 bits the struct wouldn't be smaller: the address behind it starts at a multiple of 8 */
     FnDef    *ast;
-    uint8_t  *code;       /* executable address of the preserved machine code */
+    const uint8_t *code;  /* executable address of the preserved machine code */
     size_t    code_length;
     InsnInfo *insns;
     size_t    insn_count;
@@ -479,17 +546,17 @@ typedef struct {
  * to "trampoline", which jumps to "code". A cell can also be there before its function is: then "ast" is NULL, and the trampoline
  * goes to an error message. */
 typedef struct {
-    char      name[EDIT_MAX_NAME];
+    char      name[EDIT_MAX_NAME];   /* always fits: a name that's too long is an error when the code is read (syntax_elixir.c) */
     int       arity;      /* functions are keyed by name and arity: f/1 and f/2 differ */
     bool      is_cell;
     FnDef    *ast;
 
-    uint8_t  *trampoline;          /* executable address every call jumps through */
+    const uint8_t *trampoline;     /* executable address every call jumps through */
     uint8_t  *trampoline_writable; /* the same bytes, writable */
-    uint8_t  *undefined_stub;      /* where the trampoline points until the function exists */
-    uint8_t  *trace_stub;          /* where it points while the function is traced; NULL if it never was */
+    const uint8_t *undefined_stub; /* where the trampoline points until the function exists */
+    const uint8_t *trace_stub;     /* where it points while the function is traced; NULL if it never was */
     bool      traced;
-    uint8_t  *code;
+    const uint8_t *code;           /* const, like the trampoline: at these addresses it can run, and writing there is a crash */
     size_t    code_length;
     uint64_t  version;
 
@@ -512,16 +579,20 @@ typedef struct {
 /* An @attribute: table[0] = site count, table[1] = current value,
  * table[2..] = writable addresses of every imm64 that holds the value.
  * Machine code holds the address of "table" (this struct field), never the
- * table itself, so the table can grow. */
+ * table itself, so the table can grow.
+ *
+ * A count, a value and addresses in one array of int64_t, and not a struct with three fields: the loop that machine code runs for
+ * "@name = x" only has to go on 8 bytes at a time. Site 0 is the address of table[1], so that loop writes the current value too. */
 typedef struct {
     char     name[EDIT_MAX_NAME];
     int64_t *table;
     size_t   capacity;
 } AttrEntry;
 
-/* Executable memory: chunks mapped twice (once executable, once writable). */
+/* Executable memory: chunks mapped twice (once executable, once writable). So there are two addresses for the same bytes, as uint8_t *:
+ * then "executable + 5" is 5 bytes further. (void * can't be counted with in standard C.) */
 typedef struct {
-    int      fd;
+    int      fd;            /* the memory as an open file, which is how it gets two addresses; -1 if it has only one */
     uint8_t *executable;
     uint8_t *writable;
     size_t   capacity;
@@ -551,7 +622,7 @@ typedef struct {
 /* Top-level code that is running. A file run by load_file has its own, on top of its caller's,
  * so an error in either one can name a line. */
 typedef struct TopCode {
-    uint8_t        *code;
+    const uint8_t  *code;
     size_t          length;
     InsnInfo       *insns;
     size_t          insn_count;
@@ -559,17 +630,21 @@ typedef struct TopCode {
     struct TopCode *outer;
 } TopCode;
 
-/* A file whose code is running: load_file starts from its folder, and never loads it inside itself. */
+/* A file whose code is running: load_file starts from its folder, and never loads it inside itself. It's a variable of the C function that
+ * runs the file, so it goes away with it, and nobody frees it. The texts in it are interned, so those stay. */
 typedef struct SourceFile {
     const char        *path;
     const char        *shown;  /* its name in error messages; NULL for the program itself */
     const char        *full;   /* from the root folder: the __file__ of its code */
-    uint64_t           device, inode;
+    uint64_t           device, inode;   /* the two numbers by which Linux knows a file. dev_t and ino_t have no size that's the same
+                                         * everywhere, and uint64_t has UINT64_MAX, which stands for "it's in this program" */
     size_t             built;  /* in a program made with --build: which of the files in it this is (1: the first). 0: it's on the disk */
     struct SourceFile *outer;
 } SourceFile;
 
 typedef struct {
+    /* With the word "struct", because these two are declared in backend.h and image.h, and those need this file first. For a pointer C only
+     * has to know that there is such a struct, not what's in it. */
     const SyntaxFrontend *syntax;
     const struct Backend *backend;    /* which code generator (backend.c) */
     struct ImageWriter   *image;      /* --build: everything that's compiled also goes in here (image.c). Otherwise NULL */
@@ -578,14 +653,15 @@ typedef struct {
     Arena     trampolines;
     bool      dual_mapped;
 
+    /* A list of addresses, and not of cells: machine code has the address of a cell in it, so a cell can't move when the list grows */
     CodeCell **cells;
-    int        cell_count;
-    int        cell_capacity;
+    size_t     cell_count;
+    size_t     cell_capacity;
 
     CodeCell **funcs;          /* the code of every func: they have no name, so nothing looks for them in "cells" */
     size_t     func_count;
     size_t     func_capacity;
-    uint8_t  **resting;        /* the stubs of freed funcs, the oldest first */
+    const uint8_t **resting;   /* the stubs of freed funcs, the oldest first */
     size_t     resting_count;
     size_t     resting_capacity;
 
@@ -595,8 +671,8 @@ typedef struct {
     size_t     pattern_count;
 
     AttrEntry **attrs;
-    int         attr_count;
-    int         attr_capacity;
+    size_t      attr_count;
+    size_t      attr_capacity;
 
     FnDef   **templates;
     size_t    template_count;
@@ -613,6 +689,7 @@ typedef struct {
     TopCode    *top;           /* the innermost top-level code running now, or NULL */
     SourceFile *source;        /* the innermost file running now, or NULL (the prompt, -e) */
 
+    /* The struct has no name, because nothing else uses it. sizeof(*rt->loaded_files) gives its size without one. */
     struct { uint64_t device, inode; } *loaded_files;   /* every file that load_file or import has run: import runs none of them again */
     size_t      loaded_file_count;
 
@@ -622,7 +699,7 @@ typedef struct {
     bool        at_prompt;     /* a prompt is open, or comes after this file (-i): exit in a program goes back to it */
     bool        exited;        /* the last run ended with exit(exit_code), and that's not an error */
     int         exit_code;
-    int64_t     debug_length;  /* __debug__length__: how many lines __debug__ keeps (default 16) */
+    int64_t     debug_length;  /* __debug__length__: how many lines __debug__ keeps (default 16). A word: programs set it */
     char       *debug_text;    /* __debug__: the last error, as an interned text, or NULL */
     const char *debug_input;   /* what was typed at the prompt and runs now, for __debug__; NULL in a program */
     size_t      debug_number;  /* its number: In [8]; 0 when input is piped */
@@ -639,8 +716,12 @@ bool        rt_line_open(void);                             /* whether the progr
 bool      rt_init(Runtime *rt, char *error, size_t error_size);
 void      rt_destroy(Runtime *rt);
 
-/* Arena helpers (runtime.c) */
-bool      arena_take(Runtime *rt, Arena *arena, size_t size, uint8_t **executable_out, uint8_t **writable_out);
+/* Arena helpers (runtime.c)
+ *
+ * arena_take gives two addresses for the same new memory: *executable_out for running it, *writable_out for writing to it (NULL if the
+ * caller doesn't need that one). They're uint8_t ** because an answer that's a uint8_t * needs a place to be written to. The memory belongs
+ * to the arena and nobody frees it; the same goes for what arena_writable gives. NULL from it: no address of this arena. */
+bool      arena_take(Runtime *rt, Arena *arena, size_t size, const uint8_t **executable_out, uint8_t **writable_out);
 uint8_t  *arena_writable(Arena *arena, const uint8_t *executable);
 void      arena_write_begin(Runtime *rt, Arena *arena, const uint8_t *executable, size_t size);
 void      arena_write_end(Runtime *rt, Arena *arena, const uint8_t *executable, size_t size);
@@ -655,7 +736,7 @@ CodeCell *rt_get_or_create_cell(Runtime *rt, const char *name, int arity);
 AttrEntry *rt_get_or_create_attr(Runtime *rt, const char *name);
 void      rt_register_attr_site(Runtime *rt, AttrEntry *entry, uint8_t *writable_imm64);
 void      rt_forget_attr_sites(Runtime *rt, const uint8_t *writable_start, size_t length);
-int64_t   rt_intern_string(Runtime *rt, const char *source);
+int64_t   rt_intern_string(Runtime *rt, const char *source);                    /* the address, as a word for the machine code */
 int64_t   rt_special_value(Runtime *rt, const char *name, const char *path, const char *function, int line);   /* __file__ or __loaded__, in code from this path */
 int64_t   rt_current_folder(Runtime *rt);                                      /* __pwd__ */
 bool      help_takes_text(const char *name, int arity);                        /* is one of the values this builtin takes a text? */
@@ -663,9 +744,10 @@ int64_t   rt_builtins_text(Runtime *rt);                                       /
 int64_t   rt_debug_text(Runtime *rt);                                          /* __debug__ */
 void      rt_set_debug(Runtime *rt, const char *text);   /* remember an error for __debug__ */
 int64_t   rt_register_template(Runtime *rt, FnDef *tmpl);
-void      rt_push_history(CodeCell *cell, CodeVersion version);
-/* New machine code for a function that's already in memory. *previous_out gets the old one, for the caller to keep or to free. */
-void      rt_set_cell_code(Runtime *rt, CodeCell *cell, uint8_t *code, size_t length, InsnInfo *insns, size_t insn_count, CodeVersion *previous_out);
+void      rt_push_history(CodeCell *cell, CodeVersion version);   /* takes a copy of the struct, and with it what it points to */
+/* New machine code for a function that's already in memory. *previous_out gets the old one, for the caller to keep or to free. That's a
+ * struct of the caller, which only has its address here, so there's no new memory for it. The cell takes "insns", and frees it one day. */
+void      rt_set_cell_code(Runtime *rt, CodeCell *cell, const uint8_t *code, size_t length, InsnInfo *insns, size_t insn_count, CodeVersion *previous_out);
 void      rt_keep_previous(CodeCell *cell, FnDef *old, CodeVersion previous);   /* puts that in the history, or frees it if there was none */
 void      rt_describe_address(Runtime *rt, uintptr_t address, char *buffer, size_t size);
 
@@ -680,15 +762,27 @@ bool      rt_run_file(Runtime *rt, const char *path, bool is_program, int64_t *l
 bool      rt_revert_cell(Runtime *rt, const char *name, char *error, size_t error_size);
 void      rt_print_history(Runtime *rt, const char *name);
 
-/* Code generation: backend.c passes these on to codegen.c or arm64.c */
+/* Code generation: backend.c passes these on to codegen.c or arm64.c. compile_cell puts the code in the function's cell. compile_thunk
+ * makes code that belongs to no function, so it has four answers, each with a place to write it to:
+ *
+ *   const uint8_t **code_out       where the code is, in memory of the arena: nobody frees it
+ *   size_t *length_out       how many bytes it has
+ *   InsnInfo **insns_out     the list of its instructions, in new memory: the caller frees it
+ *   size_t *insn_count_out   how many are in that list */
 bool      codegen_compile_cell(Runtime *rt, CodeCell *cell, CodeVersion *previous_out, char *error, size_t error_size);
-bool      codegen_compile_thunk(Runtime *rt, Expr *body, uint8_t **code_out, size_t *length_out,
+bool      codegen_compile_thunk(Runtime *rt, Expr *body, const uint8_t **code_out, size_t *length_out,
                                 InsnInfo **insns_out, size_t *insn_count_out, char *error, size_t error_size);
 /* The stub of a func: "word" goes in the register where the code looks for its outside variables (or, as_argument, in
- * that of the first argument), and it jumps to target. */
-void      codegen_write_stub(Runtime *rt, uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument);
-void      codegen_patch_trampoline(Runtime *rt, CodeCell *cell, uint8_t *target);
+ * that of the first argument), and it jumps to target.
+ *
+ *   uint8_t *stub, *writable   the same bytes at two addresses: where the stub runs, and where it can be written
+ *   uint64_t word              here it's only 8 bytes to put into the code: an address so far, but the stub doesn't care
+ *   const void *target         code, of edit or of C: any address will do, and it's only jumped to */
+void      codegen_write_stub(Runtime *rt, const uint8_t *stub, uint8_t *writable, uint64_t word, const void *target, bool as_argument);
+void      codegen_patch_trampoline(Runtime *rt, CodeCell *cell, const uint8_t *target);
 bool      codegen_install_trace_stub(Runtime *rt, CodeCell *cell);   /* fills in cell->trace_stub */
+/* Six values, however many the function really takes: they're passed on without looking. "cell" comes last, so that all of them are still
+ * in the registers where the caller put them. */
 int64_t   rt_traced_call(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, CodeCell *cell);   /* trace.c */
 size_t    trace_depth(void);                                         /* how many traced calls haven't come back */
 void      trace_set_depth(size_t depth);                             /* after an error jumped out of some */
@@ -696,7 +790,14 @@ bool      codegen_install_undefined_stub(Runtime *rt, CodeCell *cell);
 bool      codegen_patch_bytes(Runtime *rt, CodeCell *cell, size_t offset, const uint8_t *bytes, size_t count, const char *note, char *error, size_t error_size);
 const char *codegen_full_name(const char *short_name);
 
-/* Builtins callable from machine code. Every argument and result is one 64-bit word. */
+/* Builtins callable from machine code. Every argument and result is one 64-bit word.
+ *
+ * Some parameters are int64_t and some const char *. For the machine code that's the same: 64 bits in the same register. The type only says
+ * how the C function reads the word, and the program can still give a number where a text should be; then the C code reads at that address,
+ * and the signal handler in runtime.c makes an error of the crash.
+ *
+ * The answer is always an int64_t, also for yes or no. After a function that gives a bool or an int, the rest of the 64-bit register can be
+ * anything, and a program would see that as a part of the number. */
 int64_t   rt_builtin_print(int64_t value);
 int64_t   rt_builtin_print_hex(int64_t value);
 int64_t   rt_builtin_print_string(Runtime *rt, const char *text);
@@ -705,9 +806,10 @@ int64_t   rt_builtin_string_length(Runtime *rt, const char *source);
 int64_t   rt_builtin_string_concat(const char *left, const char *right);
 int64_t   rt_bytes_start(void);                                                /* <<...>>: start, add every item, end */
 void      rt_bytes_add(Runtime *rt, int64_t builder, int64_t value, int64_t format);
-int64_t   rt_bytes_end(int64_t builder);
+int64_t   rt_bytes_end(int64_t builder);                                       /* builder: an address, kept as a word */
 
-/* try do ... rescue ... end. begin gives the jmp_buf for setjmp. */
+/* try do ... rescue ... end. begin gives the jmp_buf for setjmp. It's a void *, because the machine code only passes the address on, and
+ * this file then doesn't need <setjmp.h>. rt_try_end and rt_try_caught free it. "jumped" is an int, as setjmp gives it. */
 void     *rt_try_begin(Runtime *rt);
 int64_t   rt_try_end(int64_t value);
 int64_t   rt_try_caught(Runtime *rt, int jumped);
@@ -732,11 +834,12 @@ void      *rt_take_memory(size_t size);
 bool       rt_stop_wanted(void);                             /* Ctrl+C was pressed: come back soon */
 void       rt_line_ended(void);                              /* what was printed last ended its line */
 CodeCell  *rt_cell_at(Runtime *rt, uintptr_t address);       /* whose machine code this is, or NULL */
+/* return_address is a void *, because that's what __builtin_return_address gives. Nothing is read there: it's only looked up. */
 void       rt_error(Runtime *rt, void *return_address, const char *format, ...) __attribute__((format(printf, 3, 4)));
 
 /* ---------- Functions as values, and C libraries (functions.c) ---------- */
 
-typedef struct FuncValue FuncValue;
+typedef struct FuncValue FuncValue;   /* what's in it is only known in functions.c. The others can keep its address and pass it on */
 CodeCell  *rt_compile_func(Runtime *rt, FnDef *fn, char *error, size_t error_size);   /* takes fn, also when it fails */
 CodeCell  *rt_new_func_cell(Runtime *rt, FnDef *fn, char *error, size_t error_size);   /* the two halves of rt_compile_func, for a func whose */
 void       rt_func_cell_ready(Runtime *rt, CodeCell *cell);                            /*   machine code is there already */
@@ -746,7 +849,9 @@ bool       rt_func_release(Runtime *rt, FuncValue *value);   /* for free; false 
 void       rt_func_forget(FuncValue *value);
 CodeCell  *rt_func_cell(int64_t word);
 void       rt_show_func(int64_t word, bool whole, FILE *out, void (*show_captured)(const char *name, int64_t value, size_t index));
-void      *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word, int arguments);
+/* The address of machine code, or NULL after an error. A void * and not a pointer to a function, because that type would need the number of
+ * parameters in it, and "arguments" is only known when it's called. The caller casts it. It's not new memory: don't free it. */
+const void *rt_need_function(Runtime *rt, void *caller, const char *who, int64_t word, int arguments);
 int64_t    rt_set_debug_length(Runtime *rt, int64_t lines);   /* __debug__length__ = lines */
 bool       rt_describe_c_address(uintptr_t address, char *buffer, size_t size);
 int64_t    rt_builtin_library_open(Runtime *rt, const char *path);
@@ -757,7 +862,7 @@ int64_t    rt_builtin_signed_32(int64_t value);
 /* The types in "double pow(double x, double y)". What fits in a word as it is, is a C_WORD: long, int64_t, every pointer.
  * The small ones only matter for what a function gives: the rest of the register can be anything then. */
 typedef enum { C_WORD, C_DOUBLE, C_FLOAT, C_INT, C_UNSIGNED, C_SHORT, C_UNSIGNED_SHORT, C_SIGNED_CHAR, C_UNSIGNED_CHAR, C_VOID } CType;
-#define EDIT_C_STUB_SIZE 160
+#define EDIT_C_STUB_SIZE 160   /* the most that this function writes to "code", an array of the caller; its answer is how much it was */
 size_t     codegen_make_c_stub(uint8_t *code, const CType *types, int count, CType result, const void *target);
 
 /* ---------- Decimals (decimals.c) ---------- */
@@ -781,7 +886,9 @@ int64_t rt_text_start(void);                                        /* "a #{x} b
 void    rt_text_add(Runtime *rt, int64_t builder, int64_t value);
 int64_t rt_text_end(int64_t builder);
 
-/* <<...>> = x. slots: one for each item, for its value; before the call a size that isn't in the pattern itself is there. */
+/* <<...>> = x. slots: one for each item, for its value; before the call a size that isn't in the pattern itself is there.
+ * They're places in the stack frame of the machine code, next to its variables, so nobody has to get memory for them. BytesPattern itself
+ * is only known in library.c: the machine code has its address, and gives it back at each match. */
 typedef struct BytesPattern BytesPattern;
 const BytesPattern *rt_make_bytes_pattern(Runtime *rt, const Expr *pattern);
 int64_t rt_bytes_match(Runtime *rt, const BytesPattern *pattern, int64_t *slots, int64_t value, int64_t must);
@@ -999,6 +1106,7 @@ int64_t   rt_builtin_patch_bit(Runtime *rt, const char *name, int64_t byte_offse
 int64_t   rt_builtin_snapshot(Runtime *rt, const char *path);
 int64_t   rt_builtin_alter_apply(Runtime *rt, int64_t template_id, const int64_t *bake_values, int64_t bake_count, int64_t mode);
 int64_t   rt_builtin_no_match_error(Runtime *rt, const char *fn_name, int64_t line);
+/* The uintptr_t is the return address, a number here because 1 is taken off it: it's behind the call, and the call is what's looked for */
 void      rt_builtin_undefined_function(Runtime *rt, CodeCell *cell, uintptr_t return_address);
 
 #endif

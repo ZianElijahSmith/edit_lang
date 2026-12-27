@@ -1,6 +1,8 @@
 /* 16-bit code of the 8086, 32-bit code of the 80386, 80486 and Pentium with its decimals (x87), and 64-bit code with SSE2,
  * which is what C compilers make for any x86-64 processor. All as NASM writes it. One set of instructions: only the size of a
- * word that isn't said to be another one differs, and 64-bit code has a prefix (rex) for more registers and wider numbers. */
+ * word that isn't said to be another one differs, and 64-bit code has a prefix (rex) for more registers and wider numbers.
+ *
+ * This file, disassemble_x86.c, is used by disassemble.c and own_code.c. What they use is declared in disassemble.h. */
 #include "disassemble.h"
 
 #include <stdio.h>
@@ -84,6 +86,8 @@ static const char *const SSE[256][4] = {
     [0xfb] = { NULL, "psubq V,Wx" }, [0xfc] = { NULL, "paddb V,Wx" }, [0xfd] = { NULL, "paddw V,Wx" }, [0xfe] = { NULL, "paddd V,Wx" },
 };
 
+/* What's known while one instruction is read. The uint8_t are bytes as they were in the code. segment is an int, because 0 is one of them
+ * (es) and "none" needs a -1. distance has 32 bits and a sign: x86 has no longer ones, also in 64-bit code. */
 typedef struct {
     Instruction *out;
     size_t at;                      /* how many bytes have been read */
@@ -100,7 +104,8 @@ typedef struct {
     char   memory[80];
 } X86;
 
-/* Takes the next 1, 2 or 4 bytes as a number. At the end of the data it notes "too short". */
+/* Takes the next 1, 2 or 4 bytes as a number. At the end of the data it notes "too short".
+ * It gives the bits without a sign. Where they have one, the caller says so: (int8_t)take(x, 1). */
 static uint32_t take(X86 *x, int size) {
     uint32_t number = 0;
     if (x->at + (size_t)size > x->out->left) { x->too_short = true; return 0; }
@@ -116,6 +121,8 @@ static int64_t take_quad(X86 *x) {
 /* One of the 16 registers, "size" bytes wide */
 static const char *register_name(X86 *x, unsigned number, int size) {
     static const char *const LOW[8] = { "al", "cl", "dl", "bl", "spl", "bpl", "sil", "dil" };
+    /* static, because the caller gets the address of the name. Four of them, used in turn: so one name doesn't overwrite another that's
+     * still needed for the same instruction */
     static char names[4][8];
     static int which;
     if (number < 8) return size == 1 ? (x->rex ? LOW : BYTES)[number] : size == 2 ? WORDS[number] : size == 4 ? DOUBLES[number] : QUADS[number];
@@ -124,7 +131,8 @@ static const char *register_name(X86 *x, unsigned number, int size) {
     return names[which];
 }
 
-/* "+0x10" or "-0x10" */
+/* "+0x10" or "-0x10".
+ * 0u - (uint32_t)distance and not -distance: the lowest int32_t, -2147483648, has no positive one that fits. */
 static size_t add_distance(char *text, size_t size, int32_t distance) {
     return (size_t)snprintf(text, size, "%s0x%x", distance < 0 ? "-" : "+", distance < 0 ? 0u - (uint32_t)distance : (uint32_t)distance);
 }
@@ -159,7 +167,7 @@ static void read_mode(X86 *x) {
         if (no_base && empty) {
             int64_t address = (int32_t)take(x, 4);
             ADD("0x%llx", (unsigned long long)address & (size == 8 ? ~0ULL : 0xffffffffULL));
-            if (address >= 0) { x->out->flow = FLOW_DATA; x->out->target = address; }
+            x->out->flow = FLOW_DATA; x->out->target = size == 8 ? address : (int64_t)(uint32_t)address;
         } else if (no_base || kind) used += add_distance(x->memory + used, sizeof(x->memory) - used, kind == 1 ? (int8_t)take(x, 1) : (int32_t)take(x, 4));
     } else if (!x->wide_address) {
         static const char *const PAIRS[8] = { "bx+si", "bx+di", "bp+si", "bp+di", "si", "di", "bp", "bx" };
@@ -197,7 +205,7 @@ static void read_mode(X86 *x) {
 /* An address that's counted from the next instruction, once the whole length is known: "ahead" bytes are still to come */
 static const char *memory_of(X86 *x, int ahead) {
     if (!x->relative) return x->memory;
-    uint64_t address = (x->out->address + x->at + (uint64_t)ahead + (uint64_t)(int64_t)x->distance) & 0xffffffffffff;
+    uint64_t address = x->out->address + x->at + (uint64_t)ahead + (uint64_t)(int64_t)x->distance;
     x->out->flow = FLOW_DATA; x->out->target = (int64_t)address;
     snprintf(x->memory, sizeof(x->memory), "[%s%srel 0x%llx]", x->segment >= 0 ? SEGMENTS[x->segment] : "", x->segment >= 0 ? ":" : "", (unsigned long long)address);
     return x->memory;
@@ -216,9 +224,10 @@ static void say_register(X86 *x, unsigned number, char size) {
     else say("%s", register_name(x, number, x->rex & 8 ? 8 : size == 'y' || x->wide ? 4 : 2));
 }
 
-/* What a jump goes to. In 16-bit code addresses stay below 65536. */
+/* What a jump goes to. In 16-bit code addresses stay below 65536.
+ * For 32-bit code the sum is made with uint32_t: it goes around at 4 GB, as in the processor. */
 static uint64_t jump_target(X86 *x, int32_t distance) {
-    if (x->quad) return (x->out->address + x->at + (uint64_t)(int64_t)distance) & 0xffffffffffff;
+    if (x->quad) return x->out->address + x->at + (uint64_t)(int64_t)distance;
     uint32_t target = (uint32_t)x->out->address + (uint32_t)x->at + (uint32_t)distance;
     return x->wide ? target : x->wide_code ? target & 0xffff : ((uint32_t)x->out->address & ~0xffffu) | (target & 0xffff);
 }
@@ -276,7 +285,7 @@ static bool say_operand(X86 *x, const char *name, uint8_t opcode, bool sized) {
             if (x->quad) {
                 int64_t place = x->wide_address ? take_quad(x) : take(x, 4);
                 say("[%s%s0x%llx]", x->segment >= 0 ? SEGMENTS[x->segment] : "", x->segment >= 0 ? ":" : "", (unsigned long long)place);
-                if (place >= 0) { out->flow = FLOW_DATA; out->target = place; }
+                out->flow = FLOW_DATA; out->target = place;
                 return true;
             }
             uint32_t address = take(x, x->wide_address ? 4 : 2);
@@ -414,7 +423,7 @@ static bool say_group(X86 *x, uint8_t opcode, bool two_bytes) {
         if ((what == 3 || what == 5) && x->mode >> 6 == 3) return false;
         say("%s ", name);
         if (what == 3 || what == 5) say("%s", memory_of(x, 0)); else if (!say_operand(x, x->quad ? "En" : "Ev", opcode, true)) return false;
-        if (what < 6) { out->flow = what < 4 ? FLOW_CALL : FLOW_JUMP; out->target = -1; }
+        if (what < 6) { out->flow = what < 4 ? FLOW_CALL : FLOW_JUMP; out->target = NO_TARGET; }
         return true;
     }
     if (!name) return false;

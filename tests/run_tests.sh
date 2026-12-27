@@ -2126,6 +2126,10 @@ if command -v sfdisk > /dev/null; then
   truncate -s 64M "$TMP/new.img" "$TMP/old.img"
   printf 'label: gpt\nsize=8M,type=U,name=boot\nsize=10M,type=S\nname="my home",type=L\n' | sfdisk -q "$TMP/new.img"
   printf 'label: dos\nsize=8M,type=c\nsize=8M,type=83\ntype=5\nsize=4M,type=82\nsize=5M,type=83\n' | sfdisk -q "$TMP/old.img"
+  # a damaged table: the first partition of new.img starts at a block that no disk has (byte 32 of its entry, which is in block 2)
+  cp "$TMP/new.img" "$TMP/bad.img"; printf '\xff\xff\xff\xff\xff\xff\xff\x7f' | dd of="$TMP/bad.img" bs=1 seek=1056 conv=notrunc 2> /dev/null
+  assert_eq "disk_partitions: an impossible start is -1" "-1 0" "$(code "p = list_get(disk_partitions(\"$TMP/bad.img\"), 0)
+print_string(\"#{map_get(p, \"start\")} #{map_get(p, \"length\")}\")")"
   parts="for p in disk_partitions(argument(0)) do: print_string(\"#{map_get(p, \"start\") / 512} #{map_get(p, \"length\") / 512}\")"
   echo "$parts" > "$TMP/parts.edit"
   assert_eq "disk_partitions says what sfdisk says, for both kinds of tables" \
@@ -2150,6 +2154,28 @@ assert_eq "forensics: wrong values are errors with a hint, not crashes" "20" "$(
 assert_eq "example 14 (forensics, with a package)" $'3 files\nelf\n0\nfound a gif of 29 bytes at 512\nthe same as cat.gif: 1\nhidden in the program: http://bad.example/' \
   "$(run 14_evidence.edit | sed -nE 's/^(3 files) in .*/\1/p; s/.*dog.jpg is really: //p; s/^changed while we looked: //p; /^found|^the same|^hidden/p')"
 
+# ---------- numbers that are too big, too deep or too many (the mistakes found while the types were explained, 2026-12-27) ----------
+assert_eq "a file number that no file can have isn't cut to one that is open" "$(code 'print(write(-1, "x", 1))')" "$(code 'print(write(4294967297, "x", 1))')"
+assert_eq "an error number that doesn't exist isn't cut to one that does" "Unknown error 4294967298" "$(code 'print_string(error_text(4294967298))')"
+assert_eq "string_pad with the smallest number as its width" "ab|ab|" "$(timeout 20 "$BIN" -e 'print_string(string_pad("ab", -9223372036854775807 - 1) <> "|" <> string_pad_left("ab", -9223372036854775807 - 1) <> "|")' 2>&1)"
+assert_eq "time_from: a time that doesn't fit is an error, not a wrong time" $'edit: time_from: 9223372036854775807 can\'t be a time of "apple", called from top level, line 1' "$(code 'time_from(9223372036854775807, "apple")')"
+assert_eq "hex and base64 with a 0 byte in the middle: an error, and not only the first half" "2" \
+  "$({ code 'hex_to_bytes(<<"41", 0, "42">>)'; code 'base64_to_bytes(<<"QUJD", 0, "QUJD">>)'; } | grep -c 'at position [24] there')"
+assert_eq "a pattern with a number of 63 bits, and the smallest number of all" $'1\n1\n-9223372036854775808\n1' \
+  "$(code $'<<5::63, y::1>> = <<11::64>>\nprint(y)\n<<4611686018427387904::63, z::1>> = <<0x8000000000000001::64>>\nprint(z)\nprint(-9223372036854775808)\ndef low(-9223372036854775808) do: 1\nprint(low(1 << 63))')"
+{ printf 'f = %s7%s\nprint(f)\n' "$(repeat 'func -> ' 1900)" "$(repeat ' end' 1900)" | sed 's/print(f)/print(f > 0)/'; } > "$TMP/funcs.edit"
+assert_eq "a func in a func, 1,900 deep" "1" "$(run "$TMP/funcs.edit")"
+{ printf 'defmodule Deep do\n  def one() do: 1\nend\n'; printf 'x = 5\n%.0s' $(seq 60000); echo 'print(x)'; } > "$TMP/lines.edit"
+# with a small stack, so that 60,000 lines show what a million would. On ARM64 one function can't be that long, and an emulator needs more stack
+[ "$MACHINE" = aarch64 ] || case $BIN in *edit_checked) ;; *) assert_eq "a program with a module and 60,000 lines" "5" "$(ulimit -s 256; run "$TMP/lines.edit")";; esac
+{ printf '<<'; printf '65, %.0s' $(seq 60000); printf '_::binary-size(1), last::binary>> = string_repeat("A", 60000) <> "bcd"\nprint_string(last)\n'; } > "$TMP/parts.edit"
+assert_eq "a pattern with 60,002 parts" "cd" "$(run "$TMP/parts.edit")"
+# the upper half of the 64 bits is where a kernel is: call +0, a jump back, and (x86-64) a constant of its own
+assert_eq "disassemble at an address of a kernel" "$(printf '%s\n' '0xffffffff81000000: call 0xffffffff81000010' '0xffffffff81000005: jmp 0xffffffff81000000' '0xffffffff81000000: bl 0xffffffff81000010' '0xffffffff81000004: b 0xffffffff81000000')" \
+  "$(code $'disassemble(<<0xe8, 11::32-little, 0xeb, 0xf9>>, "x86-64", 0xffffffff81000000)\ndisassemble(<<0x94000004::32-little, 0x17ffffff::32-little>>, "arm64", 0xffffffff81000000)' | sed -E 's/: ([0-9a-f]{2} )+ */: /; s/ +$//')"
+assert_eq "code_blocks at an address of a kernel" "1 -2130706432" \
+  "$(code $'b = list_get(code_blocks(<<0x90, 0xeb, 0xfd>>, "x86-64", 0xffffffff81000000), 0)\nprint_string("#{list_length(map_get(b, "next"))} #{list_get(map_get(b, "next"), 0)}")')"
+
 # every word of the language has a color and can be finished with Tab
 missing=
 for word in $(sed -n '/^const char \*special_name/,/^}/p' src/ast.c | grep -oE '"[a-z_]+"' | tr -d '"') $(sed -n '/^static ExTokenKind ex_keyword/,/^}/p' src/syntax_elixir.c | grep -oE '"[a-z]+"' | tr -d '"'); do
@@ -2159,6 +2185,11 @@ assert_eq "every word of the language has its color" "" "$missing"
 printf '1 + 1\n:source f\n:help\n:colors dark\n' | EDIT_COLORS=dark EDIT_HISTORY="$TMP/history" "$BIN" > "$TMP/piped.txt" 2>&1
 assert_eq "no colors, no history and no Out[1] in a pipe" $'=> 2\n0\nerror: only a terminal has colors' \
   "$(head -1 "$TMP/piped.txt"; { cat "$TMP/piped.txt"; ls "$TMP/history" 2>/dev/null; } | grep -cE $'\e|^/'; tail -1 "$TMP/piped.txt")"
+
+# the lines "This file, table.c, is used by ..." near the top of the source files; they come from the .o files of an ordinary build
+if command -v python3 > /dev/null && command -v nm > /dev/null && [ -f src/main.o ]; then
+  assert_eq "the source files say who uses them (tests/used_by.py)" "" "$(python3 tests/used_by.py 2>&1)"
+fi
 
 if [ -n "$prompt_tests" ]; then
   wait "$prompt_tests" || cat "$TMP/prompt.txt"

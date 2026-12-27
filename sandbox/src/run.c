@@ -21,7 +21,9 @@
  * and to decide about signals and sockets. That's reliable only because nothing else
  * can change that memory while the child waits: the child can't start threads or
  * processes (clone, fork, vfork, clone3 are refused), io_uring is blocked, and System V
- * shared memory is its own (a namespace) or refused. */
+ * shared memory is its own (a namespace) or refused.
+ *
+ * This file, run.c, is used by main.c. What they use is declared in sandbox.h. */
 #include "sandbox.h"
 
 #include <arpa/inet.h>
@@ -67,6 +69,13 @@
 
 /* ---------- What the child and the supervisor share (one page, made before fork) ---------- */
 
+/* The child gets a copy of all other memory, so only what's in here gets from one to the other. The texts are arrays in the struct for that
+ * reason: a pointer would only pass on an address, and what the child wrote there would be in its own copy.
+ *
+ * "stage" and "finished" say that the rest is ready to be read. They're only used with __atomic_store_n and __atomic_load_n: these also
+ * keep the order, so whoever sees the new stage sees everything that was written before it. volatile wouldn't promise that.
+ *
+ * Addresses are uint64_t, because here they're only shown and compared. The child's addresses mean nothing in the supervisor. */
 typedef struct {
     int      stage;            /* child: 1 = filter on, listener ready; -1 = setup failed. supervisor: 2 = has it */
     int      listener;         /* the listener's descriptor number inside the child */
@@ -82,6 +91,7 @@ typedef struct {
     int      landlock_version; /* child: 0 = this kernel has none */
 } SharedPage;
 
+/* One bit each (1, 2, 4, 8, 16), so one int can hold any mix of them: | adds one, & asks for one. */
 enum { NAMESPACE_USER = 1, NAMESPACE_NETWORK = 2, NAMESPACE_IPC = 4, NAMESPACE_UTS = 8, NAMESPACE_MEMORY_SCRATCH = 16 };
 
 typedef enum { MODE_EDIT, MODE_BYTES } Mode;
@@ -133,6 +143,8 @@ static const char *const GROUP_TITLES[GROUP_COUNT] = {
     "edit_lang, its libraries and the code file", "other system calls",
 };
 
+/* A fixed array of 4096 events, 1.6 MB: the code that's tested can make as many as it likes, and mustn't be able to fill the supervisor's
+ * memory with them. What isn't used isn't taken from the computer. */
 typedef struct { Group group; bool refused; int count; char text[400]; } Event;
 
 #define MAX_EVENTS 4096
@@ -214,6 +226,8 @@ static const char *const DEVICE_IO_CALLS[] = {
 };
 
 /* Is this name in the list? */
+/* The list comes with its count, because a function only gets the address of its first item: sizeof would be the 8 bytes of that address.
+ * IN_LIST is a macro, so there the list is still an array, and sizeof can count it. */
 static bool name_in(const char *name, const char *const *list, size_t count) {
     for (size_t i = 0; i < count; i++) if (strcmp(list[i], name) == 0) return true;
     return false;
@@ -228,6 +242,9 @@ static bool name_in(const char *name, const char *const *list, size_t count) {
 
 /* Makes a small program that Linux itself runs before each system call of the child (seccomp). It says: allowed, refused, or stop and ask the
  * supervisor. */
+/* "filter" is the caller's array, and the answer is how many of its places are used. A step is a struct with a fixed layout (the kernel
+ * reads it): its number has 32 bits, that's the cast to uint32_t, and its two jumps have 8 bits each, so they can't go further than 255
+ * steps. Here they never skip more than one. */
 static size_t build_filter(struct sock_filter *filter, bool trace_all, bool own_ipc, bool device_io) {
     size_t count = 0;
     /* System calls for another machine (32-bit ones) are refused: the tables are for this one. */
@@ -276,6 +293,7 @@ static int landlock_version(void) {
 }
 
 /* The rights about files that this version can take away. A newer Linux knows more. */
+/* uint64_t: each right is one bit, and Landlock has room for 64. */
 static uint64_t file_rights_for(int version) {
     uint64_t rights = (LANDLOCK_ACCESS_FS_MAKE_SYM << 1) - 1;   /* version 1: the first 13 rights */
     if (version >= 2) rights |= LANDLOCK_ACCESS_FS_REFER;
@@ -333,6 +351,8 @@ static void system_call_not_allowed(int signal_number, siginfo_t *information, v
     (void)signal_number; (void)information;
     ucontext_t *state = context;
 #if defined(__x86_64__)
+    /* The kernel answers with a negative number for an error. x86-64's registers have a sign in this struct, and ARM64's don't: there -38
+     * becomes the same bits by way of the cast. */
     state->uc_mcontext.gregs[REG_RAX] = -ENOSYS;
 #else
     state->uc_mcontext.regs[0] = (uint64_t)-ENOSYS;
@@ -511,6 +531,8 @@ static void child_main(int output_pipe, int error_pipe) {
 
     if (g_plan.mode == MODE_BYTES) {
         clearenv();   /* machine code runs in this process: it mustn't find this program's environment */
+        /* When the code has used up its stack, there's no room left on it for the function that notes the crash. So that one gets memory of
+         * its own. static, because it has to stay for as long as the code runs. */
         static uint8_t alternate_stack[64 * 1024];
         stack_t stack = { .ss_sp = alternate_stack, .ss_size = sizeof(alternate_stack) };
         sigaltstack(&stack, NULL);
@@ -555,6 +577,8 @@ static void child_main(int output_pipe, int error_pipe) {
         _exit(126);
     }
 
+    /* The bytes become a function: code is a pointer to a function without parameters that gives 64 bits, the register rax or x0. C doesn't
+     * say that an address of data can be one of a function. Linux does (POSIX), for a void *: that's why there are two casts. */
     int64_t (*code)(void) = (int64_t (*)(void))(void *)g_plan.code;
     int64_t result = code();
     g_shared->result = result;
@@ -566,6 +590,8 @@ static void child_main(int output_pipe, int error_pipe) {
 /* ---------- Reading the child's memory ---------- */
 
 /* Reads the memory of the child, for example the path that it gave to open. */
+/* uint64_t address, and not a pointer: it's an address in the child, and here something else is there, or nothing. As a number it can't be
+ * used by mistake. Only the kernel gets it as a pointer, because struct iovec wants that. "out" is a real one, to room of any type. */
 static bool read_child(pid_t pid, uint64_t address, void *out, size_t size) {
     struct iovec local = { out, size }, remote = { (void *)(uintptr_t)address, size };
     return process_vm_readv(pid, &local, 1, &remote, 1, 0) == (ssize_t)size;
@@ -660,6 +686,8 @@ static bool child_descriptor_path(pid_t pid, int fd, char *out, size_t size) {
 }
 
 /* Is the path one of these, or in one of these folders? "/home/a" doesn't include "/home/ab". */
+/* rules[][PATH_MAX]: the paths themselves lie one behind the other, each in PATH_MAX bytes, so C has to know that number to find the next
+ * one. (const char ** would be a list of addresses, which is something else.) */
 static bool inside(const char rules[][PATH_MAX], size_t count, const char *path) {
     for (size_t i = 0; i < count; i++) {
         size_t length = strlen(rules[i]);
@@ -707,6 +735,7 @@ static const char *refusal_note(bool allowed) { return allowed ? "" : "  (outsid
 
 /* follow: whether the kernel follows a link in the last part of the path (unlink, rename,
  * lchown... act on the link itself). reads: only looks (inotify), the rest change things. */
+/* directory, path and the second ones: which of the call's arguments it is, from 0. -1: it has none, that's why they have a sign. */
 typedef struct { const char *name; const char *verb; int directory; int path; int second_directory; int second_path; bool follow; bool reads; } PathCall;
 
 static const PathCall PATH_CALLS[] = {
@@ -740,6 +769,8 @@ static const struct { const char *name; const char *verb; } DESCRIPTOR_CALLS[] =
 };
 
 /* Describes a socket address in the child; returns its family, or -1 if there is none to read. */
+/* sockaddr_storage is as big as the biggest kind of address. The kind is only known after reading it: every one starts with its family, and
+ * then the same bytes are looked at as the struct that belongs to it. */
 static int describe_address(pid_t pid, uint64_t address, uint64_t length, char *out, size_t size) {
     struct sockaddr_storage storage;
     memset(&storage, 0, sizeof(storage));
@@ -883,6 +914,7 @@ static double g_next_measure;   /* measuring a big folder takes time: wait at le
 
 /* Did the code write too much? */
 static bool over_budget(void) {
+    /* The cast comes first, so that all of it is calculated in 64 bits. As int, 2048 MB in bytes wouldn't fit anymore. */
     return g_disk_bytes > (uint64_t)g_plan.policy->disk_limit * 1024 * 1024 || g_disk_entries > SCRATCH_MAX_ENTRIES;
 }
 
@@ -921,6 +953,8 @@ static bool is_device_path(const char *path) {
     return stat(path, &information) == 0 && (S_ISCHR(information.st_mode) || S_ISBLK(information.st_mode));
 }
 
+/* uint64_t for the sums: the sizes come from the code that's tested, and can be any number. Without a sign a sum that's too big goes
+ * around; with one, C calls it undefined. */
 typedef struct { char name[128]; uint64_t reads, read_bytes, writes, write_bytes, ioctls, maps; } DeviceTotal;
 #define MAX_DEVICES 16
 static DeviceTotal g_devices[MAX_DEVICES];
@@ -948,6 +982,8 @@ static void first_bytes(pid_t pid, uint64_t address, uint64_t count, char *out, 
     if (count > shown && used < size) snprintf(out + used, size - used, " ...");
 }
 
+/* request is 32 bits with four fields in it: number (8 bits), type (8), size (14) and direction (2). That's what _IOC puts together. For
+ * some the size is up to the program, so with any_size those 14 bits are left out of the comparison. */
 typedef struct { unsigned request; bool any_size; const char *name; const char *meaning; } IoctlName;
 
 #define IOCTL_SIZE_MASK (_IOC_SIZEMASK << _IOC_SIZESHIFT)
@@ -1130,6 +1166,9 @@ static bool inside_scratch(const char *path) {
 }
 
 /* A read, write or memory map: logged (and asked about) when it's a device. */
+/* const __u64 *args: the six registers with the arguments of the call, as the kernel gives them. __u64 is its own name for 64 bits: an
+ * unsigned long long, where uint64_t is an unsigned long. They're the same size, but C takes a pointer to one for a mistake where the other
+ * is wanted. */
 static int decide_device_io(pid_t pid, const char *name, const __u64 *args) {
     int fd = (int)args[0], second_fd = -1;
     bool writes = false, vector = false;
@@ -1182,6 +1221,9 @@ static int decide_device_io(pid_t pid, const char *name, const __u64 *args) {
 }
 
 /* Returns 0 to let the call go on to the kernel, or the error to refuse it with. */
+/* The casts of args to int and unsigned do what the kernel does: for a file, a process, a family or an ioctl it only looks at the lower 32
+ * bits of the register. So must this: with something in the upper half, a forbidden ioctl would otherwise not be recognized, and the kernel
+ * would do it. (long)(int) also brings the sign back: kill's -1 can come as 0xffffffff. */
 static int decide(pid_t pid, long number, const __u64 *args) {
     const SandboxPolicy *policy = g_plan.policy;
     const char *name = system_call_name(number);
@@ -1193,6 +1235,7 @@ static int decide(pid_t pid, long number, const __u64 *args) {
     if (strcmp(name, "open") == 0 || strcmp(name, "openat") == 0 || strcmp(name, "openat2") == 0 || strcmp(name, "creat") == 0) {
         bool at = name[4] == 'a';
         int directory = at ? (int)args[0] : AT_FDCWD;
+        /* 64 bits, because openat2 has that many flags. For the others only the lower 32 count, and what's asked for below is in those. */
         uint64_t flags = strcmp(name, "creat") == 0 ? (O_WRONLY | O_CREAT | O_TRUNC) : at ? args[2] : args[1];
         if (strcmp(name, "openat2") == 0) {
             struct open_how how;
@@ -1414,6 +1457,7 @@ static bool   g_output_cut;
 
 /* Passes on what the code prints, with control bytes made visible: they could change what the terminal shows. */
 static bool relay(int from, FILE *to) {
+    /* Bytes and not char: "byte >= 0x20" would be false for 0xe9 with a sign, and \\x%02x would show it as ffffffe9. */
     uint8_t buffer[4096];
     ssize_t count = read(from, buffer, sizeof(buffer));
     if (count < 0 && (errno == EAGAIN || errno == EINTR)) return true;   /* already shown (--ask shows waiting output early) */
@@ -1541,6 +1585,8 @@ static int supervise(void) {
 
     struct seccomp_notif_sizes sizes;
     if (syscall(SYS_seccomp, SECCOMP_GET_NOTIF_SIZES, 0, &sizes) < 0) { system_error("seccomp sizes"); kill(child, SIGKILL); return 3; }
+    /* Not two variables but memory whose size the kernel tells: a newer Linux can have longer structs than the ones this was compiled with,
+     * and writes all of its own. At least sizeof, for the case that the kernel's are the shorter ones. */
     struct seccomp_notif *notice = calloc(1, sizes.seccomp_notif > sizeof(struct seccomp_notif) ? sizes.seccomp_notif : sizeof(struct seccomp_notif));
     struct seccomp_notif_resp *response = calloc(1, sizes.seccomp_notif_resp > sizeof(struct seccomp_notif_resp) ? sizes.seccomp_notif_resp : sizeof(struct seccomp_notif_resp));
     if (!notice || !response) { fprintf(stderr, "%s: out of memory\n", program_name); kill(child, SIGKILL); return 3; }

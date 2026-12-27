@@ -9,16 +9,25 @@
  *                     found on a disk. Deleting mostly takes away only the name; the bytes stay until something is written there.
  *
  * To add a format: put its signature in SIGNATURES. If it should be found inside a disk too, add a function that finds its end to
- * EMBEDDED. Bytes from a disk can be broken, or made to fool you, so such a function checks every length before it uses it. */
+ * EMBEDDED. Bytes from a disk can be broken, or made to fool you, so such a function checks every length before it uses it.
+ *
+ * This file, file_types.c, is used by forensics.c. What they use is declared in file_types.h. */
 #include "file_types.h"
 
 #include <string.h>
 
 /* ---------- Reading numbers, never past the end ---------- */
 
+/* An address never says how much is behind it. So the two always go together, and every function here can check. It's passed as it is,
+ * without a pointer: it's 16 bytes, which fit in two registers, and what a function does to its copy changes nothing for the caller. */
 typedef struct { const uint8_t *bytes; size_t length; } Bytes;
 
-/* size bytes at "at" as a number; 0 where the data has ended */
+/* size bytes at "at" as a number; 0 where the data has ended.
+ *
+ *   uint64_t at        a place that often comes from the file itself, where it has up to 8 bytes. It may be far past the end. The check
+ *                      subtracts (length - at) instead of adding (at + size), because a sum near the biggest number goes around, and
+ *                      would look small
+ *   uint64_t answer    wide enough for every size. Most fields have 2 or 4 bytes, so the callers can add a few and it still fits */
 static uint64_t number(Bytes in, uint64_t at, int size, bool big) {
     if (at > in.length || in.length - at < (size_t)size) return 0;
     uint64_t value = 0;
@@ -43,6 +52,9 @@ static size_t find(Bytes in, size_t at, const char *wanted, size_t size) {
 
 /* ---------- file_type: signatures ---------- */
 
+/* "bytes" is a const char *, because that's what a text in quotes is. But it's no text: it can have a 0 in it, like "II*\0", and strlen
+ * would stop there. So "size" is written down as well; sizeof counts the zeros in the quotes too, and also one that C adds at
+ * the end: that's the "- 1". */
 typedef struct { const char *type; size_t at; const char *bytes; size_t size; } Signature;
 #define SIGNATURE(type, at, bytes) { type, at, bytes, sizeof(bytes) - 1 }
 
@@ -276,7 +288,8 @@ static bool end_of_elf(Bytes in, size_t *size) {
     return true;
 }
 
-/* A Windows program ends where its last section does. */
+/* A Windows program ends where its last section does. The numbers in the file have 32 bits. As uint64_t their sum can't go around, so a
+ * broken file gives an end that's too big, and not a small one that looks right. */
 static bool end_of_exe(Bytes in, size_t *size) {
     if (!is_windows_program(in)) return false;
     uint64_t header = little(in, 0x3c, 4), count = little(in, header + 6, 2), table = header + 24 + little(in, header + 20, 2), end = 0;
@@ -346,6 +359,8 @@ static bool end_of_gzip(Bytes in, size_t *size) {
     return in.length >= 18 && in.bytes[3] < 0x20 && (in.bytes[8] == 0 || in.bytes[8] == 2 || in.bytes[8] == 4) && (in.bytes[9] <= 13 || in.bytes[9] == 255);
 }
 
+/* find_end is one of the functions above. They have two answers: "is it such a file" as a bool, and its size in *size. One size_t would
+ * not be enough, because 0 already means "yes, but nobody knows how long". */
 typedef struct { size_t at; const char *bytes; size_t size; bool (*find_end)(Bytes in, size_t *size); } EmbeddedFile;
 #define EMBEDDED_FILE(at, bytes, find_end) { at, bytes, sizeof(bytes) - 1, find_end }
 static const EmbeddedFile EMBEDDED[] = {
@@ -362,7 +377,8 @@ static const EmbeddedFile EMBEDDED[] = {
 };
 
 /* Does a file start exactly here? find_files asks this at every byte of a disk. So the first thing is to compare the first bytes, which nearly
- * always says no at once. */
+ * always says no at once. The cast to uint8_t is needed there: "\x89" in quotes is a char, and on x86-64 that's -119, which is never
+ * equal to the 137 in the data. */
 const char *embedded_file_at(const uint8_t *bytes, size_t length, size_t *size) {
     Bytes in = { bytes, length };
     *size = 0;

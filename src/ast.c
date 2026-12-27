@@ -8,7 +8,11 @@
  * for "alter". Nearly every function here is one big switch over the kinds, and calls itself for the children.
  *
  * A new kind of node needs a line in every one of those switches. The compiler complains about one that's missing, but not where
- * the switch has a "default". So look for "default:" too, and think about whether it's right for the new kind. */
+ * the switch has a "default". So look for "default:" too, and think about whether it's right for the new kind.
+ *
+ * This file, ast.c, is used by arm64.c, backend.c, build.c, codegen.c, complete.c, decimals.c, elf.c, forensics.c, functions.c,
+ * help.c, history.c, image.c, json.c, library.c, line_editor.c, main.c, prompt.c, runtime.c, sandbox/src/check.c, syntax_elixir.c,
+ * table.c and web.c. What they use is declared in edit.h. */
 #include "edit.h"
 
 #include <ctype.h>
@@ -19,6 +23,8 @@
 /* The names that edit gives a value itself: number 0, 1, 2, ... of them, then those of the hardware (locations.c). NULL after the last one, so a
  * loop can go through them all. */
 const char *special_name(size_t index) {
+    /* const twice: the letters don't change, and neither do the addresses in the table. static: the table is there once, and isn't put on
+     * the stack again for each call. */
     static const char *const NAMES[] = { "__file__", "__line__", "__function__", "__loaded__", "__pwd__",
                                          "__version__", "__machine__",
                                          "__builtins__", "__debug__", "__debug__length__" };
@@ -71,6 +77,8 @@ Expr *expr_new(ExprKind kind, int line) {
 void expr_list_push(ExprList *list, Expr *item) {
     if (list->count == list->capacity) {
         size_t next = list->capacity ? list->capacity * 2 : 8;
+        /* Expr **: the list holds the addresses of nodes, not the nodes. So when realloc moves the list, every node stays where it is, and
+         * other pointers to it stay right. */
         Expr **grown = realloc(list->items, next * sizeof(Expr *));
         if (!grown) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
         list->items = grown;
@@ -386,6 +394,8 @@ Expr *expr_clone(const Expr *expr) {
 
 /* Counts every bake(...) the collector would visit, so too many is an error, not a silent drop. */
 int expr_count_bakes(const Expr *tmpl) {
+    /* The addresses are only counted and then forgotten, so they can go on the stack. A count that stops at 1024 is still far more than the
+     * EDIT_MAX_BAKES that are allowed. */
     Expr *scratch[1024];
     int count = 0;
     expr_collect_bakes(tmpl, scratch, &count, 1024);
@@ -774,10 +784,14 @@ int expr_rename_var(Expr *expr, const char *old_name, const char *new_name) {
  * 1.5 + 2 can be an error and not a strange number. */
 
 /* A decimal and a whole number are both 64 bits in edit, and nothing in the word says which one it is. float_of reads the same bits as a
- * decimal, and word_of goes the other way. memcpy is the way to do that in C that every compiler understands; it costs nothing. */
+ * decimal, and word_of goes the other way. memcpy is the way to do that in C that every compiler understands; it costs nothing.
+ * (double)word would be something else: it makes 5.0 of 5, with other bits. And *(double *)&word breaks a rule of C: memory that was
+ * written as an int64_t may not be read as a double, and the compiler counts on that when it changes the order of things. */
 double float_of(int64_t word) { double number; memcpy(&number, &word, sizeof(number)); return number; }
 int64_t word_of(double number) { int64_t word; memcpy(&word, &number, sizeof(word)); return word; }
 
+/* takes and gives are letters, 'f' and 'w', in a char: so the table can be read like a table. takes has room for 2, because no builtin in
+ * this table takes more values. The struct has no name of its own: this table is the only one of its kind. */
 static const struct { const char *name; char takes[2], gives; } NUMBER_CALLS[] = {
     { "print",             { 'w', 0 },   'w' },
     { "print_float",       { 'f', 0 },   'f' },
@@ -838,7 +852,7 @@ bool expr_is_whole(const Expr *expr) {
 
 /* A word has no type. But the bits of an everyday decimal are, as a whole number, about 4 600 000 000 000 000 000. */
 bool looks_like_float(int64_t value) {
-    double size = float_of(value & INT64_MAX);
+    double size = float_of(value & INT64_MAX);   /* INT64_MAX is every bit but the highest, and that one is the sign, also in a decimal */
     return size >= 1e-9 && size <= 1e15;
 }
 
@@ -847,7 +861,7 @@ bool looks_like_float(int64_t value) {
 void float_to_text(double number, char *buffer, size_t size) {
     if (number != number) { snprintf(buffer, size, "nan"); return; }
     if (number - number != 0) { snprintf(buffer, size, number > 0 ? "infinity" : "-infinity"); return; }
-    char digits[40];
+    char digits[40];   /* the longest is like -1.2345678901234567e-308: 24 characters */
     bool tiny = number > -DBL_MIN && number < DBL_MIN;   /* these have fewer digits */
     for (int precision = tiny ? 1 : 15; precision <= 17; precision++) {
         snprintf(digits, sizeof(digits), "%.*g", precision, number);
@@ -871,7 +885,9 @@ bool expr_is_range(const Expr *expr) {
 
 /* ---------- What a func uses from outside ---------- */
 
-/* Calls "visit" for each node of a list. */
+/* Calls "visit" for each node of a list. visit is the address of a function, so that one walk through the tree can serve many purposes.
+ * context is whatever that function needs to know. Each has something else there, so it's a void *: an address without a type. This
+ * function only passes it on, and visit puts it into a pointer of the right type again. */
 static void each_of(const ExprList *list, void (*visit)(void *context, const Expr *child), void *context) {
     for (size_t i = 0; i < list->count; i++) visit(context, list->items[i]);
 }
@@ -932,8 +948,9 @@ void expr_each_child(const Expr *expr, void (*visit)(void *context, const Expr *
  * A name it reads and may also set later still comes from outside, if there's one there. */
 typedef struct OwnNames {
     ExprList own;                        /* EXPR_VAR, not owned */
-    const char *assigned[64];
-    size_t assigned_count;
+    const char **assigned;               /* the names themselves are in the tree. A list that grows, and not a fixed array: a func in a func in
+                                          * a func has one of these structs on the stack for each */
+    size_t assigned_count, assigned_capacity;
     void (*visit)(void *context, const char *name);
     void *context;
 } OwnNames;
@@ -942,6 +959,8 @@ typedef struct OwnNames {
 static void collect_names(void *context, const Expr *expr) {
     if (!expr) return;
     OwnNames *names = context;
+    /* An ExprList holds nodes that may be changed, and this one may not. The cast takes the const away, which is only right because
+     * everybody who uses "own" only reads it. By way of uintptr_t, a number, it's clear that it's meant. */
     if (expr->kind == EXPR_VAR) expr_list_push(&names->own, (Expr *)(uintptr_t)expr);
     else if (expr->kind == EXPR_BYTES) each_of(&expr->as.bytes.items, collect_names, context);
     else if (expr->kind == EXPR_LIST || expr->kind == EXPR_BINARY) expr_each_child(expr, collect_names, context);
@@ -967,16 +986,18 @@ void pattern_visit_names(const Expr *pattern, void (*visit)(void *context, const
 /* "Shop.Tax.add" is in the module "Shop.Tax": everything before the last point. false if there's no module. */
 bool module_of(const char *full_name, char *module, size_t size) {
     const char *dot = strrchr(full_name, '.');
+    /* The difference between two addresses has a sign in C, and size has none. The dot is never before the name, so the cast is safe. */
     if (!dot || (size_t)(dot - full_name) >= size) return false;
     memcpy(module, full_name, (size_t)(dot - full_name));
     module[dot - full_name] = '\0';
     return true;
 }
 
+/* What resolve_in needs to know. expr_each_child passes on one address (its context), so three things have to be in one struct. */
 typedef struct { const char *module; NameExists exists; void *context; } Resolve;
 
 /* Inside a module, add(1) can mean the module's own add. This looks for a name in the module first, then in the one around it, and writes the
- * full name into the tree when there is one. */
+ * full name into the tree when there is one. char **name: the address of the pointer in the node, because the node gets another text. */
 static void resolve_name(const Resolve *in, char **name, int arity, int line) {
     char module[EDIT_MAX_NAME], full[EDIT_MAX_NAME * 2];
     snprintf(module, sizeof(module), "%s", in->module);
@@ -993,6 +1014,8 @@ static void resolve_name(const Resolve *in, char **name, int arity, int line) {
 static void resolve_in(void *context, const Expr *child) {
     if (!child) return;
     const Resolve *in = context;
+    /* expr_each_child promises not to change anything, so it hands out const nodes. But this tree came in through expr_resolve_names, as
+     * one that may be changed: only because of that it's right to take the const away. */
     Expr *expr = (Expr *)(uintptr_t)child;
     if (expr->kind == EXPR_CALL) resolve_name(in, &expr->as.call.callee, (int)expr->as.call.args.count, expr->line);
     else if (expr->kind == EXPR_ALTER || expr->kind == EXPR_CLAUSE_PREPEND) resolve_name(in, &expr->as.alter_expr.target_name, expr->as.alter_expr.param_count, expr->line);
@@ -1050,10 +1073,17 @@ void expr_visit_outside_names(const Expr *func, void (*visit)(void *context, con
     for (size_t i = 0; i < (block ? body->as.block.stmts.count : 1); i++) {
         const Expr *line = block ? body->as.block.stmts.items[i] : body;
         visit_names_read(&names, line);
-        if (line->kind == EXPR_ASSIGN && names.assigned_count < 64) names.assigned[names.assigned_count++] = line->as.assign.name;
-        else if (line->kind == EXPR_MATCH) collect_names(&names, line->as.match.pattern);
+        if (line->kind == EXPR_ASSIGN) {
+            if (names.assigned_count == names.assigned_capacity) {
+                names.assigned_capacity = names.assigned_capacity ? names.assigned_capacity * 2 : 8;
+                names.assigned = realloc(names.assigned, names.assigned_capacity * sizeof(*names.assigned));
+                if (!names.assigned) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
+            }
+            names.assigned[names.assigned_count++] = line->as.assign.name;
+        } else if (line->kind == EXPR_MATCH) collect_names(&names, line->as.match.pattern);
     }
     free(names.own.items);
+    free(names.assigned);
 }
 
 /* Makes an ordinary function of a func ... end, so that the code generator needs only one way to make functions. */
@@ -1074,6 +1104,7 @@ FnDef *fndef_from_func(const Expr *func, const char *file, const char *path) {
     return fn;
 }
 
+/* A visitor and its context, packed into one, because pattern_visit_names passes on only one address. */
 typedef struct { AssignVisitor visit; void *context; } VisitAssigned;
 /* Passes a name of a pattern on to a visitor that doesn't want to know whether it's a rest. */
 static void visit_assigned(void *context, const char *name, bool is_rest) {
@@ -1241,7 +1272,7 @@ void fndef_free(FnDef *fn) {
 
 /* Adds "def name(...)" to a program. If the function is there already with as many parameters, this becomes one more clause of it; they're tried
  * from top to bottom when it's called. */
-bool program_add_clause(Program *program, const char *name, bool is_cell, FnClause clause, char *error, size_t error_size) {
+void program_add_clause(Program *program, const char *name, bool is_cell, FnClause clause) {
     FnDef *target = NULL;
     for (size_t index = 0; index < program->def_count; index++) {
         /* functions are keyed by name and arity: f/1 and f/2 are different functions */
@@ -1259,21 +1290,21 @@ bool program_add_clause(Program *program, const char *name, bool is_cell, FnClau
         if (program->def_count == program->def_capacity) {
             size_t next = program->def_capacity ? program->def_capacity * 2 : 8;
             program->defs = realloc(program->defs, next * sizeof(FnDef *));
+            if (!program->defs) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
             program->def_capacity = next;
         }
         program->defs[program->def_count++] = target;
     } else if (is_cell) {
         target->is_cell = true;
     }
-    (void)error; (void)error_size;
 
     if (target->clause_count == target->clause_capacity) {
         size_t next = target->clause_capacity ? target->clause_capacity * 2 : 4;
         target->clauses = realloc(target->clauses, next * sizeof(FnClause));
+        if (!target->clauses) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
         target->clause_capacity = next;
     }
     target->clauses[target->clause_count++] = clause;
-    return true;
 }
 
 /* Frees everything that parsing a file made. */
@@ -1331,8 +1362,8 @@ const char *op_symbol(OpKind op) {
 /* Turns a function back into text, for source(:name). It prints into memory instead of a file (open_memstream). The caller frees the text. */
 char *syntax_fndef_to_string(const SyntaxFrontend *syntax, const FnDef *fn) {
     char *buffer = NULL;
-    size_t length = 0;
-    FILE *stream = open_memstream(&buffer, &length);
+    size_t length = 0;   /* nobody reads it here, but open_memstream wants an address for it */
+    FILE *stream = open_memstream(&buffer, &length);   /* both get their last value from fclose: the memory can move until then */
     if (!stream) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     (syntax ? syntax : &SYNTAX_ELIXIR)->print_fndef(stream, fn);
     fclose(stream);

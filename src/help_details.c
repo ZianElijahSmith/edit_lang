@@ -2,7 +2,9 @@
  * help.c has the short lines, and shows both.
  *
  * tests/run_tests.sh runs every example. What it prints, joined with ", ", has to be the same as the comments behind
- * its lines, joined with ", ". A comment in parentheses is only a remark. */
+ * its lines, joined with ", ". A comment in parentheses is only a remark.
+ *
+ * This file, help_details.c, is used by help.c. What they use is declared in prompt.h. */
 #include "prompt.h"
 
 #include <stddef.h>
@@ -2151,7 +2153,7 @@ const HelpDetail HELP_DETAILS[] = {
       " and \"length\" are in bytes: ready for seek and map_file.\n"
       "\"type\" is a word like \"linux\", \"efi\" or \"windows data\", or the number itself if edit doesn't know "
       "it. The list is empty if there's no table, for example in a copy of only one partition: ask "
-      "file_type then.",
+      "file_type then. If a damaged table says something impossible, \"start\" is -1 and \"length\" 0.",
       "def zeros(count) do: bytes_at(allocate(count), count)\n"
       "line = <<0x80, 0, 0, 0, 0x83, 0, 0, 0, 2048::32-little, 4096::32-little>>\n"
       "disk = zeros(446) <> line <> zeros(48) <> <<0x55, 0xaa>>\n"

@@ -1,11 +1,15 @@
 /* 32-bit ARM code, up to ARMv7-A with VFPv4: the Raspberry Pi 2 (Cortex-A7), the first ones (A, B, B+, Zero: ARM1176),
- * and everything older, like the ARM7TDMI. Both sets: ARM (4 bytes each) and Thumb (2 or 4 bytes). Not NEON. */
+ * and everything older, like the ARM7TDMI. Both sets: ARM (4 bytes each) and Thumb (2 or 4 bytes). Not NEON.
+ *
+ * This file, disassemble_arm.c, is used by disassemble.c. What they use is declared in disassemble.h. */
 #include "disassemble.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #define say(...) instruction_say(out, __VA_ARGS__)
+/* An instruction is always called w here, a uint32_t. BITS(7, 4) cuts out bits 7 to 4. 2u << (high - low) and not 1u << (high - low + 1):
+ * for all 32 bits that would shift by 32, which C doesn't define. This one gives 0, and 0 - 1 without a sign is 32 ones. */
 #define BITS(high, low) (w >> (low) & ((2u << ((high) - (low))) - 1))
 #define BIT(n) (w >> (n) & 1)
 
@@ -32,7 +36,9 @@ static void say_shift(Instruction *out, unsigned type, unsigned amount) {
     else say(", %s #%u", SHIFTS[type], amount ? amount : 32);
 }
 
-/* ARM puts a number of 8 bits into an instruction, and how far to turn it. This gives the number that's meant. */
+/* ARM puts a number of 8 bits into an instruction, and how far to turn it. This gives the number that's meant.
+ * Turning means that what falls out on one side comes in on the other. It needs exactly 32 bits and no sign. 0 has to be asked for first,
+ * because C doesn't define << 32. */
 static uint32_t turned_number(uint32_t w) {
     uint32_t number = w & 0xff, turn = BITS(11, 8) * 2;
     return turn ? number >> turn | number << (32 - turn) : number;
@@ -179,6 +185,8 @@ static size_t arm_coprocessor(Instruction *out, uint32_t w, const char *when) {
 /* cond 15: the few instructions without a condition */
 static size_t arm_always(Instruction *out, uint32_t w) {
     if (BITS(27, 25) == 5) {
+        /* 24 bits with a sign, times 4. w << 8 puts their sign at the top. As an int32_t, >> copies the sign, and 6 instead of 8 makes it
+         * times 4 */
         int32_t distance = (int32_t)(w << 8) >> 6;
         out->flow = FLOW_CALL;
         out->target = (int64_t)((uint32_t)out->address + 8 + (uint32_t)distance + BIT(24) * 2);
@@ -427,6 +435,7 @@ static size_t arm_media(Instruction *out, uint32_t w, const char *when) {
 /* One ARM instruction. The first 4 bits are a condition: nearly every one can depend on an earlier comparison. */
 size_t decode_arm(Instruction *out) {
     if (out->left < 4) return 0;
+    /* without the casts the bytes would be ints, and a byte from 128 on, shifted by 24, doesn't fit in one */
     uint32_t w = (uint32_t)out->bytes[0] | (uint32_t)out->bytes[1] << 8 | (uint32_t)out->bytes[2] << 16 | (uint32_t)out->bytes[3] << 24;
     out->pc = out->address + 8;
     if (w >> 28 == 15) return arm_always(out, w);
@@ -472,7 +481,7 @@ size_t decode_arm(Instruction *out) {
             else { say(", %s%s", sign, R(3, 0)); say_shift(out, BITS(6, 5), BITS(11, 7)); }
             if (BIT(24)) say("]%s", BIT(21) ? "!" : "");
             if (!BIT(25) && BIT(24) && !BIT(21)) reads_near_pc(out, BITS(19, 16), BIT(23) ? (int64_t)number : -(int64_t)number, BIT(22) ? 1 : 4);
-            if (BIT(20) && !BIT(22) && BITS(15, 12) == 15) { out->flow = *when ? FLOW_BRANCH : FLOW_JUMP; out->target = -1; }
+            if (BIT(20) && !BIT(22) && BITS(15, 12) == 15) { out->flow = *when ? FLOW_BRANCH : FLOW_JUMP; out->target = NO_TARGET; }
             return 4;
         }
         case 4: {
@@ -586,6 +595,7 @@ static size_t thumb_plain_number(Instruction *out, uint32_t w, const char *when)
 
 /* Long jumps. Their distance is spread over the bits in pieces, and two of them are stored mixed with the sign. */
 static size_t thumb_branch(Instruction *out, uint32_t w, const char *when) {
+    /* -1 is 32 ones: shifted up, they fill everything above the distance if it goes backwards */
     int32_t sign = BIT(26) ? -1 : 0;
     uint32_t far = (uint32_t)sign << 24 | (BIT(13) ^ BIT(26) ^ 1) << 23 | (BIT(11) ^ BIT(26) ^ 1) << 22 | BITS(25, 16) << 12 | BITS(10, 0) << 1;
     if (BIT(14)) {
@@ -687,7 +697,7 @@ static size_t thumb_load(Instruction *out, uint32_t w, const char *when) {
         if (BIT(10)) snprintf(where, sizeof(where), "[%s, #%s%u]!", REGISTERS[base], sign, BITS(7, 0)); else snprintf(where, sizeof(where), "[%s], #%s%u", REGISTERS[base], sign, BITS(7, 0));
     }
     if (hint) say("%s%s %s", name, when, where); else say("%s%s%s %s, %s", name, user, when, REGISTERS[to], where);
-    if (load && to == 15 && !hint) { out->flow = FLOW_JUMP; out->target = -1; }
+    if (load && to == 15 && !hint) { out->flow = FLOW_JUMP; out->target = NO_TARGET; }
     return 4;
 }
 

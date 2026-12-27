@@ -1,5 +1,8 @@
 /* Where Linux tells about the hardware. Each place has a special name, like __pci__, whose value is its path.
- * melbox check uses this list too, to know which of them a program opens. */
+ * melbox check uses this list too, to know which of them a program opens.
+ *
+ * This file, locations.c, is used by ast.c, colors.c, hardware.c, help.c, runtime.c and sandbox/src/check.c. What they use is
+ * declared in edit.h. */
 #include "edit.h"
 
 #include <ctype.h>
@@ -64,12 +67,14 @@ const char *location_path(const Location *location) {
 static bool first_numbered(const char *path, char *found, size_t size) {
     char folder[128];
     const char *start = strrchr(path, '/') + 1;
+    /* printf wants the length for .* as an int, and the difference between two addresses has 64 bits */
     snprintf(folder, sizeof(folder), "%.*s", (int)(start - path - 1), path);
     DIR *names = opendir(folder);
     if (!names) { snprintf(found, size, "%s0", path); return errno == EACCES; }   /* Android doesn't list /dev */
-    long first = -1;
+    long first = -1;   /* long is what atol gives. With a sign, because 0 is a real number here (ttyUSB0), so "none yet" has to be -1 */
     for (const struct dirent *entry; (entry = readdir(names));) {
         const char *number = entry->d_name + strlen(start);
+        /* (unsigned char): isdigit wants 0 to 255. A char can be negative, for letters outside ASCII, and C doesn't allow that */
         if (strncmp(entry->d_name, start, strlen(start)) != 0 || !isdigit((unsigned char)*number)) continue;
         if (first < 0 || atol(number) < first) first = atol(number);
     }
@@ -88,6 +93,7 @@ LocationState location_state(const Location *location, char *who, size_t size) {
     if (stat(path, &about) != 0) return errno == EACCES || errno == EPERM ? LOCATION_CLOSED : LOCATION_MISSING;
     if (location->flags & LOCATION_ROOT) return geteuid() == 0 ? LOCATION_READABLE : LOCATION_CLOSED;
     if (access(path, S_ISDIR(about.st_mode) ? R_OK | X_OK : R_OK) == 0) return LOCATION_READABLE;
+    /* The struct belongs to the C library, and its next getgrgid overwrites it. So it's read right here, and not freed. */
     const struct group *group = (about.st_mode & S_IRGRP) && about.st_gid != 0 ? getgrgid(about.st_gid) : NULL;
     if (group) snprintf(who, size, "root, group %s", group->gr_name);
     return LOCATION_CLOSED;

@@ -1,5 +1,7 @@
 /* The command line: edit_lang FILE, -e CODE, -i FILE, --build FILE, --version, or nothing for the prompt.
- * It's short, and a good place to see how the parts are used: rt_init, then a file or the prompt, then rt_destroy. */
+ * It's short, and a good place to see how the parts are used: rt_init, then a file or the prompt, then rt_destroy.
+ *
+ * This file, main.c, isn't used by other files: the program starts in it. */
 #include "edit.h"
 #include "prompt.h"
 #include "builtins.h"
@@ -30,7 +32,7 @@ static int run_file(Runtime *rt, const char *path, bool loaded) {
 /* This edit_lang was made by --build: it's the program, and every argument is for the program. */
 static int run_built(Runtime *rt, int argc, char **argv) {
     char error[512];
-    rt->arguments = argv + 1;
+    rt->arguments = argv + 1;   /* no copy: argv is a list of addresses, and this is the same list from its second one on */
     rt->argument_count = argc > 1 ? argc - 1 : 0;
     rt->loaded = true;
     const char *path = built_open(rt, error, sizeof(error));
@@ -64,7 +66,7 @@ int main(int argc, char **argv) {
         printf("edit_lang " EDIT_VERSION " (" EDIT_MACHINE_NAME ")\n");
         return 0;
     }
-    Runtime rt;
+    Runtime rt;   /* a variable of main and not new memory: it's needed exactly as long as main runs. All others get its address */
     char error[512];
     syntax_is_builtin_call = is_builtin_call;
     if (!rt_init(&rt, error, sizeof(error))) {

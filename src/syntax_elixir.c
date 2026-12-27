@@ -12,7 +12,10 @@
  * stops. A good message says what to write instead, so there are many small hints in here. They're worth the lines.
  *
  * To add a word or sign: the enum ExTokenKind, etoken_name, ex_keyword, a function eparse_..., and the printer. The tests check
- * that what's printed can be read again and gives the same. */
+ * that what's printed can be read again and gives the same.
+ *
+ * This file, syntax_elixir.c, is used by arm64.c, ast.c, codegen.c, library.c, main.c, runtime.c and sandbox/src/check.c. What they
+ * use is declared in edit.h. */
 #include "edit.h"
 
 #include <ctype.h>
@@ -116,14 +119,17 @@ typedef enum {
 
 typedef struct {
     ExTokenKind kind;
-    int64_t   int_value;
-    char     *text;
+    int64_t   int_value;     /* one field for whatever small thing a kind needs, so it has the widest type. ETOKEN_INT: the number.
+                              * ETOKEN_FLOAT: its bits. ETOKEN_NEWLINE: 1 if it was a ;. ETOKEN_ASSIGN_WITH: another ExTokenKind.
+                              * ETOKEN_INTERP: 1 if the text starts on the next line */
+    char     *text;          /* a name or text, in memory that etoken_free frees; NULL for all other kinds. The tree gets copies */
     int       line;
     int       column;
 } ExToken;
 
 typedef struct {
-    ExToken *items;
+    ExToken *items;      /* the tokens themselves, not their addresses. They move while the list grows, but it's finished when the parser
+                          * starts, and that's why the parser can keep a "const ExToken *" */
     size_t count;
     size_t capacity;
     bool open_text;      /* it failed because a """ has no end yet */
@@ -146,12 +152,16 @@ static void etoken_free(ExTokenList *list) {
     memset(list, 0, sizeof(*list));
 }
 
-/* What a name can start with, and what can follow. */
+/* What a name can start with, and what can follow.
+ * (unsigned char): isalpha and the others want a number from 0 to 255. On x86-64 a char has a sign, so the bytes of letters outside ASCII
+ * are negative, and C doesn't say what isalpha does with those. All calls like that in this file have the cast for this reason. */
 static bool ex_id_start(char ch) { return isalpha((unsigned char)ch) || ch == '_'; }
 static bool ex_id_cont(char ch)  { return isalnum((unsigned char)ch) || ch == '_'; }
 
 /* Is this word one of the language, or a name? For a new keyword: add it here, to ExTokenKind and etoken_name above, to colors.c, and to help.c.
- * The tests complain about whatever is missing. */
+ * The tests complain about whatever is missing.
+ * word points into the source, where the name isn't followed by a 0 but by the rest of the program. So its length comes along, and memcmp
+ * compares: strcmp would read on. */
 static ExTokenKind ex_keyword(const char *word, size_t length) {
     if (length == 3 && memcmp(word, "def", 3) == 0)       return ETOKEN_DEF;
     if (length == 9 && memcmp(word, "defmodule", 9) == 0) return ETOKEN_DEFMODULE;
@@ -187,7 +197,11 @@ static ExTokenKind ex_keyword(const char *word, size_t length) {
 }
 
 /* The character after a backslash in a string. "index" is just past the backslash, and ends up past the
- * escape. Gives false, and why, for one that means nothing: it's never quietly read as something else. */
+ * escape. Gives false, and why, for one that means nothing: it's never quietly read as something else.
+ *
+ *   size_t *index      it moves on by 1, or by 3 for \x41, and the caller has to go on from there
+ *   char *out          one character, so not a text: it has no 0 behind it
+ *   const char **why   the message is an address, so its place is the address of a pointer. Nobody frees it: it's part of the program */
 static bool read_escape(const char *source, size_t *index, char *out, const char **why) {
     char escape = source[(*index)++];
     switch (escape) {
@@ -222,7 +236,7 @@ static bool read_escape(const char *source, size_t *index, char *out, const char
 
 /* "unexpected character '['", with a hint for the ones people try. A letter outside ASCII is shown whole. */
 static void unexpected_character(const ExTokenList *before, const char *source, size_t index, int line, int column, char *error, size_t error_size) {
-    unsigned char first = (unsigned char)source[index];
+    unsigned char first = (unsigned char)source[index];   /* 0 to 255. With a sign, letters outside ASCII would be below 32 */
     char shown[8] = { source[index], '\0' };
     const char *hint = "";
     if (first < 32 || first == 127) snprintf(shown, sizeof(shown), "\\x%02x", first);
@@ -259,6 +273,7 @@ static bool eends_value(const ExTokenList *tokens) {
 /* Is a << open here, with no ( after it? Then >> closes it. Looks back from the end, so (x >> 1) inside is a shift. */
 static bool ein_bytes(const ExTokenList *tokens) {
     int parentheses = 0, closed = 0;
+    /* Backward with a size_t: it's never negative, so "i >= 0" would always be true. This compares first and subtracts after that. */
     for (size_t i = tokens->count; i-- > 0;) {
         switch (tokens->items[i].kind) {
             case ETOKEN_RPAREN: case ETOKEN_LIST_CLOSE: case ETOKEN_MAP_CLOSE: parentheses++; break;
@@ -382,7 +397,7 @@ static size_t full_name_length(const char *source) {
 
 /* """ ... """, a text over several lines. The line after the first """ is where it starts, and the spaces that all
  * its lines have in front (the one with the last """ too) aren't part of it. */
-typedef struct { size_t length; char *raw; bool new_line, has_interpolation; } LongText;
+typedef struct { size_t length; char *raw; bool new_line, has_interpolation; } LongText;   /* raw is new memory, and then the token's */
 
 /* A text between three quotes, over several lines. The spaces that all its lines start with are left out, so it can be indented like the code
  * around it. */
@@ -390,7 +405,7 @@ static bool read_long_text(const char *source, LongText *text) {
     size_t start = 3 + strspn(source + 3, " \t\r");
     text->new_line = source[start] == '\n';
     start = text->new_line ? start + 1 : 3;
-    size_t end = 0, smallest = SIZE_MAX, kept = 0;
+    size_t end = 0, smallest = SIZE_MAX, kept = 0;   /* SIZE_MAX, the biggest there is: then the first line is always smaller */
     text->raw = NULL;
     text->has_interpolation = false;
     for (int round = 0; round < 2; round++) {   /* first the indentation and the end, then the text */
@@ -466,6 +481,8 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
                 index += digits; column += (int)digits;
                 continue;
             }
+            /* Without a sign, so that all 64 bits can be written: 0xffffffffffffffff is -1 as a word. The int64_t of the token gets the
+             * same bits. The check below asks before it calculates, because a number that's too big would go around and look small. */
             uint64_t value = 0;
             int base = 10;
             if (ch == '0' && (source[index + 1] == 'x' || source[index + 1] == 'X')) { base = 16; index += 2; column += 2; }
@@ -706,7 +723,9 @@ static bool elixir_tokenize(const char *source, int first_line, ExTokenList *out
 
 /* ---------- Elixir Plugin Parser ---------- */
 
-typedef struct { size_t first, end; char module[EDIT_MAX_NAME]; } ModuleRange;   /* top-level lines in a defmodule */
+/* The top-level lines in a defmodule. The name is a copy and not a pointer: ExParser.module points to an array of eparse_toplevel, which is
+ * gone when that function returns, and this is needed at the end of the file. */
+typedef struct { size_t first, end; char module[EDIT_MAX_NAME]; } ModuleRange;
 
 typedef struct {
     const ExTokenList *tokens;
@@ -722,8 +741,8 @@ typedef struct {
 } ExParser;
 
 /* Looks at the next token without taking it. */
-static const ExToken *epeek(ExParser *p) { return &p->tokens->items[p->pos]; }
-static const ExToken *epeek_at(ExParser *p, size_t ahead) {
+static const ExToken *epeek(const ExParser *p) { return &p->tokens->items[p->pos]; }
+static const ExToken *epeek_at(const ExParser *p, size_t ahead) {
     size_t index = p->pos + ahead;
     if (index >= p->tokens->count) index = p->tokens->count - 1;
     return &p->tokens->items[index];
@@ -774,6 +793,7 @@ static bool ename_is_plain(ExParser *p) {
 }
 /* "expected expression, but here is 'end'" */
 static void efail_expression(ExParser *p) {
+    /* [ETOKEN_DEF] = "def": the kind is the index, so it can't get out of step with the enum. Kinds that aren't listed are NULL. */
     static const char *const NAMES[] = {
         [ETOKEN_DEF] = "def", [ETOKEN_DEFMODULE] = "defmodule", [ETOKEN_DO] = "do", [ETOKEN_DO_KW] = "do:", [ETOKEN_ELSE_KW] = "else:",
         [ETOKEN_END] = "end", [ETOKEN_ELSE] = "else", [ETOKEN_WHEN] = "when", [ETOKEN_IN] = "in", [ETOKEN_AND] = "and", [ETOKEN_OR] = "or",
@@ -788,6 +808,7 @@ static void efail_expression(ExParser *p) {
     };
     ExTokenKind kind = epeek(p)->kind;
     char message[80];
+    /* The table ends at the last kind that's listed, and there are more. sizeof gives a size_t, so kind becomes one too. */
     const char *name = (size_t)kind < sizeof(NAMES) / sizeof(NAMES[0]) ? NAMES[kind] : NULL;
     if (kind == ETOKEN_EOF || kind == ETOKEN_NEWLINE) snprintf(message, sizeof(message), "expected expression, but the line ends here");
     else if (name) snprintf(message, sizeof(message), "expected expression, but here is '%s'", name);
@@ -856,7 +877,7 @@ static Expr *eparse_expr(ExParser *p);
 
 /* Inside "case" a line can be more code, or the next clause: x -> ... Only a -> later in the line shows which. This looks ahead without taking
  * anything. */
-static bool eclause_arrow_ahead(ExParser *p) {
+static bool eclause_arrow_ahead(const ExParser *p) {
     int paren = 0, funcs = 0, arrows = 0;   /* the funcs in this line, and the arrows that are still theirs */
     for (size_t k = p->pos; k < p->tokens->count; k++) {
         ExTokenKind token_kind = p->tokens->items[k].kind;
@@ -941,7 +962,7 @@ static Expr *eparse_pattern(ExParser *p) {
         eadvance(p);
         const ExToken *n = eadvance(p);
         Expr *e = expr_new(EXPR_INT, t->line);
-        e->as.int_value = -n->int_value;
+        e->as.int_value = (int64_t)(0 - (uint64_t)n->int_value);   /* the smallest number has no positive one, so not with a sign */
         return e;
     }
     if (t->kind == ETOKEN_TRUE || t->kind == ETOKEN_FALSE || t->kind == ETOKEN_NIL) {
@@ -974,7 +995,8 @@ static Expr *eparse_pattern(ExParser *p) {
     return NULL;
 }
 
-/* Looks for a name in a pattern. */
+/* Looks for a name in a pattern. The caller has a "const char *name", and context is the address of that pointer: setting it to NULL is how
+ * this function says "it's there", because pattern_visit_names wants a visitor without an answer. */
 static void find_rest_name(void *context, const char *name, bool is_rest) {
     (void)is_rest;
     const char **wanted = context;
@@ -1097,7 +1119,13 @@ static bool eparse_arguments(ExParser *p, ExprList *arguments) {
 }
 
 /* What comes after the :: of x::16, x::32-little, x::little and x::binary. 0 if it failed.
- * size: NULL where a binary is made. Where one is taken apart, x::16-signed and x::binary-size(n) can be there too. */
+ * size: NULL where a binary is made. Where one is taken apart, x::16-signed and x::binary-size(n) can be there too.
+ *
+ *   uint16_t (the answer)   everything in one number: the lowest 8 bits are the size, and each other BYTES_... of edit.h is one bit above
+ *                           them. The highest is 0x1000, so 16 bits are enough. It's never 0 when it worked: a number has at least 1
+ *                           bit, and a binary has BYTES_BINARY
+ *   Expr **size             the second answer, a new node: the n of size(n). A node is passed around as an address, so the place for one
+ *                           is the address of a pointer */
 static uint16_t eparse_format(ExParser *p, Expr **size) {
     int bits = 0;
     bool little = false, big = false, binary = false, is_signed = false, is_float = false;
@@ -1181,7 +1209,8 @@ static Expr *eparse_bytes_pattern(ExParser *p) {
             int width = format & BYTES_BITS;
             if (format & BYTES_BINARY) { efail(p, "a number that has to be there takes a size in bits, like 5::16"); break; }
             if (format & BYTES_FLOAT) { efail(p, "a decimal can't be a part that has to be there: give the part a name (<<x::32-float>>), and compare it with ==."); break; }
-            if (width < 64 && (item->as.int_value >= (int64_t)1 << width || item->as.int_value < -((int64_t)1 << (width - 1)))) {
+            /* With 63 bits every positive number fits, and 1 << 63 would be one that an int64_t doesn't have */
+            if (width < 64 && ((width < 63 && item->as.int_value >= (int64_t)1 << width) || item->as.int_value < -((int64_t)1 << (width - 1)))) {
                 snprintf(message, sizeof(message), "%lld doesn't fit in %d bits, so it can never be there", (long long)item->as.int_value, width);
                 efail(p, message);
                 break;
@@ -1215,7 +1244,7 @@ static Expr *eparse_bytes_pattern(ExParser *p) {
 }
 
 /* Is this [ the start of [...] = x? */
-static bool elist_match_ahead(ExParser *p) {
+static bool elist_match_ahead(const ExParser *p) {
     int open = 0;
     for (size_t k = p->pos; k < p->tokens->count; k++) {
         ExTokenKind kind = p->tokens->items[k].kind;
@@ -1226,7 +1255,7 @@ static bool elist_match_ahead(ExParser *p) {
 }
 
 /* Is this << the start of <<...>> = x? */
-static bool ebytes_match_ahead(ExParser *p) {
+static bool ebytes_match_ahead(const ExParser *p) {
     int open = 0;
     for (size_t k = p->pos; k < p->tokens->count; k++) {
         ExTokenKind kind = p->tokens->items[k].kind;
@@ -1982,10 +2011,9 @@ static bool eparse_def(ExParser *p, Program *out) {
     if (p->failed) { free(name); for (int i = 0; i < clause.param_count; i++) expr_free(clause.patterns[i]); expr_free(clause.guard); return false; }
 
     /* In Elixir plugin, def is live-rewritable by default so Elixir scripts work seamlessly */
-    bool ok = program_add_clause(out, name, true, clause, p->error, p->error_size);
+    program_add_clause(out, name, true, clause);
     free(name);
-    if (!ok) p->failed = true;
-    return ok;
+    return true;
 }
 
 /* Reads one thing outside any function: a def, a defmodule, or a line to run. */
@@ -2045,6 +2073,7 @@ static bool eparse_toplevel(ExParser *p, Program *out) {
 
 bool (*syntax_is_builtin_call)(const char *name, size_t argument_count);
 
+/* What own_name_exists needs. The first two are only read; the parser isn't const, because an error is noted in it. */
 typedef struct { const Program *program; const ExprList *own_attributes; ExParser *parser; } FindOwn;
 
 /* Is "Money.add" with this many arguments in the file? An @name belongs to a module that gives it a value outside its functions. */
@@ -2071,9 +2100,10 @@ static bool own_name_exists(void *context, const char *full_name, const char *na
 static void eresolve_modules(ExParser *p, Program *out) {
     ExprList attributes = { 0 };
     FindOwn in = { .program = out, .own_attributes = &attributes, .parser = p };
-    const char *modules[out->top_stmts.count + 1];
+    /* the module that each line is in, or NULL. Not an array on the stack: a program with a million lines has a million of them */
+    const char **modules = calloc(out->top_stmts.count + 1, sizeof(*modules));
+    if (!modules) { fprintf(stderr, "edit: out of memory\n"); exit(1); }
     for (size_t i = 0; i < out->top_stmts.count; i++) {
-        modules[i] = NULL;
         for (size_t r = 0; r < p->range_count && !modules[i]; r++) if (i >= p->ranges[r].first && i < p->ranges[r].end) modules[i] = p->ranges[r].module;
         const Expr *line = out->top_stmts.items[i];
         if (!modules[i] || line->kind != EXPR_ATTR_SET) continue;
@@ -2087,6 +2117,7 @@ static void eresolve_modules(ExParser *p, Program *out) {
     for (size_t i = 0; i < out->def_count; i++) fndef_resolve_names(out->defs[i], own_name_exists, &in);
     for (size_t i = 0; i < attributes.count; i++) expr_free(attributes.items[i]);
     free(attributes.items);
+    free(modules);
 }
 
 /* Step 2 of reading a program: from tokens to a tree. The rest of edit only sees this function, through SYNTAX_ELIXIR below. */
@@ -2138,7 +2169,7 @@ static void eprint_arguments(FILE *out, const ExprList *arguments, int indent) {
 /* What's between the quotes of a text, so that it reads back the same */
 static void eprint_text(FILE *out, const char *text) {
     for (const char *s = text; *s; s++) {
-        unsigned char byte = (unsigned char)*s;
+        unsigned char byte = (unsigned char)*s;   /* "byte < 32" below is for control characters. A negative char would count as one */
         if (*s == '\n') fputs("\\n", out);
         else if (*s == '\t') fputs("\\t", out);
         else if (*s == '\r') fputs("\\r", out);
@@ -2160,7 +2191,9 @@ static void eprint_import(FILE *out, const char *name) {
     if (!word) fputc('"', out);
 }
 
-/* func x -> x * 2 end, on one line when there's one line in it */
+/* func x -> x * 2 end, on one line when there's one line in it.
+ * Expr *const *patterns: the array of a node or of a clause. When C passes an array it passes the address of its first item, and an item is
+ * an "Expr *" here. The const in the middle: the addresses in that array stay as they are. */
 static void eprint_func(FILE *out, const char *word, Expr *const *patterns, int count, const Expr *guard, const Expr *body, int indent) {
     fputs(word, out);
     for (int i = 0; i < count; i++) {
@@ -2396,9 +2429,9 @@ static void elixir_print_fndef(FILE *out, const FnDef *fn) {
 /* For the prompt: is something still open in this text, so that it should wait for more lines? More than 0 means yes. */
 static int elixir_incomplete_depth(const char *source) {
     ExTokenList tokens;
-    char dummy[64];
+    char dummy[64];   /* the message has to go somewhere, and nobody reads it: whoever types isn't done yet */
     if (!elixir_tokenize(source, 1, &tokens, dummy, sizeof(dummy))) return tokens.open_text ? 1 : 0;
-    int blocks = 0, parentheses = 0, binaries = 0, brackets = 0, funcs = 0;
+    int blocks = 0, parentheses = 0, binaries = 0, brackets = 0, funcs = 0;   /* with a sign: one "end" too many makes -1, not open */
     ExTokenKind last = ETOKEN_EOF;
     for (size_t i = 0; i < tokens.count; i++) {
         ExTokenKind kind = tokens.items[i].kind;

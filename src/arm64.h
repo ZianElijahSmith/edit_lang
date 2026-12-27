@@ -1,7 +1,9 @@
 /* ARM64 (AArch64) instruction encoders for edit's ARM64 backend (arm64.c).
  * Every ARM64 instruction is one 32-bit word, stored little-endian.
  * Registers are numbers 0..30; 31 means the stack pointer (sp) or the zero register
- * (xzr), depending on the instruction. */
+ * (xzr), depending on the instruction.
+ *
+ * This file, arm64.h, is used by arm64.c and image.c. */
 #ifndef EDIT_ARM64_H
 #define EDIT_ARM64_H
 
@@ -26,10 +28,26 @@ enum {
     ARM64_EQ = 0, ARM64_NE = 1, ARM64_MI = 4, ARM64_LS = 9, ARM64_GE = 10, ARM64_LT = 11, ARM64_GT = 12, ARM64_LE = 13
 };
 
+/* A register number, moved to its place in the instruction. 5 bits are enough for 0 to 31, and & 31u keeps only those. It's an int until
+ * here, and becomes a uint32_t before the shift, like everything that's put together to an instruction: in a number with a sign the
+ * highest bit is the sign, and C doesn't say what happens when something is shifted into it. */
 #define ARM64_RD(r)  ((uint32_t)(r) & 31u)
 #define ARM64_RN(r)  (((uint32_t)(r) & 31u) << 5)
 #define ARM64_RM(r)  (((uint32_t)(r) & 31u) << 16)
 
+/* The types of all the functions below:
+ *
+ *   uint32_t (the answer)   one finished instruction. It isn't written anywhere yet: put_u32 in arm64.c does that
+ *   int d, n, m, t          numbers of registers. int, because they come from the enum above, and C gives those names the type int
+ *   uint32_t value          a number inside the instruction. It has no room for a sign: that's why there's an add and a sub
+ *   int32_t offset          how many bytes to jump, or where to load from. With a sign, because loops jump back
+ *
+ * (uint32_t)(offset / 4) & 0x7ffffu: the order matters. The division needs the sign, so that -8 becomes -2. After that only the lowest
+ * 19 bits of it go into the instruction, and the processor makes a negative number of them again. 19 bits, counted in instructions of
+ * 4 bytes, reach 1 MB forward and back. The 0x3ffffffu of a plain b has 26 bits, for 128 MB.
+ *
+ * static inline: they're so small that they stand here in full, and each .c file that includes this gets its own copy. With only
+ * "static" the compiler would complain about every one that a file doesn't use. */
 /* ldr xT, <literal at this instruction + offset> (offset: a multiple of 4, within 1 MB) */
 static inline uint32_t arm64_ldr_literal(int t, int32_t offset) { return 0x58000000u | (((uint32_t)(offset / 4) & 0x7ffffu) << 5) | ARM64_RD(t); }
 
@@ -48,8 +66,8 @@ static inline uint32_t arm64_ldur(int t, int n, int offset) { return 0xf8400000u
 static inline uint32_t arm64_stur(int t, int n, int offset) { return 0xf8000000u | (((uint32_t)offset & 0x1ffu) << 12) | ARM64_RN(n) | ARM64_RD(t); }
 
 /* add / sub xD, xN, #value (value 0..4095), optionally shifted left by 12 */
-static inline uint32_t arm64_add_immediate(int d, int n, uint32_t value, int shift12) { return 0x91000000u | ((uint32_t)(shift12 != 0) << 22) | ((value & 0xfffu) << 10) | ARM64_RN(n) | ARM64_RD(d); }
-static inline uint32_t arm64_sub_immediate(int d, int n, uint32_t value, int shift12) { return 0xd1000000u | ((uint32_t)(shift12 != 0) << 22) | ((value & 0xfffu) << 10) | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_add_immediate(int d, int n, uint32_t value, bool shift12) { return 0x91000000u | ((uint32_t)shift12 << 22) | ((value & 0xfffu) << 10) | ARM64_RN(n) | ARM64_RD(d); }
+static inline uint32_t arm64_sub_immediate(int d, int n, uint32_t value, bool shift12) { return 0xd1000000u | ((uint32_t)shift12 << 22) | ((value & 0xfffu) << 10) | ARM64_RN(n) | ARM64_RD(d); }
 
 /* Three-register data instructions: xD = xN op xM */
 static inline uint32_t arm64_add(int d, int n, int m)  { return 0x8b000000u | ARM64_RM(m) | ARM64_RN(n) | ARM64_RD(d); }
@@ -124,7 +142,15 @@ static inline uint32_t arm64_brk(uint32_t value) { return 0xd4200000u | ((value 
 /* Linux system call numbers on ARM64 (they differ from x86-64's). */
 enum { ARM64_SYSTEM_CALL_TGKILL = 131, ARM64_SYSTEM_CALL_GETPID = 172, ARM64_SYSTEM_CALL_GETTID = 178 };
 
-/* Two C functions that only ARM64 machine code calls. They're not static because image.c has to know them by name. */
+/* Two C functions that only ARM64 machine code calls. They're not static because image.c has to know them by name.
+ *
+ *   int64_t value             the new value of the @name. It's the first parameter because it's in x0 already, and it's also the answer,
+ *                             so that it's still in x0 afterwards: "@name = 5" has a value, like everything in edit
+ *   int64_t **table_address   where the address of the table is (the field "table" of an AttrEntry), and not the table itself. The table
+ *                             moves when it grows, but the machine code keeps the address that was once written into it
+ *   uint8_t *executable       the instruction to replace, at the address where it runs. Nothing can be written there: the function looks
+ *                             up where the same byte can be written
+ *   uint32_t word             the new instruction */
 int64_t arm64_set_attribute(int64_t value, int64_t **table_address, Runtime *rt);
 void    arm64_patch_word(Runtime *rt, uint8_t *executable, uint32_t word);
 

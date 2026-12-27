@@ -11,7 +11,9 @@
  * The first file that is there wins, so a project can bring its own version of a package along.
  *
  * Who uses this: rt_builtin_import (runtime.c) while a program runs, and build.c, which puts the same files in a program that
- * --build makes. Both have to come to the same answer. That's why the search is here, once. */
+ * --build makes. Both have to come to the same answer. That's why the search is here, once.
+ *
+ * This file, packages.c, is used by build.c and runtime.c. What they use is declared in packages.h. */
 #include "packages.h"
 #include "build.h"
 #include "image.h"
@@ -31,6 +33,8 @@ static bool good_name(const char *name, char *error, size_t error_size) {
     }
     bool part_starts = true;   /* at the start of the name, and after each / */
     for (const char *c = name; *c; c++) {
+        /* isalnum wants 0 to 255. A letter like é has bytes above 127, and as a char they're negative on x86-64. C doesn't say what isalnum
+         * does with those */
         bool plain = isalnum((unsigned char)*c) || *c == '_' || *c == '-';
         if (!plain && !(*c == '/' && !part_starts)) {
             snprintf(error, error_size, "a package's name has letters, digits, _ and -, with a / between a folder and what's in it. load_file(\"...\") takes any path");
@@ -49,13 +53,17 @@ static bool file_is_there(const char *path, bool inside) {
     return stat(path, &about) == 0 && !S_ISDIR(about.st_mode);
 }
 
-/* Looks for money.edit and money/money.edit in one folder ("" is the one you're in). */
+/* Looks for money.edit and money/money.edit in one folder ("" is the one you're in).
+ * The folder comes with its length, because it can be a part of a longer text: one folder of EDIT_PATH, or the start of a file's path.
+ * There's no 0 behind it then. */
 static bool look_in(const char *folder, size_t length, const char *name, bool inside, PackageFile *found) {
     const char *slash = strrchr(name, '/'), *last = slash ? slash + 1 : name;
     for (int form = 0; form < 2; form++) {
+        /* int: snprintf gives -1 for an error, or how long the text would have been. If that's too long for the array, it was cut off */
         int size = form == 0 ? snprintf(found->tail, sizeof(found->tail), "%s.edit", name)
                              : snprintf(found->tail, sizeof(found->tail), "%s/%s.edit", name, last);
         if (size < 0 || (size_t)size >= sizeof(found->tail)) return false;
+        /* the * in %.*s takes its length as an int, not as a size_t */
         size = snprintf(found->path, sizeof(found->path), "%.*s%s%s", (int)length, folder, length && folder[length - 1] != '/' ? "/" : "", found->tail);
         if (size < 0 || (size_t)size >= sizeof(found->path)) return false;
         if (file_is_there(found->path, inside)) return true;
@@ -78,7 +86,8 @@ bool find_package(Runtime *rt, const char *name, const char *from, const char *p
     if (!program) program = rt_full_path(rt, "x");
 
     char beside_program[PACKAGE_PATH_MOST], personal[PACKAGE_PATH_MOST] = "";
-    snprintf(beside_program, sizeof(beside_program), "%.*spackages", (int)folder_length(program), program);
+    int size = snprintf(beside_program, sizeof(beside_program), "%.*spackages", (int)folder_length(program), program);
+    if (size < 0 || (size_t)size >= sizeof(beside_program)) beside_program[0] = '\0';   /* cut off, it would be another folder: don't look there */
     const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME"), *listed = getenv("EDIT_PATH");
     if (data && *data) snprintf(personal, sizeof(personal), "%s/edit_lang/packages", data);
     else if (home && *home) snprintf(personal, sizeof(personal), "%s/.local/share/edit_lang/packages", home);
@@ -89,7 +98,7 @@ bool find_package(Runtime *rt, const char *name, const char *from, const char *p
         found->beside = true;
         if (look_in(from, folder_length(from), name, inside, found)) return true;
         found->beside = false;
-        if (look_in(beside_program, strlen(beside_program), name, inside, found)) return true;
+        if (*beside_program && look_in(beside_program, strlen(beside_program), name, inside, found)) return true;
         if (inside) continue;
         for (const char *at = listed ? listed : ""; *at;) {
             size_t length = strcspn(at, ":");
